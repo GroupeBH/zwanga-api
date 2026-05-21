@@ -3,7 +3,7 @@ name: AWS CI/CD
 on:
   push:
     branches:
-      - release
+      - main
   workflow_dispatch:
     inputs:
       app_image_tag:
@@ -35,6 +35,7 @@ env:
   INSTANCE_TYPE: ${{ vars.INSTANCE_TYPE || '' }}
   ADMIN_CIDR: ${{ vars.ADMIN_CIDR || '' }}
   ADMIN_SSH_CIDR_BLOCKS: ${{ vars.ADMIN_SSH_CIDR_BLOCKS || '[]' }}
+  RUN_DB_MIGRATIONS: ${{ vars.RUN_DB_MIGRATIONS || 'true' }}
   INFRA_REPOSITORY: ${{ vars.INFRA_REPOSITORY || '' }}
 
 jobs:
@@ -50,13 +51,13 @@ jobs:
         uses: hashicorp/setup-terraform@v3
 
       - name: Terraform format
-        run: terraform -chdir=infra/terraform fmt -recursive
+        run: terraform -chdir=infra/ec2/terraform fmt -recursive
 
       - name: Terraform init without backend
-        run: terraform -chdir=infra/terraform init -backend=false
+        run: terraform -chdir=infra/ec2/terraform init -backend=false
 
       - name: Terraform validate
-        run: terraform -chdir=infra/terraform validate
+        run: terraform -chdir=infra/ec2/terraform validate
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -71,10 +72,10 @@ jobs:
       - name: Ansible syntax check
         run: |
           ansible-playbook \
-            -i infra/ansible/inventory.example.ini \
-            infra/ansible/playbooks/deploy.yml \
+            -i infra/ec2/ansible/inventory.example.ini \
+            infra/ec2/ansible/playbooks/deploy.yml \
             --syntax-check \
-            --extra-vars '{"admin_cidrs":["203.0.113.10/32"],"app_image_repository":"example/zwanga-backend","app_image_tag":"latest","app_port":5200,"app_healthcheck_path":"/api/v1/health","cloudwatch_region":"eu-central-1","cloudwatch_instance_name":"zwanga-api","app_env_file":"infra/ansible/env/production.env.example"}'
+            --extra-vars '{"admin_cidrs":["203.0.113.10/32"],"app_image_repository":"example/zwanga-backend","app_image_tag":"latest","app_port":5200,"app_healthcheck_path":"/api/v1/health","cloudwatch_region":"eu-central-1","cloudwatch_instance_name":"zwanga-api","app_env_file":"infra/ec2/ansible/env/production.env.example"}'
 
   build-image:
     name: Build and push Docker image
@@ -243,21 +244,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/.tmp" "$GITHUB_WORKSPACE/infra/ansible/env"
+          mkdir -p "$GITHUB_WORKSPACE/.tmp" "$GITHUB_WORKSPACE/infra/ec2/ansible/env"
 
           printf '%s\n' "$EC2_SSH_PRIVATE_KEY" | tr -d '\r' > "$GITHUB_WORKSPACE/.tmp/deploy-ssh-key.pem"
           chmod 600 "$GITHUB_WORKSPACE/.tmp/deploy-ssh-key.pem"
           ssh-keygen -y -f "$GITHUB_WORKSPACE/.tmp/deploy-ssh-key.pem" > "$GITHUB_WORKSPACE/.tmp/deploy-ssh-key.pub"
 
-          printf '%s\n' "$ANSIBLE_PRODUCTION_ENV" > "$GITHUB_WORKSPACE/infra/ansible/env/production.env"
-          chmod 600 "$GITHUB_WORKSPACE/infra/ansible/env/production.env"
+          printf '%s\n' "$ANSIBLE_PRODUCTION_ENV" > "$GITHUB_WORKSPACE/infra/ec2/ansible/env/production.env"
+          chmod 600 "$GITHUB_WORKSPACE/infra/ec2/ansible/env/production.env"
 
           if [[ -n "${TF_BACKEND_CONFIG_CONTENT}" ]]; then
-            printf '%s\n' "$TF_BACKEND_CONFIG_CONTENT" > "$GITHUB_WORKSPACE/infra/terraform/backend.hcl"
+            printf '%s\n' "$TF_BACKEND_CONFIG_CONTENT" > "$GITHUB_WORKSPACE/infra/ec2/terraform/backend.hcl"
           fi
 
           if [[ -n "${TFVARS_CONTENT}" ]]; then
-            printf '%s\n' "$TFVARS_CONTENT" > "$GITHUB_WORKSPACE/infra/terraform/terraform.tfvars"
+            printf '%s\n' "$TFVARS_CONTENT" > "$GITHUB_WORKSPACE/infra/ec2/terraform/terraform.tfvars"
           fi
 
       - name: Build SSH allowlist
@@ -294,15 +295,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          chmod +x ./infra/deploy.sh
+          chmod +x ./infra/ec2/deploy.sh
 
           args=(
             --private-key "$GITHUB_WORKSPACE/.tmp/deploy-ssh-key.pem"
             --ssh-public-key-file "$GITHUB_WORKSPACE/.tmp/deploy-ssh-key.pub"
-            --app-env-file "$GITHUB_WORKSPACE/infra/ansible/env/production.env"
+            --app-env-file "$GITHUB_WORKSPACE/infra/ec2/ansible/env/production.env"
             --app-image-repository "$APP_IMAGE_REPOSITORY"
             --app-image-tag "$APP_IMAGE_TAG"
             --allowed-ssh-cidr-blocks-json '${{ steps.ssh_cidrs.outputs.json }}'
+            --run-db-migrations "$RUN_DB_MIGRATIONS"
           )
 
           if [[ -n "${AWS_REGION}" ]]; then
@@ -339,4 +341,4 @@ jobs:
             args+=(--instance-name "$INSTANCE_NAME")
           fi
 
-          ./infra/deploy.sh "${args[@]}"
+          ./infra/ec2/deploy.sh "${args[@]}"
