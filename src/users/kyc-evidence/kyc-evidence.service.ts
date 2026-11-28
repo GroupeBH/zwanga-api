@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
+import { bullJobsEnabled } from '../../background-jobs/jobs.config';
 import { createHash } from 'crypto';
 import { normalizeUploadedImage } from '../../common/image-upload-policy';
 import { KycEvidenceRepository } from './kyc-evidence.repository';
@@ -38,6 +39,9 @@ export class KycEvidenceService {
   ) {}
 
   @Cron('*/1 * * * *')
+  async scheduledTick() {
+    if (!bullJobsEnabled(this.config)) await this.tick();
+  }
   async tick() {
     if (this.working) return;
     this.working = true;

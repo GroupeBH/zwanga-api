@@ -80,6 +80,7 @@ jobs:
         run: |
           npm run test:dependencies
           npm run test:load:journeys:unit
+          node --test test/background-jobs-infra.test.cjs
           node --test test/secret-scan.test.cjs test/ci-integration-policy.test.cjs test/observability-kms.test.cjs test/capacity-budget.test.cjs test/terraform-backend.test.cjs test/load/production-readonly.test.cjs test/load/production-monitoring.test.cjs
 
       - name: Check known runtime vulnerabilities
@@ -87,6 +88,9 @@ jobs:
 
       - name: Test OTP against disposable password-protected Redis
         run: node test/run-otp-redis.cjs
+
+      - name: Test BullMQ against its own disposable Redis
+        run: node test/run-background-jobs-redis.cjs
 
       - name: Run tests
         run: npm run test -- --runInBand
@@ -274,6 +278,13 @@ jobs:
           fi
 
           echo "Migrations completed successfully."
+
+      - name: Deploy and verify the optional jobs worker before the API
+        shell: bash
+        env:
+          PINNED_IMAGE: ${{ steps.ecr-login.outputs.registry }}/${{ env.ECR_REPOSITORY }}@${{ steps.docker-build.outputs.digest }}
+          PINNED_TASK_DEFINITION: ${{ steps.revision.outputs.task_definition }}
+        run: node infra-aws/scripts/deploy-jobs.cjs
 
       - name: Deploy the migrated immutable revision
         id: deploy

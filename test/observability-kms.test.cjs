@@ -48,6 +48,8 @@ test('audit delivery scope cannot use the ECS log groups', () => {
 
 test('both deployment pipelines run the KMS regression guards', () => {
   for (const file of ['.github/workflows/deploy.yml', '.github/workflows/deploy-staging.yml']) {
-    assert.match(read(file), /node --test test\/ci-integration-policy\.test\.cjs test\/observability-kms\.test\.cjs/);
+    const command = read(file).split('\n').find(line => /^\s*node --test\s/.test(line) && line.includes('test/observability-kms.test.cjs'));
+    assert.ok(command, `${file}: KMS guard missing`);
+    assert.ok(command.split(/\s+/).includes('test/ci-integration-policy.test.cjs'), `${file}: CI policy guard missing`);
   }
 });

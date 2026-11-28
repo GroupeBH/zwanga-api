@@ -1,0 +1,788 @@
+import 'reflect-metadata';
+import { Injectable, INestApplication, ValidationPipe } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { PassportModule, PassportStrategy } from '@nestjs/passport';
+import { ExtractJwt, Strategy } from 'passport-jwt';
+import { JwtService } from '@nestjs/jwt';
+import { APP_GUARD } from '@nestjs/core';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
+import { Redis } from 'ioredis';
+import { Queue } from 'bullmq';
+import { ConfigService } from '@nestjs/config';
+import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
+import { RolesGuard } from '../common/guards/roles.guard';
+import {
+  SmsMarketingController,
+  SmsUnsubscribeController,
+} from '../sms-marketing/sms.controller';
+import { SmsCampaignsService } from '../sms-marketing/sms.campaigns';
+import { SmsDeliveryService } from '../sms-marketing/sms.delivery';
+import { SmsOptOutsService } from '../sms-marketing/sms.opt-outs';
+import { SmsAudienceDto } from '../sms-marketing/sms.dto';
+import { UsersController } from '../users/users.controller';
+import { UsersService } from '../users/users.service';
+import { DiditKycService } from '../users/didit-kyc.service';
+import { KycEvidenceController } from '../users/kyc-evidence/kyc-evidence.controller';
+import { KycEvidenceService } from '../users/kyc-evidence/kyc-evidence.service';
+import { KycDocument } from '../users/entities/kyc-document.entity';
+import { JobsE2eFixture } from '../../test/jobs-e2e/fixture';
+import { JobEvent, JobsRuntime, JOBS } from './jobs.runtime';
+import { jobsSettings } from './jobs.config';
+
+const { clientEndpoints } = require('../../test/jobs-e2e/client-modules.cjs');
+const { restrictConnections } = require('../../test/load/isolation.cjs');
+const secret = randomBytes(32).toString('hex');
+@Injectable()
+class E2eStrategy extends PassportStrategy(Strategy) {
+  constructor() {
+    super({
+      jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
+      secretOrKey: secret,
+      algorithms: ['HS256'],
+    });
+  }
+  validate(payload: any) {
+    return { userId: payload.sub, role: payload.role };
+  }
+}
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until(check: () => Promise<boolean>, ms = 20000) {
+  const end = Date.now() + ms;
+  while (!(await check())) {
+    if (Date.now() > end) throw new Error('E2E condition timeout');
+    await wait(80);
+  }
+}
+const integration =
+  process.env.JOBS_TEST_REDIS_URL && process.env.AUDIT_TEST_POSTGRES_BIN
+    ? describe
+    : describe.skip;
+integration(
+  'BullMQ cross-client E2E: real HTTP + PostgreSQL + Redis, synthetic providers',
+  () => {
+    jest.setTimeout(90000);
+    const f = new JobsE2eFixture();
+    let app: INestApplication,
+      base: string,
+      client: Redis,
+      smsQueue: Queue,
+      kycQueue: Queue;
+    let runtime: JobsRuntime | undefined;
+    let network: ReturnType<typeof restrictConnections>;
+    const events: JobEvent[] = [];
+    const jwt = new JwtService({ secret });
+    const token = (role = 'admin', id = f.actor) =>
+      jwt.sign({ sub: id, role }, { expiresIn: '10m' });
+    let admin: any, mobile: any;
+    let settings: ReturnType<typeof jobsSettings>;
+    const startWorker = async () => {
+      if (runtime) throw new Error('Previous test worker still running');
+      runtime = new JobsRuntime(
+        settings,
+        {
+          'sms-marketing-v1': () => f.delivery.tick(),
+          'kyc-evidence-v1': () => f.evidence.tick(),
+        },
+        (e) => events.push(e),
+      );
+      await runtime.start();
+    };
+    const stopWorker = async () => {
+      await runtime?.stop();
+      runtime = undefined;
+    };
+    async function http(
+      path: string,
+      method = 'GET',
+      body?: any,
+      auth = token(),
+    ) {
+      const response = await fetch(base + path, {
+        method,
+        headers: {
+          Authorization: `Bearer ${auth}`,
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const text = await response.text();
+      const value = text ? JSON.parse(text) : null;
+      if (!response.ok)
+        throw Object.assign(
+          new Error(
+            `HTTP ${response.status} ${path}: ${JSON.stringify(value)}`,
+          ),
+          { status: response.status, value },
+        );
+      return value;
+    }
+    async function invoke(
+      definitions: any,
+      name: string,
+      input?: any,
+      auth?: string,
+    ) {
+      const definition = definitions[name];
+      const q = definition.query(input);
+      const req = typeof q === 'string' ? { url: q } : q;
+      const query = req.params
+        ? '?' +
+          new URLSearchParams(
+            Object.entries(req.params).filter(
+              ([, v]) => v !== undefined,
+            ) as any,
+          ).toString()
+        : '';
+      const response = await http(req.url + query, req.method, req.body, auth);
+      return definition.transformResponse
+        ? definition.transformResponse(response)
+        : response;
+    }
+    async function campaign(name: string, phones: string[]) {
+      const c = await invoke(admin, 'createSmsCampaign', {
+        requestId: randomUUID(),
+        name,
+        message: 'Salut {prenom}',
+        audience: { ...new SmsAudienceDto(), phones },
+      });
+      await f.resetBudget();
+      await invoke(admin, 'testSmsCampaign', {
+        id: c.id,
+        revision: c.revision,
+        requestId: randomUUID(),
+      });
+      await f.resetBudget();
+      return c;
+    }
+    async function launch(c: any, recipients: number) {
+      const args = {
+        id: c.id,
+        revision: c.revision,
+        expectedRecipients: recipients,
+        scheduledAt: null,
+        requestId: randomUUID(),
+      };
+      await invoke(admin, 'launchSmsCampaign', args);
+      return args;
+    }
+    beforeAll(async () => {
+      for (const key of [
+        'DATABASE_URL',
+        'REDIS_URL',
+        'JWT_SECRET',
+        'AWS_ACCESS_KEY_ID',
+        'AWS_SECRET_ACCESS_KEY',
+      ]) {
+        if (process.env[key])
+          throw new Error(
+            'Application/cloud environment leaked into isolated E2E',
+          );
+      }
+      const redisUrl = new URL(process.env.JOBS_TEST_REDIS_URL!);
+      if (redisUrl.hostname !== '127.0.0.1' || !redisUrl.password)
+        throw new Error('Disposable Redis required');
+      settings = jobsSettings(
+        new ConfigService({
+          NODE_ENV: 'test',
+          BULLMQ_REDIS_URL: process.env.JOBS_TEST_REDIS_URL,
+          BULLMQ_PREFIX: `jobs-e2e-${randomUUID()}`,
+        }),
+      );
+      await f.start();
+      const module = await Test.createTestingModule({
+        imports: [PassportModule],
+        controllers: [
+          SmsMarketingController,
+          SmsUnsubscribeController,
+          UsersController,
+          KycEvidenceController,
+        ],
+        providers: [
+          E2eStrategy,
+          { provide: APP_GUARD, useClass: JwtAuthGuard },
+          { provide: APP_GUARD, useClass: RolesGuard },
+          { provide: SmsCampaignsService, useValue: f.campaigns },
+          { provide: SmsDeliveryService, useValue: f.delivery },
+          { provide: SmsOptOutsService, useValue: f.optOuts },
+          { provide: KycEvidenceService, useValue: f.evidence },
+          { provide: DiditKycService, useValue: f.didit },
+          {
+            provide: UsersService,
+            useValue: {
+              getKycStatus: (userId: string) =>
+                f.db
+                  .getRepository(KycDocument)
+                  .findOne({ where: { userId }, order: { createdAt: 'DESC' } }),
+            },
+          },
+        ],
+      }).compile();
+      app = module.createNestApplication();
+      if (process.env.JOBS_E2E_CHROME) {
+        app
+          .getHttpAdapter()
+          .get('/e2e/admin', (_req: any, res: any) =>
+            res
+              .type('html')
+              .send(
+                '<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Zwanga isolated E2E</title></head>' +
+                  '<body><div id="root"></div><script src="/e2e/admin.js"></script></body></html>',
+              ),
+          );
+        app
+          .getHttpAdapter()
+          .get('/e2e/admin.js', (_req: any, res: any) =>
+            res.sendFile(resolve('tmp/jobs-e2e/admin.js')),
+          );
+        app
+          .getHttpAdapter()
+          .get('/favicon.ico', (_req: any, res: any) => res.status(204).send());
+      }
+      app.setGlobalPrefix('api/v1');
+      app.useGlobalPipes(
+        new ValidationPipe({
+          transform: true,
+          whitelist: true,
+          forbidNonWhitelisted: true,
+        }),
+      );
+      await app.listen(0, '127.0.0.1');
+      const port = app.getHttpServer().address().port;
+      base = `http://127.0.0.1:${port}/api/v1`;
+      network = restrictConnections([
+        port,
+        (f.db.options as any).port,
+        new URL(process.env.JOBS_TEST_REDIS_URL!).port,
+      ]);
+      client = new Redis({ ...settings.connection, maxRetriesPerRequest: 1 });
+      smsQueue = new Queue(JOBS[0].name, {
+        connection: client,
+        prefix: settings.prefix,
+      });
+      kycQueue = new Queue(JOBS[1].name, {
+        connection: client,
+        prefix: settings.prefix,
+      });
+      admin = clientEndpoints(
+        resolve('..', 'zwanga-admin'),
+        'lib/features/smsMarketing/smsMarketingApi.ts',
+      );
+      mobile = clientEndpoints(
+        resolve('..', 'zwanga'),
+        'store/api/userApi.ts',
+        {
+          '@/features/auth/otpCountdown': { trackOtpCountdown: () => () => {} },
+          './profileMapper': {},
+          '@react-native-async-storage/async-storage': {},
+          './syncAccountRole': {},
+          './user/deleteFavoriteLocation.endpoints': {
+            buildDeleteFavoriteLocationEndpoints: () => ({}),
+          },
+          '../../services/tokenRefresh': {},
+          '../../services/tokenStorage': {},
+        },
+      );
+    });
+    afterAll(async () => {
+      await stopWorker();
+      await Promise.all([smsQueue?.close(), kycQueue?.close()]);
+      client?.disconnect();
+      await app?.close();
+      network?.restore();
+      await f.stop();
+      jest.restoreAllMocks();
+    });
+    afterEach(async () => {
+      await stopWorker();
+    });
+    it('admin campaign survives worker absence; cron is disabled; replay and two workers do not duplicate recipients', async () => {
+      const status = await invoke(admin, 'getSmsStatus');
+      expect(status).toMatchObject({ enabled: true, configured: true });
+      const c = await campaign('E2E two recipients', [
+        '+243900000001',
+        '+243900000002',
+      ]);
+      const args = await launch(c, 2);
+      const before = f.sent.length;
+      await f.delivery.scheduledTick();
+      expect(f.sent).toHaveLength(before);
+      expect((await invoke(admin, 'getSmsCampaign', c.id)).stats.queued).toBe(
+        2,
+      );
+      await invoke(admin, 'launchSmsCampaign', args);
+      await startWorker();
+      const secondDelivery = new SmsDeliveryService(
+        f.delivery.repository,
+        f.campaigns,
+        f.delivery.config,
+        f.smsTransport as any,
+      );
+      const second = new JobsRuntime(
+        settings,
+        {
+          'sms-marketing-v1': () => secondDelivery.tick(),
+          'kyc-evidence-v1': () => f.evidence.tick(),
+        },
+        (e) => events.push(e),
+      );
+      try {
+        await second.start();
+        for (let i = 0; i < 10; i++)
+          await smsQueue.add(JOBS[0].name, { version: 1 });
+        await until(
+          async () =>
+            (await invoke(admin, 'getSmsCampaign', c.id)).status ===
+            'completed',
+        );
+        const result = await invoke(admin, 'getSmsCampaign', c.id);
+        expect(result.stats).toMatchObject({
+          recipients: 2,
+          sent: 2,
+          queued: 0,
+          failed: 0,
+        });
+        expect(
+          f.sent
+            .slice(before)
+            .map((s) => s.phone)
+            .sort(),
+        ).toEqual(['+243900000001', '+243900000002']);
+        expect(await smsQueue.getJobSchedulersCount()).toBe(1);
+      } finally {
+        await second.stop();
+        await secondDelivery.onModuleDestroy();
+        await stopWorker();
+      }
+    });
+    it('opt-out and cancellation before the worker wake-up prevent marketing delivery', async () => {
+      await f.user('passenger', '+243900000003');
+      const c = await campaign('E2E opt-out', ['+243900000003']);
+      await launch(c, 1);
+      await invoke(admin, 'addSmsOptOut', {
+        phone: '+243900000003',
+        reason: 'Synthetic opt-out',
+        source: 'team',
+      });
+      const before = f.sent.length;
+      await startWorker();
+      await smsQueue.add(JOBS[0].name, { version: 1 });
+      await until(
+        async () =>
+          (await invoke(admin, 'getSmsCampaign', c.id)).status === 'completed',
+      );
+      expect((await invoke(admin, 'getSmsCampaign', c.id)).stats).toMatchObject(
+        { skipped: 1, sent: 0 },
+      );
+      expect(f.sent.length).toBe(before);
+      await stopWorker();
+      await f.user('passenger', '+243900000004');
+      const cancelled = await campaign('E2E cancellation', ['+243900000004']);
+      await launch(cancelled, 1);
+      const current = await invoke(admin, 'getSmsCampaign', cancelled.id);
+      await invoke(admin, 'cancelSmsCampaign', {
+        id: cancelled.id,
+        revision: current.revision,
+      });
+      const sent = f.sent.length;
+      await startWorker();
+      const job = await smsQueue.add(JOBS[0].name, { version: 1 });
+      await until(async () => (await job.getState()) === 'completed');
+      expect(f.sent.length).toBe(sent);
+      expect((await invoke(admin, 'getSmsCampaign', cancelled.id)).status).toBe(
+        'cancelled',
+      );
+      await stopWorker();
+    });
+    it('an uncertain provider result is not resent after worker replacement', async () => {
+      await f.user('passenger', '+243900000005');
+      const c = await campaign('E2E uncertain', ['+243900000005']);
+      await launch(c, 1);
+      f.smsResult = null;
+      const before = f.sent.length;
+      await startWorker();
+      await smsQueue.add(JOBS[0].name, { version: 1 });
+      await until(
+        async () =>
+          (await invoke(admin, 'getSmsCampaign', c.id)).stats.failed === 1,
+      );
+      await stopWorker();
+      f.smsResult = true;
+      await startWorker();
+      const job = await smsQueue.add(JOBS[0].name, { version: 1 });
+      await until(async () => (await job.getState()) === 'completed');
+      expect(f.sent.length).toBe(before + 1);
+      expect((await invoke(admin, 'getSmsCampaign', c.id)).stats.sent).toBe(0);
+      await stopWorker();
+    });
+    it('mobile KYC hook -> HTTP session/sync -> durable SQL -> BullMQ archive -> admin private evidence', async () => {
+      const mobileRoot = resolve('..', 'zwanga');
+      const { loader } = require(
+        resolve(mobileRoot, 'tests/helpers/loadTypeScript.cjs'),
+      );
+      const { hookHarness } = require(
+        resolve(mobileRoot, 'tests/helpers/hookHarness.cjs'),
+      );
+      const hooks = hookHarness();
+      const disk = new Map();
+      const sdkCalls: string[] = [];
+      const auth = token('passenger', f.passenger);
+      const load = loader(
+        {
+          react: hooks.react,
+          'expo-secure-store': {
+            getItemAsync: async (k: string) => disk.get(k) ?? null,
+            setItemAsync: async (k: string, v: any) => {
+              disk.set(k, v);
+            },
+            deleteItemAsync: async (k: string) => {
+              disk.delete(k);
+            },
+          },
+          '@react-navigation/native': { useIsFocused: () => true },
+          '@/services/tokenSession': { getTokenSessionVersion: () => 1 },
+          'react-native': {
+            Platform: { OS: 'android' },
+            AppState: { currentState: 'active' },
+          },
+          'expo-router': { useRouter: () => ({ push: () => {} }) },
+          'expo-linking': {
+            createURL: () => 'zwanga://kyc/didit-return',
+            parse: () => ({ queryParams: {} }),
+          },
+          'expo-web-browser': { maybeCompleteAuthSession() {} },
+          '@/components/ui/DialogProvider': {
+            useDialog: () => ({ showDialog: () => {} }),
+          },
+          '@/services/analytics': { trackEvent: async () => {} },
+          '@didit-protocol/sdk-react-native': {
+            CameraLens: { Back: 'back', Front: 'front' },
+            startVerification: async (sdkToken: string) => {
+              sdkCalls.push(sdkToken);
+              f.providerStatus = 'Approved';
+              return {
+                type: 'completed',
+                session: { sessionId: f.sessionId, status: 'Approved' },
+              };
+            },
+          },
+          '@/store/api/userApi': {
+            useLazyGetCurrentUserQuery: () => [
+              () => ({
+                unwrap: async () => ({
+                  id: f.passenger,
+                  firstName: 'Jean',
+                  lastName: 'Test',
+                }),
+              }),
+            ],
+            useCreateDiditKycSessionMutation: () => [
+              (args: any) => ({
+                unwrap: () =>
+                  invoke(mobile, 'createDiditKycSession', args, auth),
+              }),
+              { isLoading: false },
+            ],
+            useSyncDiditKycSessionMutation: () => [
+              (args: any) => ({
+                unwrap: () => invoke(mobile, 'syncDiditKycSession', args, auth),
+              }),
+              { isLoading: false },
+            ],
+          },
+        },
+        { console },
+      );
+      try {
+        const flow = hooks.render(() =>
+          load('hooks/useDiditKycFlow.ts').useDiditKycFlow({
+            sourceScreen: 'profile',
+          }),
+        );
+        const result = await flow.startDiditKyc({
+          skipLegalIdentityConfirmation: true,
+        });
+        expect(result?.status).toBe('approved');
+        expect(sdkCalls).toEqual(['synthetic-sdk-token']);
+      } finally {
+        hooks.unmount();
+      }
+      const kyc = await invoke(mobile, 'getKycStatus', undefined, auth);
+      expect(kyc.status).toBe('approved');
+      let [archive] = await http(`/admin/kyc/${kyc.id}/evidence`);
+      expect(archive.state).toBe('pending');
+      expect(archive.revision).toBe(2);
+      await f.evidence.scheduledTick();
+      expect(f.objects.size).toBe(0);
+      // Provider storage failure must not undo the KYC approval or lose the SQL job.
+      f.archiveFailure = true;
+      await startWorker();
+      const failedCapture = await kycQueue.add(JOBS[1].name, { version: 1 });
+      await until(async () => (await failedCapture.getState()) === 'completed');
+      [archive] = await http(`/admin/kyc/${kyc.id}/evidence`);
+      expect(archive.state).toBe('pending');
+      expect(
+        (await invoke(mobile, 'getKycStatus', undefined, auth)).status,
+      ).toBe('approved');
+      await stopWorker();
+      f.archiveFailure = false;
+      await f.db.query(
+        `UPDATE kyc_evidence_archives SET "nextAttemptAt"=now() WHERE id=$1`,
+        [archive.id],
+      );
+      await startWorker();
+      await kycQueue.add(JOBS[1].name, { version: 1 });
+      await until(
+        async () =>
+          (await http(`/admin/kyc/${kyc.id}/evidence`))[0].state === 'ready',
+      );
+      const details = await http(`/admin/kyc/${kyc.id}/evidence/${archive.id}`);
+      expect(details.files).toHaveLength(3);
+      expect(details.attachments.map((a: any) => a.kind).sort()).toEqual([
+        'original_files',
+        'provider_data',
+        'report',
+      ]);
+      const image = await fetch(
+        base + `/admin/kyc/${kyc.id}/evidence/${archive.id}/files/0`,
+        { headers: { Authorization: `Bearer ${token()}` } },
+      );
+      expect(image.status).toBe(200);
+      expect(image.headers.get('cache-control')).toBe('no-store');
+      expect((await image.arrayBuffer()).byteLength).toBeGreaterThan(0);
+      await expect(
+        http(`/admin/kyc/${kyc.id}/evidence`, 'GET', undefined, auth),
+      ).rejects.toMatchObject({ status: 403 });
+      await http(`/admin/kyc/${kyc.id}/evidence/${archive.id}`, 'DELETE');
+      await kycQueue.add(JOBS[1].name, { version: 1 });
+      await until(
+        async () =>
+          (await http(`/admin/kyc/${kyc.id}/evidence`))[0].state === 'purged',
+      );
+      expect(f.objects.size).toBe(0);
+      expect(
+        (await invoke(mobile, 'getKycStatus', undefined, auth)).status,
+      ).toBe('approved');
+    });
+    (process.env.JOBS_E2E_CHROME ? it : it.skip)(
+      'actual admin browser: launch without reload, fresh terminal recipients and saved audience hydration',
+      async () => {
+        const { IsolatedBrowser } = require('../../test/jobs-e2e/browser.cjs');
+        const browser = new IsolatedBrowser();
+        const origin = new URL(base).origin;
+        const allowed = [
+          (f.db.options as any).port,
+          new URL(process.env.JOBS_TEST_REDIS_URL!).port,
+          new URL(base).port,
+        ];
+        await f.user('passenger', '+243900000006');
+        try {
+          await browser.start(
+            process.env.JOBS_E2E_CHROME,
+            origin,
+            (port: number) => {
+              expect(network.count()).toBe(0);
+              network.restore();
+              network = restrictConnections([...allowed, port]);
+            },
+          );
+          await browser.send('Network.setCookie', {
+            name: 'accessToken',
+            value: token(),
+            url: origin,
+            sameSite: 'Strict',
+          });
+          await browser.send('Page.navigate', { url: origin + '/e2e/admin' });
+          await browser.until(
+            "document.body.innerText.includes('Nouvelle campagne')",
+          );
+          await browser.click('Nouvelle campagne');
+          await browser.until("!!document.querySelector('#sms-message')");
+          await browser.fill(
+            'input[placeholder="Promo week-end novembre"]',
+            'E2E navigateur',
+          );
+          await browser.fill('#sms-message', 'Salut {prenom}');
+          await browser.click('Liste de numéros');
+          await browser.until("!!document.querySelector('#sms-phones')");
+          await browser.fill('#sms-phones', '+243900000006');
+          await browser.until(
+            "document.body.innerText.includes('1 destinataires')",
+          );
+          await f.resetBudget();
+          await browser.click('M’envoyer un test');
+          await browser.until(
+            "document.body.innerText.includes('Test envoyé le')",
+          );
+          const create = browser.requests.find(
+            (r: any) => r.method === 'POST' && r.url.endsWith('/campaigns'),
+          );
+          const [saved] = await f.db.query(
+            'SELECT audience FROM sms_campaigns WHERE name=$1',
+            ['E2E navigateur'],
+          );
+          expect(JSON.parse(create.postData).audience).toEqual(saved.audience);
+          expect(JSON.stringify(JSON.parse(create.postData).audience)).not.toBe(
+            JSON.stringify(saved.audience),
+          );
+          await browser.until(
+            "[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Envoyer à 1 personnes' && !b.disabled)",
+          );
+          expect(
+            await browser.evaluate(
+              "document.body.innerText.includes('Enregistrez vos modifications.')",
+            ),
+          ).toBe(false);
+          expect(
+            await browser.evaluate(
+              "[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Enregistrer le brouillon').disabled",
+            ),
+          ).toBe(true);
+          // No page reload between create/test and launch: the saved draft is already clean.
+          await browser.click('Envoyer à 1 personnes');
+          await browser.until("!!document.querySelector('[role=alertdialog]')");
+          // Confirm in the real FeedbackProvider dialog, not window.confirm.
+          await browser.evaluate(
+            "[...document.querySelectorAll('[role=alertdialog] button')].find(b=>b.textContent.trim()==='Envoyer à 1 personnes').click()",
+          );
+          await browser.until(
+            "document.body.innerText.includes('Annuler la campagne')",
+          );
+          const [c] = await f.db.query(
+            'SELECT id,status FROM sms_campaigns WHERE name=$1',
+            ['E2E navigateur'],
+          );
+          expect(c.status).toBe('sending');
+          const before = f.sent.filter(
+            (s) => s.phone === '+243900000006',
+          ).length;
+          expect(before).toBe(0);
+          await f.resetBudget();
+          await startWorker();
+          await smsQueue.add(JOBS[0].name, { version: 1 });
+          // Wait for the actual RTK polling refresh, no forced reload or response stub.
+          await browser.until(
+            "document.body.innerText.includes('Terminée') && !document.body.innerText.includes('Annuler la campagne')",
+            25000,
+          );
+          expect(
+            f.sent.filter((s) => s.phone === '+243900000006'),
+          ).toHaveLength(1);
+          expect(browser.errors).toEqual([]);
+          expect(browser.blocked).toBe(0);
+          const recipients = await invoke(admin, 'getSmsRecipients', {
+            id: c.id,
+            page: 1,
+            limit: 25,
+          });
+          expect(recipients.items[0].status).toBe('sent');
+          await browser.until(
+            "document.querySelector('tbody tr td:nth-child(2)')?.innerText.trim() === 'Envoyé'",
+            5000,
+          );
+          await browser.screenshot(resolve('tmp/jobs-e2e/admin-completed.png'));
+
+          // Separate unsent draft: asynchronous loading must rehydrate the raw phone field.
+          await browser.click('Toutes les campagnes');
+          await browser.until(
+            "document.body.innerText.includes('Nouvelle campagne')",
+          );
+          await browser.click('Nouvelle campagne');
+          await browser.until("!!document.querySelector('#sms-message')");
+          await browser.fill(
+            'input[placeholder="Promo week-end novembre"]',
+            'E2E audience rechargée',
+          );
+          await browser.fill('#sms-message', 'Salut {prenom}');
+          await browser.click('Liste de numéros');
+          await browser.fill('#sms-phones', '+243900000006');
+          await browser.click('Enregistrer le brouillon');
+          await browser.until(
+            "new URL(location.href).searchParams.get('campagne') !== 'nouvelle' && [...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Enregistrer le brouillon' && b.disabled)",
+          );
+          await browser.send('Page.reload');
+          await browser.until(
+            "document.querySelector('#sms-phones')?.value === '+243900000006'",
+          );
+          expect(
+            await browser.evaluate(
+              "document.body.innerText.includes('1 numéro reconnu')",
+            ),
+          ).toBe(true);
+          await browser.screenshot(
+            resolve('tmp/jobs-e2e/admin-audience-reloaded.png'),
+          );
+          expect(browser.errors).toEqual([]);
+          expect(browser.blocked).toBe(0);
+          console.log(
+            'E2E browser: launch without reload, recipient sent, audience restored; no external browser requests',
+          );
+        } finally {
+          await browser.stop();
+        }
+      },
+    );
+    it('exposes queue monitoring without storing identities, messages or documents in jobs', async () => {
+      if (!runtime) await startWorker();
+      await runtime!.maintain();
+      expect(runtime!.healthy()).toBe(true);
+      expect(events.some((e) => e.event === 'heartbeat')).toBe(true);
+      expect(
+        events.some(
+          (e) => e.event === 'queue-metrics' && e.queue === JOBS[1].name,
+        ),
+      ).toBe(true);
+      for (const q of [smsQueue, kycQueue]) {
+        const jobs = await q.getJobs([
+          'completed',
+          'failed',
+          'wait',
+          'delayed',
+          'active',
+        ]);
+        expect(jobs.length).toBeGreaterThan(0);
+        expect(
+          jobs.every((job) => JSON.stringify(job.data) === '{"version":1}'),
+        ).toBe(true);
+        expect(await q.getFailedCount()).toBe(0);
+        console.log(
+          'E2E queue summary',
+          q.name,
+          await q.getJobCounts(
+            'completed',
+            'failed',
+            'wait',
+            'active',
+            'delayed',
+          ),
+        );
+      }
+      expect(network.count()).toBe(0);
+    });
+    it('boots the built standalone worker, serves health/EMF only, then drains on its shutdown handler', async () => {
+      const {
+        workerProcessSmoke,
+      } = require('../../test/jobs-e2e/worker-process.cjs');
+      const result = await workerProcessSmoke(
+        f.db.options,
+        process.env.JOBS_TEST_REDIS_URL,
+        (port: number) => {
+          expect(network.count()).toBe(0);
+          network.restore();
+          network = restrictConnections([
+            port,
+            (f.db.options as any).port,
+            new URL(base).port,
+            new URL(process.env.JOBS_TEST_REDIS_URL!).port,
+          ]);
+        },
+      );
+      expect(result).toMatchObject({
+        health: 200,
+        businessRoute: 404,
+        exitCode: 0,
+      });
+      console.log('E2E standalone worker', result);
+    });
+  },
+);

@@ -1,0 +1,112 @@
+import { ConfigService } from '@nestjs/config';
+import {
+  BackgroundJobsConfig,
+  bullJobsEnabled,
+  jobsSettings,
+} from './jobs.config';
+import { assertNoEviction, deadline } from './jobs.runtime';
+import { jobMetrics } from './jobs.metrics';
+import { SmsDeliveryService } from '../sms-marketing/sms.delivery';
+import { KycEvidenceService } from '../users/kyc-evidence/kyc-evidence.service';
+
+describe('background jobs configuration and cron cutover', () => {
+  it('isolates alarm dimensions by environment without serializing unexpected payloads', () => {
+    const metric = jobMetrics(
+      { event: 'heartbeat', extra: 'synthetic-private-data' } as any,
+      'production',
+    );
+    expect(metric.Environment).toBe('production');
+    expect(metric._aws.CloudWatchMetrics[0].Dimensions[0]).toContain(
+      'Environment',
+    );
+    expect(JSON.stringify(metric)).not.toContain('synthetic-private-data');
+    expect(() =>
+      jobMetrics({ event: 'heartbeat' }, 'invalid/environment'),
+    ).toThrow();
+  });
+  const config = (overrides: Record<string, string> = {}) =>
+    new ConfigService({
+      NODE_ENV: 'production',
+      REDIS_URL: 'rediss://:cache-secret@cache.test:6379/0',
+      BULLMQ_REDIS_URL: 'rediss://:job-secret@jobs.test:6379/0',
+      BULLMQ_ENABLED: 'false',
+      ...overrides,
+    });
+  it('defaults disabled and never connects during API config validation', () => {
+    expect(bullJobsEnabled(config())).toBe(false);
+    expect(() =>
+      new BackgroundJobsConfig(config({ BULLMQ_REDIS_URL: '' })).onModuleInit(),
+    ).not.toThrow();
+    expect(() =>
+      new BackgroundJobsConfig(
+        config({ BULLMQ_ENABLED: 'true' }),
+      ).onModuleInit(),
+    ).not.toThrow();
+  });
+  it.each(['1', 'yes', 'TRUE'])('rejects ambiguous flags %s', (flag) => {
+    expect(() => bullJobsEnabled(config({ BULLMQ_ENABLED: flag }))).toThrow(
+      'BULLMQ_ENABLED_INVALID',
+    );
+  });
+  it.each([
+    '',
+    'redis://:password@jobs.test:6379/0',
+    'rediss://jobs.test:6379',
+    'rediss://:password@cache.test:6379/9',
+    'rediss://:password@jobs.test:6379/0?tls=false',
+    'rediss://:password@jobs.test:6379/nope',
+    'http://jobs.test/',
+  ])('rejects unsafe queue URL', (url) => {
+    expect(() => jobsSettings(config({ BULLMQ_REDIS_URL: url }))).toThrow(
+      'BULLMQ_CONFIGURATION_INVALID',
+    );
+  });
+  it('rejects same local server even with a different DB and hostname spelling', () => {
+    expect(() =>
+      jobsSettings(
+        config({
+          NODE_ENV: 'test',
+          REDIS_URL: 'redis://localhost:6379/0',
+          BULLMQ_REDIS_URL: 'redis://127.0.0.1:6379/15',
+        }),
+      ),
+    ).toThrow();
+  });
+  it('uses TLS verification and Bull prefix, not ioredis keyPrefix', () => {
+    const result = jobsSettings(config({ BULLMQ_PREFIX: 'test-jobs' }));
+    expect(result.prefix).toBe('test-jobs');
+    expect(result.connection.tls).toEqual({ rejectUnauthorized: true });
+    expect(result.connection.keyPrefix).toBeUndefined();
+    expect(() =>
+      jobsSettings(config({ BULLMQ_PREFIX: 'invalid:prefix' })),
+    ).toThrow();
+  });
+  it('refuses eviction-capable Redis and bounds control commands', async () => {
+    expect(() =>
+      assertNoEviction('maxmemory_policy:allkeys-lru\r\n'),
+    ).toThrow();
+    expect(() =>
+      assertNoEviction('maxmemory_policy:noeviction\r\n'),
+    ).not.toThrow();
+    await expect(deadline(new Promise(() => {}), 10)).rejects.toThrow(
+      'BULLMQ_DEADLINE',
+    );
+  });
+  it.each(['true', 'false'])(
+    'selects exactly the intended legacy cron owner: %s',
+    async (flag) => {
+      const sms = {
+        config: { env: config({ BULLMQ_ENABLED: flag }) },
+        tick: jest.fn(async () => {}),
+      };
+      const kyc = {
+        config: config({ BULLMQ_ENABLED: flag }),
+        tick: jest.fn(async () => {}),
+      };
+      await SmsDeliveryService.prototype.scheduledTick.call(sms);
+      await KycEvidenceService.prototype.scheduledTick.call(kyc);
+      expect(sms.tick).toHaveBeenCalledTimes(flag === 'true' ? 0 : 1);
+      expect(kyc.tick).toHaveBeenCalledTimes(flag === 'true' ? 0 : 1);
+    },
+  );
+});

@@ -48,6 +48,26 @@ resource "aws_iam_role" "github_actions" {
 
 data "aws_iam_policy_document" "github_actions_deploy" {
   statement {
+    sid       = "ReadJobsCutoverFlagOnly"
+    actions   = ["ssm:GetParameter"]
+    resources = ["arn:${data.aws_partition.current.partition}:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${local.ssm_prefix}/env/BULLMQ_ENABLED"]
+  }
+  statement {
+    sid       = "DecryptJobsCutoverFlagOnly"
+    actions   = ["kms:Decrypt"]
+    resources = [aws_kms_key.application.arn]
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["ssm.${var.aws_region}.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "kms:EncryptionContext:PARAMETER_ARN"
+      values   = ["arn:${data.aws_partition.current.partition}:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${local.ssm_prefix}/env/BULLMQ_ENABLED"]
+    }
+  }
+  statement {
     sid       = "GetECRAuthorizationToken"
     effect    = "Allow"
     actions   = ["ecr:GetAuthorizationToken"]
@@ -76,7 +96,7 @@ data "aws_iam_policy_document" "github_actions_deploy" {
       "ecs:DescribeServices",
       "ecs:UpdateService",
     ]
-    resources = [local.ecs_service_arn]
+    resources = [local.ecs_service_arn, local.jobs_service_arn]
   }
 
   statement {
@@ -107,7 +127,7 @@ data "aws_iam_policy_document" "github_actions_deploy" {
     sid       = "RegisterImmutableApplicationRevision"
     effect    = "Allow"
     actions   = ["ecs:RegisterTaskDefinition"]
-    resources = [local.ecs_task_definition_arn_pattern]
+    resources = [local.ecs_task_definition_arn_pattern, local.jobs_task_arn]
   }
 
   statement {
@@ -125,10 +145,10 @@ data "aws_iam_policy_document" "github_actions_deploy" {
     actions = [
       "iam:PassRole",
     ]
-    resources = [
+    resources = concat([
       aws_iam_role.ecs_task.arn,
       aws_iam_role.ecs_task_execution.arn,
-    ]
+    ], [for role in aws_iam_role.jobs : role.arn])
 
     condition {
       test     = "StringEquals"

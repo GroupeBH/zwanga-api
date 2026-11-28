@@ -44,6 +44,14 @@ function estimate(options = {}, selected = profile) {
     temporaryTasks: extraTaskHours * (taskRate + h.publicIpv4),
     otherServicesAllowance: overhead,
   };
+  if (selected.enable_background_jobs_infra) {
+    const workers = finite('jobsWorkers', selected.background_jobs_desired_count ?? 0);
+    if (!Number.isInteger(workers) || workers > 2) throw new Error('Jobs workers must be 0, 1 or 2');
+    // Dedicated replicated Valkey; 0.25 vCPU/1 GiB ARM worker, no ALB/NAT.
+    lines.jobsValkey = hours * 2 * h.valkey['cache.t4g.micro'];
+    lines.jobsWorkers = hours * workers * (0.25 * h.fargateArmVcpu + h.fargateArmGib);
+    lines.jobsIpv4 = hours * workers * h.publicIpv4;
+  }
   const total = Object.values(lines).reduce((sum, value) => sum + value, 0);
   // Scenario replaces the extra-task provision with a full month at the ceiling,
   // plus 20 deployment/migration task-hours. It is not a maximum AWS bill.

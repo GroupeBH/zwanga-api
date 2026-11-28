@@ -1,5 +1,14 @@
 # Journal détaillé des changements d'infrastructure AWS
 
+## INFRA-2026-11-27-001 — BullMQ SMS/KYC et worker isolé (préparation)
+
+- Local uniquement, aucun apply/déploiement/SMS réel. Configuration désactivée par défaut ; profil de préparation à zéro worker.
+- Deux files BullMQ pour relever les files métier PostgreSQL existantes : campagnes SMS et archivage/purge KYC. Aucun déplacement GPS, alertes de trajet, OTP ou finance. Pas de migration SQL supplémentaire.
+- Infra opt-in : Valkey dédié `noeviction`, deux micro Multi-AZ/TLS/KMS/snapshots ; Fargate 0,25 vCPU/1 Gio sans ALB, pool SQL 3, IAM S3 preuves privé, secrets filtrés, règles SG dédiées, logs/heartbeat/attente/erreurs/mémoire vers SNS.
+- CI : même digest worker/API après migrations, refus de bascule sans worker actif et déploiement worker vérifié avant API. Permissions CI limitées au service/famille jobs et au seul flag SSM/KMS. Tests Redis jetable obligatoires.
+- Coût indicatif sur tarifs archivés du 10/11 : environ +35,12 USD/mois avec un worker, modèle total 198,71 USD hors taxes et variables. Le plafond 175 USD demande une nouvelle décision ; capacité 750/1 000 non certifiée.
+- Recette et ordre de bascule/rollback, limites des métriques, staging non basculé : `../../docs/operations/background-jobs.md`. Une coupure Redis retarde les traitements mais ne supprime pas les intentions SQL ; reprise SQL et réconciliation des schedulers. Ne pas relancer les SMS incertains.
+
 ## INFRA-2026-11-26-002 — Préparation du comparatif de capacité
 
 - Statut : local uniquement, aucune modification Terraform de production, aucun apply ni lancement AWS.

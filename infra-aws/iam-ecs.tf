@@ -63,6 +63,7 @@ data "aws_iam_policy_document" "ecs_task_execution_secrets" {
           trimsuffix(aws_cloudwatch_log_group.database_import.arn, ":*"),
         ],
         [for group in aws_cloudwatch_log_group.ecs_otel : trimsuffix(group.arn, ":*")],
+        [for group in aws_cloudwatch_log_group.jobs : trimsuffix(group.arn, ":*")],
       )
     }
   }

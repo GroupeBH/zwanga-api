@@ -120,7 +120,13 @@ Une reprise exige un test réussi postérieur à la pause. Le reste des campagne
 reste en pause jusqu'à reprise explicite. Une campagne planifiée sans
 destinataires repasse par la préparation, pas directement par la clôture.
 
-## File PostgreSQL, pas BullMQ dans ce lot
+## File PostgreSQL et relève BullMQ optionnelle
+
+Le worker BullMQ est désormais disponible pour relever cette file en dehors des
+API. La durabilité, les budgets, les baux et les envois incertains restent gérés en
+PostgreSQL ; aucune campagne n'est directement encodée dans Redis. La bascule et
+l'infrastructure dédiée sont décrites dans [le guide jobs](operations/background-jobs.md).
+Sans `BULLMQ_ENABLED=true`, le cron historique conserve son fonctionnement.
 
 Migration `1780000149000-SmsMarketing.ts` : `sms_campaigns`,
 `sms_campaign_recipients`, `sms_opt_outs`, `sms_audit`, `sms_intents`,

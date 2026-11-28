@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { BackgroundJobsConfigModule } from './background-jobs/jobs.config.module';
 import { SmsMarketingModule } from './sms-marketing/sms-marketing.module';
 import { ZonesModule } from './zones/zones.module';
 import { MobileOperationsModule } from './mobile-operations/mobile-operations.module';
@@ -76,6 +77,7 @@ import { AssetCreditModule } from './asset-credit/asset-credit.module';
       inject: [ConfigService],
     }),
     ScheduleModule.forRoot(),
+    BackgroundJobsConfigModule,
     CommonModule,
     ThrottlerModule.forRootAsync({
       imports: [ConfigModule, CommonModule],
