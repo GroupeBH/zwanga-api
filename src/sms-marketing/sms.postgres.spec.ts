@@ -264,6 +264,83 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
         optedOut: 1,
       });
     });
+    it('counts a phone once even with multiple recent sends and removed opt-outs', async () => {
+      for (const status of ['sent', 'delivered']) {
+        const c = await draft();
+        await db.query(
+          `INSERT INTO sms_campaign_recipients
+          ("campaignId","userId",phone,"renderedText",segments,"optOutCode",status,"sentAt")
+          VALUES($1,$2,'+243900000001','Synthetic',1,sms_new_code(),$3,now())`,
+          [c.id, passenger, status],
+        );
+      }
+      await db.query(`INSERT INTO sms_opt_outs(phone,source,"removedAt")
+        VALUES('+243900000002','team',now()),('+243900000002','team',now())`);
+      const estimate = () =>
+        campaigns.estimate(actor, {
+          audience: standard(),
+          message: 'Bonjour {prenom},',
+        });
+      expect(await estimate()).toMatchObject({
+        recipients: 1,
+        segments: 1,
+        excluded: { frequencyCap: 1, duplicates: 0, optedOut: 0 },
+      });
+      await optOuts.add(actor, {
+        phone: '+243900000001',
+        source: 'team',
+        reason: 'Synthetic',
+      });
+      expect(await estimate()).toMatchObject({
+        recipients: 1,
+        segments: 1,
+        excluded: { frequencyCap: 0, duplicates: 0, optedOut: 1 },
+      });
+    });
+    it.each(['Bonjour !', 'Bonjour {PRENOM},'])(
+      'keeps grouped estimates and frozen messages identical with duplicate phones and mixed names (%#)',
+      async (message) => {
+        const names = [
+          null,
+          '',
+          'Jean Paul',
+          'Jean Paul',
+          'Émilie',
+          '🚗'.repeat(25),
+          '\\1',
+        ];
+        for (const [index, firstName] of names.entries())
+          await user('passenger', `+24390000010${index}`, { firstName });
+        await user('passenger', '0900000001', { firstName: 'Duplicate' });
+        const expectedRecipients = 2 + names.length;
+        const c = await draft(standard(), message);
+        const estimate = await campaigns.estimate(actor, {
+          audience: standard(),
+          message,
+        });
+        expect(estimate.recipients).toBe(expectedRecipients);
+        expect(estimate.excluded.duplicates).toBe(1);
+        // Direct freeze stays inside the disposable DB: no provider call.
+        await repository.transaction((m) =>
+          audience.freeze(m, c.id, standard(), message),
+        );
+        const rows = await db.query(
+          `SELECT r."renderedText",r."optOutCode",r.segments,u."firstName"
+          FROM sms_campaign_recipients r JOIN users u ON u.id=r."userId" WHERE r."campaignId"=$1`,
+          [c.id],
+        );
+        expect(rows).toHaveLength(expectedRecipients);
+        let totalSegments = 0;
+        for (const row of rows) {
+          const rendered = renderSms(message, row.firstName, config.suffix());
+          expect(row.renderedText).toBe(rendered.slice(0, -8) + row.optOutCode);
+          expect(row.segments).toBe(smsLength(rendered).segments);
+          totalSegments += row.segments;
+        }
+        expect(estimate.segments).toBe(totalSegments);
+        expect(transport.send).not.toHaveBeenCalled();
+      },
+    );
     it('normalizes known phones, excludes unknowns, counts duplicates and overrides filters', async () => {
       await db.query('UPDATE users SET phone=$2 WHERE id=$1', [
         passenger,
@@ -715,23 +792,35 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
         enabled.mockRestore();
       }
     });
-    it('measures one aggregate query on 50,000 synthetic recipients', async () => {
-      await db.query(`INSERT INTO users(id,phone,role,"firstName","lastName")
+    it.each(['Bonjour !', 'Bonjour {prenom},'])(
+      'measures one aggregate query on 50,000 synthetic recipients (%s)',
+      async (message) => {
+        await db.query(`INSERT INTO users(id,phone,role,"firstName","lastName")
       SELECT gen_random_uuid(),'+24398'||lpad(n::text,7,'0'),'passenger','Jean','Synthetic' FROM generate_series(1,49998) n`);
-      await db.query('ANALYZE users');
-      const start = performance.now();
-      const estimate = await campaigns.estimate(actor, {
-        audience: standard(),
-        message: 'Bonjour !',
-      });
-      const elapsed = Math.round(performance.now() - start);
-      expect(estimate.recipients).toBe(50000);
-      expect(estimate.segments).toBe(50000);
-      console.info('SMS aggregate benchmark (synthetic local data)', {
-        recipients: estimate.recipients,
-        elapsedMs: elapsed,
-      });
-      expect(elapsed).toBeLessThan(3000);
-    });
+        await db.query('ANALYZE users');
+        const query = jest.spyOn(db, 'query');
+        try {
+          const start = performance.now();
+          const estimate = await campaigns.estimate(actor, {
+            audience: standard(),
+            message,
+          });
+          const elapsed = Math.round(performance.now() - start);
+          expect(estimate.recipients).toBe(50000);
+          expect(estimate.segments).toBe(50000);
+          expect(
+            query.mock.calls.filter(([sql]) => sql.startsWith('WITH p AS')),
+          ).toHaveLength(1);
+          console.info('SMS aggregate benchmark (synthetic local data)', {
+            recipients: estimate.recipients,
+            personalized: message.includes('{prenom}'),
+            elapsedMs: elapsed,
+          });
+          expect(elapsed).toBeLessThan(3000);
+        } finally {
+          query.mockRestore();
+        }
+      },
+    );
   },
 );

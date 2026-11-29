@@ -415,6 +415,8 @@ const redisPort = Number(process.env.DISPATCH_TEST_REDIS_PORT);
     const vehicle = await db.getRepository(Vehicle).findOneByOrFail({ ownerId: first.id });
     const trip = await db.getRepository(Trip).save({ driverId: first.id, vehicleId: vehicle.id,
       departureLocation: 'A', arrivalLocation: 'B', departureDate: new Date(), status: TripStatus.ACTIVE,
+      // A published shared trip must retain its route; the requested pickup is at its origin.
+      departurePoint: r.departurePoint, arrivalPoint: r.arrivalPoint,
       totalSeats: 2, availableSeats: 2, pricePerSeat: 1000, currentLocation: r.departurePoint,
       lastLocationUpdateAt: new Date() });
     const bookings = Object.assign(Object.create(BookingsService.prototype), {
@@ -453,6 +455,20 @@ const redisPort = Number(process.env.DISPATCH_TEST_REDIS_PORT);
     expect((await offers(r.id)).map(o => o.status)).toEqual(['accepted']);
     expect(await shared.accept(r.passengerId, r.id, proposed.offerId, true)).toEqual(accepted);
     expect(await redis.zScore(REQUEST_DEADLINES_KEY, r.id)).toBeNull();
+  });
+  it('keeps a shared offer pending and its seats intact if the published route is unavailable', async () => {
+    const { first, r, trip, shared } = await sharedFixture();
+    await relay.advance(r.id);
+    const proposed = await shared.propose(first.id, r.id, trip.id);
+    await db.getRepository(Trip).update(trip.id, { arrivalPoint: null });
+    await expect(shared.accept(r.passengerId, r.id, proposed.offerId, true))
+      .rejects.toMatchObject({ response: { code: 'BOOKING_PICKUP_ROUTE_UNAVAILABLE' } });
+    expect(await db.getRepository(Booking).count()).toBe(0);
+    expect((await db.getRepository(Trip).findOneByOrFail({ id: trip.id })).availableSeats).toBe(2);
+    expect((await offers(r.id)).map(o => o.status)).toEqual(['pending']);
+    await db.getRepository(Trip).update(trip.id, { arrivalPoint: r.arrivalPoint });
+    expect((await shared.accept(r.passengerId, r.id, proposed.offerId, true)).tripId).toBe(trip.id);
+    expect(await db.getRepository(Booking).count()).toBe(1);
   });
   it.each(['decline', 'timeout'])('relays to the next driver when passenger sharing consent ends (%s)', async outcome => {
     const { first, second, r, trip, shared } = await sharedFixture();

@@ -36,7 +36,8 @@ const pgBin = process.env.PAYOUT_TEST_POSTGRES_BIN;
     const driver = randomUUID(),
       admin = randomUUID(),
       payoutId = randomUUID(),
-      paymentId = randomUUID();
+      paymentId = randomUUID(),
+      bookingId = randomUUID();
     const executable = (name: string) =>
       join(pgBin!, process.platform === 'win32' ? `${name}.exe` : name);
     const migration = new AddDriverPayoutRecovery1780000046000();
@@ -116,7 +117,12 @@ const pgBin = process.env.PAYOUT_TEST_POSTGRES_BIN;
         amount numeric(12,2), currency varchar(8), phone varchar(30), status varchar(40),
         "paymentTransactionId" uuid REFERENCES payment_transactions(id), "requestedAt" timestamp,
         "processedAt" timestamp, "failureReason" varchar(500), "createdAt" timestamp DEFAULT now(), "updatedAt" timestamp DEFAULT now());
+      -- The real payout guard checks the booking subsidy and the earning currency.
+      CREATE TABLE bookings (id uuid PRIMARY KEY,
+        "firstTripSubsidyApplied" boolean NOT NULL DEFAULT false,
+        "zwangaSubsidyAmount" numeric(12,2) DEFAULT 0, "paymentCurrency" varchar(8) DEFAULT 'CDF');
       CREATE TABLE driver_earnings (id uuid PRIMARY KEY, "driverId" uuid, "netAmount" numeric(12,2),
+        "bookingId" uuid REFERENCES bookings(id), currency varchar(8) NOT NULL DEFAULT 'CDF',
         "assetRepaymentAmount" numeric(12,2) NOT NULL DEFAULT 0,
         "proRepaymentAmount" numeric(12,2) NOT NULL DEFAULT 0,
         "proCreditPending" boolean NOT NULL DEFAULT false, status varchar(20));`);
@@ -159,9 +165,11 @@ const pgBin = process.env.PAYOUT_TEST_POSTGRES_BIN;
       await source.query('DELETE FROM driver_payouts');
       await source.query('DELETE FROM payment_transactions');
       await source.query('DELETE FROM driver_earnings');
+      await source.query('DELETE FROM bookings');
+      await source.query('INSERT INTO bookings (id) VALUES ($1)', [bookingId]);
       await source.query(
-        `INSERT INTO driver_earnings (id,"driverId","netAmount",status) VALUES ($1,$2,10000,'available')`,
-        [randomUUID(), driver],
+        `INSERT INTO driver_earnings (id,"driverId","bookingId","netAmount",status) VALUES ($1,$2,$3,10000,'available')`,
+        [randomUUID(), driver, bookingId],
       );
       await source.query(
         `INSERT INTO payment_transactions (id,"userId",purpose,"relatedEntityType","relatedEntityId",provider,method,status,reference,amount,currency)
@@ -235,6 +243,27 @@ const pgBin = process.env.PAYOUT_TEST_POSTGRES_BIN;
       expect(await balance()).toBe(0);
       await source.query('UPDATE driver_earnings SET "proCreditPending"=false,"proRepaymentAmount"=400 WHERE "driverId"=$1', [driver]);
       expect(await balance()).toBe(9600);
+    });
+
+    it('preserves the subsidy review hold after support releases an unpaid payout', async () => {
+      const balance = () => (settlements as unknown as {
+        getAvailableBalanceWithManager: (manager: DataSource['manager'], id: string) => Promise<number>;
+      }).getAvailableBalanceWithManager(source.manager, driver);
+      await source.query(
+        'UPDATE bookings SET "firstTripSubsidyApplied"=true,"zwangaSubsidyAmount"=7501 WHERE id=$1',
+        [bookingId],
+      );
+      await expect(balance()).rejects.toMatchObject({
+        response: { code: 'SUBSIDY_PAYOUT_REVIEW_REQUIRED' },
+      });
+      expect(await (settlements as any).getAvailableBalance(driver)).toBe(0);
+      await recovery.resolveNotPaid(admin, payoutId, dto);
+      await expect(balance()).rejects.toMatchObject({
+        response: { code: 'SUBSIDY_PAYOUT_REVIEW_REQUIRED' },
+      });
+      // The legitimate cap boundary remains payable once the anomaly is reviewed.
+      await source.query('UPDATE bookings SET "zwangaSubsidyAmount"=7500 WHERE id=$1', [bookingId]);
+      expect(await balance()).toBe(10000);
     });
 
     it('late verified success is retained, debits available gains and blocks withdrawals until reviewed', async () => {
