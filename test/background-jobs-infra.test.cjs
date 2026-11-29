@@ -1,0 +1,80 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { estimate } = require('../infra-aws/scripts/capacity-cost.cjs');
+const { deployJobs } = require('../infra-aws/scripts/deploy-jobs.cjs');
+const profile = require('../infra-aws/profiles/capacity-175.tfvars.json');
+const hcl = readFileSync('infra-aws/background-jobs.tf', 'utf8');
+test('dedicated replicated noeviction Redis and worker are opt-in; existing cache unchanged', () => {
+  assert.match(hcl, /name\s*=\s*"maxmemory-policy"\s+value\s*=\s*"noeviction"/);
+  assert.match(hcl, /num_cache_clusters\s*=\s*2/);
+  assert.match(hcl, /transit_encryption_mode\s*=\s*"required"/);
+  assert.match(hcl, /snapshot_retention_limit\s*=\s*7/);
+  assert.match(hcl, /variable "enable_background_jobs_infra"\s*\{\s*type\s*=\s*bool\s*default\s*=\s*false/);
+  assert.match(hcl, /desired_count\s*=\s*var.background_jobs_desired_count/);
+  assert.match(hcl, /dist\/background-jobs\/main\.js/);
+  assert.doesNotMatch(hcl, /load_balancer\s*\{/);
+  const secrets = hcl.split('jobs_secret_allowlist = toset([')[1].split('])')[0];
+  assert.doesNotMatch(secrets, /JWT_SECRET|JWT_REFRESH_SECRET|FLEXPAY|PAWAPAY/);
+  assert.match(readFileSync('infra-aws/redis.tf', 'utf8'), /parameter_group_name\s*=\s*"default.valkey7"/);
+});
+test('optional preparation does not silently enable a billable worker or API cutover', () => {
+  const p = require('../infra-aws/profiles/background-jobs.prepare.tfvars.json');
+  assert.equal(p.background_jobs_desired_count, 0); assert.equal(p.enable_background_jobs, false);
+  const old = estimate();
+  const prepared = estimate({}, { ...profile, ...p });
+  const active = estimate({}, { ...profile, ...p, background_jobs_desired_count: 1 });
+  assert.ok(prepared.estimatedUsd > old.estimatedUsd + 20);
+  assert.ok(active.estimatedUsd > old.estimatedUsd + 35);
+  assert.equal(active.withinIllustrativeBudget, false);
+  assert.equal(active.capacityValidated, false);
+});
+function scenario({ enabled = false, missing = false, desired = 1, failedWait = false } = {}) {
+  const calls = [];
+  const taskDefinition = { family: 'project-production-jobs', containerDefinitions: [{ name: 'jobs', image: 'old' }] };
+  const service = { status: 'ACTIVE', desiredCount: desired, taskDefinition: 'arn:aws:ecs:r:a:task-definition/project-production-jobs:1' };
+  return {
+    calls,
+    options: {
+      cluster: 'project-production-cluster', apiService: 'project-production-api', apiRevision: 'api:2',
+      image: 'example.invalid/repo@sha256:' + 'a'.repeat(64), log: () => {},
+      wait: async () => { if (failedWait) throw new Error('rollback'); },
+      aws: async args => {
+        calls.push(args);
+        if (args[1] === 'describe-task-definition' && args[3] === 'api:2')
+          return { taskDefinition: { containerDefinitions: [{ name: 'api', secrets: [{ name: 'BULLMQ_ENABLED', valueFrom: 'flag' }] }] } };
+        if (args[0] === 'ssm') return { Parameter: { Value: String(enabled) } };
+        if (args[1] === 'describe-services') return missing ? { services: [], failures: [{ reason: 'MISSING' }] } : { services: [service] };
+        if (args[1] === 'describe-task-definition') return { taskDefinition };
+        if (args[1] === 'register-task-definition') return { taskDefinition: { taskDefinitionArn: 'new-worker:3' } };
+        if (args[1] === 'update-service') return { service: { deployments: [{ status: 'PRIMARY', id: 'ecs-svc/123' }] } };
+        return {};
+      },
+    },
+  };
+}
+test('CI skips absent worker only while API legacy mode remains enabled', async () => {
+  const off = scenario({ missing: true }); await deployJobs(off.options);
+  assert.equal(off.calls.some(args => args[1] === 'update-service'), false);
+  const on = scenario({ missing: true, enabled: true });
+  await assert.rejects(deployJobs(on.options), /missing/);
+});
+test('CI refuses cutover to a stopped worker', async () => {
+  const s = scenario({ enabled: true, desired: 0 });
+  await assert.rejects(deployJobs(s.options), /active jobs worker/);
+  assert.equal(s.calls.some(args => args[1] === 'update-service'), false);
+});
+test('CI pins exactly the API digest without changing scale and verifies rollout', async () => {
+  const s = scenario({ enabled: true }); await deployJobs(s.options);
+  const registration = s.calls.find(args => args[1] === 'register-task-definition');
+  assert.equal(JSON.parse(registration[3]).containerDefinitions[0].image, s.options.image);
+  assert.equal(s.calls.some(args => args.includes('--desired-count')), false);
+  const failed = scenario({ failedWait: true });
+  await assert.rejects(deployJobs(failed.options), /rollback/);
+});
+test('CI order is migrations, worker, then API; dedicated Redis test is mandatory', () => {
+  const workflow = readFileSync('.github/workflows/deploy.yml', 'utf8');
+  assert.ok(workflow.indexOf('id: migrations') < workflow.indexOf('run: node infra-aws/scripts/deploy-jobs.cjs'));
+  assert.ok(workflow.indexOf('run: node infra-aws/scripts/deploy-jobs.cjs') < workflow.indexOf('id: deploy'));
+  assert.match(workflow, /run: node test\/run-background-jobs-redis.cjs/);
+});

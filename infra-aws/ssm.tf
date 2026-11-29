@@ -95,13 +95,13 @@ locals {
     "DIDIT_API_BASE_URL",
   ])
 
-  generated_secret_parameter_arns_by_env = {
+  generated_secret_parameter_arns_by_env = merge({
     DATABASE_URL       = aws_ssm_parameter.database_url.arn
     REDIS_URL          = aws_ssm_parameter.redis_url.arn
     REDIS_TLS          = aws_ssm_parameter.redis_tls.arn
     JWT_SECRET         = aws_ssm_parameter.jwt_secret.arn
     JWT_REFRESH_SECRET = aws_ssm_parameter.jwt_refresh_secret.arn
-  }
+  }, var.enable_background_jobs_infra ? { BULLMQ_REDIS_URL = aws_ssm_parameter.jobs_redis_url[0].arn } : {})
 
   ecs_environment_parameter_arns_by_env = {
     for name in sort(keys(aws_ssm_parameter.ecs_environment)) :
@@ -123,7 +123,7 @@ locals {
     # AWS_S3_BUCKET_NAME is always Terraform-owned. Keep it reserved even when
     # application_s3_bucket_name is null so a parameter scheduled for deletion
     # cannot be rediscovered as an external secret in the same plan.
-    ["AWS_S3_BUCKET_NAME"],
+    ["AWS_S3_BUCKET_NAME", "BULLMQ_REDIS_URL"],
     keys(local.generated_secret_parameter_arns_by_env),
     keys(local.ecs_environment_parameter_arns_by_env),
     keys(local.generated_runtime_environment_parameter_arns_by_env),

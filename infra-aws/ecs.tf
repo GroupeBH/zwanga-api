@@ -14,6 +14,10 @@ locals {
       DIDIT_KYC_LAUNCH_MODE            = var.didit_kyc_launch_mode
     },
     var.runtime_environment_variables,
+    {
+      BULLMQ_ENABLED = tostring(var.enable_background_jobs)
+      BULLMQ_PREFIX  = local.name_prefix
+    },
     var.enable_xray_tracing ? {
       AWS_XRAY_CONTEXT_MISSING             = "LOG_ERROR"
       NODE_OPTIONS                         = "--require @aws/aws-distro-opentelemetry-node-autoinstrumentation/register"

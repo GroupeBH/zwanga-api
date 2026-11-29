@@ -1,20 +1,10 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
-import { KycEvidenceRepository } from './kyc-evidence.repository';
-import { KycEvidenceService } from './kyc-evidence.service';
-import { KycEvidenceStorage } from './kyc-evidence.storage';
-import { KycEvidenceTransport } from './kyc-evidence.transport';
 import { KycEvidenceController } from './kyc-evidence.controller';
+import { KycEvidenceServicesModule } from './kyc-evidence-services.module';
 
 @Module({
-  imports: [ConfigModule],
+  imports: [KycEvidenceServicesModule],
   controllers: [KycEvidenceController],
-  providers: [
-    KycEvidenceRepository,
-    KycEvidenceService,
-    KycEvidenceStorage,
-    KycEvidenceTransport,
-  ],
-  exports: [KycEvidenceRepository, KycEvidenceStorage],
+  exports: [KycEvidenceServicesModule],
 })
 export class KycEvidenceModule {}
