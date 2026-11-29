@@ -6,6 +6,19 @@ const { join } = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
 const yaml = require('js-yaml');
 const { forbiddenPath, inspect } = require('../scripts/security/check-sensitive-artifacts.cjs');
+const { reviewedFindings } = require('./gitleaks-history-smoke.cjs');
+
+test('historical exceptions are documented exact fingerprints, never broad exclusions', () => {
+  const findings = reviewedFindings(readFileSync('.gitleaksignore', 'utf8'));
+  assert.equal(findings.length, 11);
+  assert.equal(findings.filter(f => f.rule === 'private-key').length, 2);
+  const hash = 'a'.repeat(40);
+  for (const invalid of ['', 'test/', `${hash}:test/*:generic-api-key:1`,
+    `${hash}:infra-aws/tfplan:generic-api-key:1`, `${hash}:../outside:private-key:1`,
+    `${hash}:test/file:generic-api-key:0`, `${hash}:test/file:generic-api-key:1\n${hash}:test/file:generic-api-key:1`]) {
+    assert.throws(() => reviewedFindings(invalid));
+  }
+});
 
 test('blocks plans, state, private variables and real env files, including nested paths', () => {
   for (const path of ['infra-aws/tfplan', 'tfplan.json', 'x/release.tfplan', 'x/release.tfplan.zip',
@@ -55,6 +68,9 @@ test('CI scans all history, redacts, verifies binary checksums and uploads nothi
   assert.match(shell, /--max-archive-depth=3/);
   assert.match(shell, /sha256sum --check --status/);
   assert.match(shell, /check-sensitive-artifacts.cjs --history/);
+  assert.match(shell, /node test\/gitleaks-history-smoke.cjs/);
+  assert.match(shell, /--gitleaks-ignore-path="\$GITHUB_WORKSPACE\/\.gitleaksignore"/);
+  assert.match(shell, /--ignore-gitleaks-allow/);
   assert.doesNotMatch(shell, /baseline-path|--exit-code[ =]0|--verbose/);
   const workflow = yaml.load(readFileSync('.github/workflows/secret-scan.yml', 'utf8'));
   assert.deepEqual(workflow.permissions, { contents: 'read' });

@@ -22,12 +22,14 @@ runs:
         printf '%s  %s\n' "$checksum" "$scan_dir/$archive" | sha256sum --check --status
         tar -xzf "$scan_dir/$archive" -C "$scan_dir" gitleaks
         node test/gitleaks-smoke.cjs "$scan_dir/gitleaks"
+        node test/gitleaks-history-smoke.cjs "$scan_dir/gitleaks"
         # Run both checks even when historical Terraform artifacts are found.
-        # No baseline/allowlist: this incident must not be silently grandfathered in.
+        # Only explicitly reviewed historical fingerprints; never a report baseline.
         artifact_status=0
         leak_status=0
         node scripts/security/check-sensitive-artifacts.cjs --history || artifact_status=$?
         "$scan_dir/gitleaks" git . --redact=100 --no-banner --log-level=error \
+          --gitleaks-ignore-path="$GITHUB_WORKSPACE/.gitleaksignore" --ignore-gitleaks-allow \
           --max-archive-depth=3 --max-decode-depth=3 --log-opts="--all --full-history" || leak_status=$?
         if [[ "$artifact_status" -ne 0 || "$leak_status" -ne 0 ]]; then
           echo 'Secret scan blocked. Review findings privately; never paste raw plans, state or tokens.'

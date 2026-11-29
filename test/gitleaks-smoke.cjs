@@ -8,7 +8,7 @@ const executable = process.argv[2];
 if (!executable) throw new Error('Provide the path to the verified Gitleaks binary.');
 const synthetic = randomBytes(32).toString('hex');
 function scan(input) {
-  const result = spawnSync(resolve(executable), ['stdin', '--redact=100', '--no-banner', '--log-level=error'],
+  const result = spawnSync(resolve(executable), ['stdin', '--redact=100', '--no-banner', '--log-level=error', '--ignore-gitleaks-allow'],
     { input, encoding: 'utf8', timeout: 30000 });
   // Never print subprocess output or the synthetic value, even on failure.
   assert.ok(!(result.stdout || '').includes(synthetic), 'stdout must be redacted');

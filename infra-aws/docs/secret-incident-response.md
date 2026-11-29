@@ -2,6 +2,8 @@
 
 ## Statut du P0 au 26 novembre 2026
 
+Cette section est une photographie historique du 26 novembre, pas un état courant d'AWS. Ne pas relancer une rotation déjà effectuée sur cette seule base. Les contrôles locaux du 29 novembre figurent plus bas et ne revalident pas la production.
+
 L'incident reste ouvert. Les protections CI et les contrôles de rotation sont préparés localement ; aucune rotation AWS, révocation globale de sessions ou réécriture GitHub n'a encore été effectuée dans cette intervention.
 
 La présence de `infra-aws/tfplan` est confirmée dans l'historique local : ajout dans `ba9884f` le 26 septembre, suppression dans `c319fe8` le 6 novembre. Les références locales de `origin/master` et d'autres branches conservent cet historique. Elles ne remplacent pas un inventaire actualisé des références distantes. Le décompte de 36 valeurs exposées est fourni par le signalement, pas recompté ici. Ne pas copier le plan, ses extraits ou ses valeurs dans une issue, un chat ou un rapport public.
@@ -90,4 +92,82 @@ Le P0 ne se ferme qu'avec ces preuves : toutes les valeurs compromises révoqué
 - Après cette purge de test, Gitleaks retrouve les mêmes **10 détections** : enlever le plan ne suffit donc pas à obtenir un historique déclaré propre par le scan. Le rapport est masqué et reste sous `tmp/`, ignoré par Git.
 - Ce miroir est une répétition, **pas un livrable à pousser tel quel plus tard**. Repartir d'un clone neuf après le gel effectif des push, intégrer le traitement des autres détections et vérifier à nouveau toutes les références. Les branches GitHub et la production n'ont pas été modifiées.
 
-Références : [ElastiCache AUTH et ROTATE/SET](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth.html), [suppression de données sensibles sur GitHub](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository), [Gitleaks](https://github.com/gitleaks/gitleaks).
+## Exceptions historiques et contrôles du 29 novembre 2026
+
+Le miroir neuf préparé par l'opérateur a été contrôlé après retrait de `infra-aws/tfplan`. Les **11 détections textuelles** ont été examinées dans leurs commits respectifs, sans publier leurs valeurs :
+
+- 7 UUID d'idempotence dans des tests de retrait et leur documentation ;
+- 1 test de noms invalides de réplicas ;
+- 1 exemple de lien de parrainage également présent dans Swagger, pas un jeton d'authentification ;
+- 1 exemple PEM incomplet, inutilisable, dans `FCM_SETUP.md` ;
+- 1 identité TLS autosignée synthétique, utilisée par les tests de proxy sur loopback et exclue du build applicatif. Sa clé est cryptographiquement valide mais ne doit jamais être réutilisée hors des tests.
+
+`.gitleaksignore` contient uniquement les 11 empreintes **commit complet + chemin + règle + ligne**, accompagnées de leur justification. Aucune valeur secrète, baseline de rapport, exclusion de dossier ou désactivation de règle. Ces empreintes correspondent à l'historique après purge ; elles ne rendent pas propre l'ancien historique. Ne jamais remplir automatiquement ce fichier à partir d'un nouveau rapport. Si une autre réécriture change les empreintes, recommencer la revue au lieu d'élargir les exceptions.
+
+La CI charge explicitement ce fichier et utilise `--ignore-gitleaks-allow` : ajouter un commentaire de suppression dans le code ne contourne pas le contrôle. `test/gitleaks-history-smoke.cjs` crée un dépôt temporaire isolé, sans accès réseau, avec des secrets aléatoires et des clés RSA synthétiques aux 11 mêmes emplacements. Il vérifie :
+
+1. un historique propre est accepté ;
+2. les 11 nouveaux secrets sont détectés, même avec un commentaire de suppression ;
+3. une exception synthétique exacte retire seulement sa propre détection ;
+4. un nouveau secret au même chemin et à la même ligne dans un commit ultérieur bloque encore ;
+5. les valeurs restent masquées dans les sorties et rapports.
+
+Résultats de cette préparation locale : **7 tests Node de politique réussis**, tests des véritables binaires Gitleaks sur stdin et historique réussis, garde d'artefacts **0**, scan intégral **0 détection non exceptée** avec cette politique. Les 11 branches distantes n'avaient pas changé lors de la relecture ; leurs arbres finaux sont identiques hors du seul chemin purgé. Le blob connu du plan n'est plus atteignable dans le miroir nettoyé. Ces constats ne prouvent ni la purge des caches/PR/forks ni l'absence de tout secret que le scanner ne reconnaîtrait pas.
+
+### Refaire le contrôle en PowerShell
+
+Utiliser les variables `$purgeRepo` et `$purgeScanner` de la préparation du miroir et du téléchargement vérifié. Les deux scripts de test et le fichier d'exceptions ci-dessous proviennent du checkout local contenant les correctifs ; ne pas prendre ceux d'une vieille branche.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$securityRoot = 'C:\Users\hp\projects\zwanga-backend'
+$reviewedIgnore = Join-Path $securityRoot '.gitleaksignore'
+if (-not $purgeRepo -or -not $purgeScanner) {
+    throw 'Définir les chemins du miroir nettoyé et du scanner vérifié.'
+}
+foreach ($securityPath in @($purgeRepo, $purgeScanner, $reviewedIgnore)) {
+    if (-not (Test-Path -LiteralPath $securityPath)) { throw 'Chemin de contrôle manquant.' }
+}
+
+node (Join-Path $securityRoot 'test\gitleaks-smoke.cjs') $purgeScanner
+if ($LASTEXITCODE -ne 0) { throw 'Le test du scanner a échoué.' }
+node (Join-Path $securityRoot 'test\gitleaks-history-smoke.cjs') $purgeScanner
+if ($LASTEXITCODE -ne 0) { throw 'Le test des exceptions a échoué.' }
+
+Push-Location -LiteralPath $purgeRepo
+try {
+    node (Join-Path $securityRoot 'scripts\security\check-sensitive-artifacts.cjs') --history
+    $artifactStatus = $LASTEXITCODE
+    & $purgeScanner git . --redact=100 --no-banner --log-level=error `
+        --ignore-gitleaks-allow "--gitleaks-ignore-path=$reviewedIgnore" `
+        --max-archive-depth=3 --max-decode-depth=3 `
+        '--log-opts=--all --full-history'
+    $leakStatus = $LASTEXITCODE
+    if ($artifactStatus -ne 0 -or $leakStatus -ne 0) {
+        throw 'Publication bloquée : contrôle des artefacts ou des secrets en échec.'
+    }
+    Write-Host 'Historique contrôlé avec les exceptions revues ; aucun push exécuté.'
+}
+finally {
+    Pop-Location
+}
+```
+
+### Avant toute publication
+
+Le premier miroir testé utilisait le fichier d'exceptions **externe** du checkout local. Il ne contenait pas encore le commit des correctifs CI : cette première copie ne doit pas être publiée telle quelle.
+
+Une nouvelle copie candidate isolée a ensuite été préparée localement sous `tmp/security-incident/publication-candidate-*/`. Son `manifest.json` identifie le commit local, les références attendues et les contrôles. Elle contient les six fichiers relus, teste et scanne son propre historique avec son propre fichier d'exceptions ; son URL de push est désactivée. Aucun changement GitHub n'est réalisé par cette préparation.
+
+L'inventaire des branches a précisé le périmètre : le garde CI récent existe sur `LAB-8-Mettre-en-place-le-parrainage-dans-la-plateforme`, pas sur `master` ni `release`. Les correctifs sont donc intégrés à cette branche seulement ; les 185 références nettoyées sont conservées et scannées ensemble. Le code métier des autres branches reste inchangé. Porter également le garde sur les anciennes branches est une opération distincte ; ne pas fusionner implicitement toute la branche LAB-8 pour cela.
+
+1. Relire l'intégration des correctifs dans la branche qui utilise actuellement le garde (LAB-8) et vérifier le périmètre de toute extension à d'autres branches. Conserver aussi les modifications locales ; ne pas pousser l'ancien historique pour transporter les correctifs.
+2. Refaire les contrôles sur le **candidat final**, avec son propre `.gitleaksignore`, puis vérifier que les seuls écarts applicatifs supplémentaires sont les correctifs CI relus.
+3. Confirmer le gel de l'équipe et suspendre les workflows de déploiement/publication/migration concernés avant de modifier les références distantes. Aucun changement de protection de branche n'est autorisé implicitement.
+4. Relire les références distantes et leurs anciens SHA immédiatement avant publication. Utiliser les noms UTF-8 exacts de Git (`filter-repo/ref-map` et lecture brute des références distantes) ; ne pas recopier un nom accentué déformé par l'encodage de la console PowerShell.
+5. Faire approuver la liste exacte des branches/tags et publier avec des leases explicites sur les SHA attendus, jamais un `push --mirror` aveugle. Un SHA distant différent oblige à refaire la préparation, pas à écraser les nouveaux travaux.
+6. Vérifier depuis un nouveau clone GitHub, traiter les références PR/caches/forks restantes et faire repartir les collaborateurs de clones propres. Ne réactiver que les workflows qui étaient actifs avant l'intervention, après les contrôles.
+
+Aucun push, commit dans le checkout d'origine, changement de workflow sur GitHub ou changement AWS n'a été effectué pendant cette préparation. Le commit de sécurité existe uniquement dans la copie candidate isolée. L'incident reste ouvert jusqu'aux preuves de clôture listées plus haut.
+
+Références : [ElastiCache AUTH et ROTATE/SET](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth.html), [suppression de données sensibles sur GitHub](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository), [exceptions par empreinte Gitleaks 8.30.1](https://github.com/gitleaks/gitleaks/blob/v8.30.1/README.md#gitleaksignore).

@@ -1,0 +1,25 @@
+# Reviewed on 2026-11-29 against the history with infra-aws/tfplan removed.
+# Exact commit:path:rule:line fingerprints ONLY; no path/rule/global exclusions.
+# Do not regenerate from a report automatically. Each addition needs private review.
+# Rewriting history again can invalidate these fingerprints: re-review, never broaden.
+
+# Invalid replica-name examples in a unit test; no credentials.
+b1bd90311e8d67b01dd511f1eb0ec410e0cc0811:test/load/journeys/scenario-inputs.test.cjs:generic-api-key:44
+
+# Synthetic self-signed TLS identity, used by loopback tests only (not production).
+55f987884b77407996b2409fd73976ecbf3fb4c8:test/fixtures/mobishastra-test-tls.ts:private-key:22
+
+# Idempotency UUIDs in mocked withdrawal tests and API documentation, not auth keys.
+0ed580b5cb48f64da6cf5c32449ca3c967c1fe44:src/wallet/wallet-withdrawals.service.spec.ts:generic-api-key:199
+ceb20a216d03eee83dcfcc266cd2eef61372d384:docs/finance/driver-electronic-trip-payout.md:generic-api-key:172
+ceb20a216d03eee83dcfcc266cd2eef61372d384:src/driver-settlements/driver-settlements.service.spec.ts:generic-api-key:416
+fc70d28c0fd1abee171f6fd5c1a94ebffedd71da:src/driver-settlements/driver-settlements.service.spec.ts:generic-api-key:154
+fc70d28c0fd1abee171f6fd5c1a94ebffedd71da:src/driver-settlements/driver-settlements.service.spec.ts:generic-api-key:190
+fc70d28c0fd1abee171f6fd5c1a94ebffedd71da:src/driver-settlements/driver-settlements.service.spec.ts:generic-api-key:225
+fc70d28c0fd1abee171f6fd5c1a94ebffedd71da:src/driver-settlements/driver-settlements.service.spec.ts:generic-api-key:248
+
+# Public referral-link example also documented in Swagger; not an authentication token.
+a5b415a55116350bd0f27c64dddade21ae8880f2:docs/finance/referral-program.md:generic-api-key:212
+
+# Incomplete PEM placeholder (ellipsis) in setup documentation; not a usable key.
+06300baacbe47590456e34d233a867437578c7d0:FCM_SETUP.md:private-key:56
