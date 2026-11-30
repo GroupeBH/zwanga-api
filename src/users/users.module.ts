@@ -19,9 +19,11 @@ import { DiditKycService } from './didit-kyc.service';
 import { OtpModule } from '../otp/otp.module';
 import { KycEvidenceModule } from './kyc-evidence/kyc-evidence.module';
 import { AwsKycModule } from './aws-kyc/aws-kyc.module';
+import { ProfileNameModule } from './profile-name/profile-name.module';
 
 @Module({
   imports: [
+    ProfileNameModule,
     AccountLifecycleModule,
     TypeOrmModule.forFeature([
       User,

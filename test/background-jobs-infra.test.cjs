@@ -5,6 +5,20 @@ const { estimate } = require('../infra-aws/scripts/capacity-cost.cjs');
 const { deployJobs } = require('../infra-aws/scripts/deploy-jobs.cjs');
 const profile = require('../infra-aws/profiles/capacity-175.tfvars.json');
 const hcl = readFileSync('infra-aws/background-jobs.tf', 'utf8');
+
+test('profile reviews need no dedicated flag and retain per-queue monitoring without new compute', () => {
+  const secrets = hcl.split('jobs_secret_allowlist = toset([')[1].split('])')[0];
+  assert.doesNotMatch(secrets, /"PROFILE_NAME_REVIEW_ENABLED"/);
+  const alarms = readFileSync('infra-aws/background-jobs-monitoring.tf', 'utf8');
+  for (const resource of ['jobs_backlog', 'jobs_failed']) {
+    const block = alarms.split(`resource "aws_cloudwatch_metric_alarm" "${resource}"`)[1].split('alarm_name')[0];
+    assert.match(block, /"profile-name-review-v1"/);
+  }
+  assert.equal((hcl.match(/resource "aws_ecs_service"/g) || []).length, 1);
+  for (const file of ['.env.example', '.env.production.example',
+    'src/users/profile-name/profile-name-review.service.ts', 'src/notifications/notifications.service.ts'])
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /PROFILE_NAME_REVIEW_ENABLED/);
+});
 test('dedicated replicated noeviction Redis and worker are opt-in; existing cache unchanged', () => {
   assert.match(hcl, /name\s*=\s*"maxmemory-policy"\s+value\s*=\s*"noeviction"/);
   assert.match(hcl, /num_cache_clusters\s*=\s*2/);

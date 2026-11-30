@@ -41,8 +41,8 @@ function fixture() {
     isDriver: boolean,
     vehicle?: any,
     phoneVerificationToken?: string,
+    details = { firstName: 'Test', lastName: 'Compte' },
   ) => {
-    const details = { firstName: 'Test', lastName: 'Compte' };
     const options = { ...details, role, isDriver, vehicle, phoneVerificationToken };
     if (provider === 'phone')
       return service.register({
@@ -77,6 +77,25 @@ function fixture() {
 }
 
 describe.each(['phone', 'google', 'apple'])('%s registration phone proof', provider => {
+  it('rejects keyboard names before saving or issuing a session', async () => {
+    const f = fixture();
+    await expect(f.signup(provider, UserRole.PASSENGER, false, undefined, undefined,
+      { firstName: 'XZCXZCXZ', lastName: 'ZXCXZC' })).rejects.toMatchObject({
+      status: 400, response: { code: 'PROFILE_NAME_INVALID', field: 'firstName' },
+    });
+    expect(f.users.save).not.toHaveBeenCalled();
+    expect(f.jwt.signAsync).not.toHaveBeenCalled();
+  });
+  it('blocks administrative sanctions before consuming a proof or creating records', async () => {
+    const f = fixture();
+    f.users.manager.query.mockResolvedValue([{ deleted: false }]);
+    await expect(f.signup(provider, UserRole.PASSENGER, false)).rejects.toMatchObject({
+      status: 409, response: { code: 'PHONE_REGISTRATION_BLOCKED', message: expect.stringContaining('Contactez le support') },
+    });
+    expect(f.users.save).not.toHaveBeenCalled();
+    expect(f.jwt.signAsync).not.toHaveBeenCalled();
+    expect(f.otp.consumePhoneVerificationProof).not.toHaveBeenCalled();
+  });
   it('explains the permanent deleted-phone prohibition before issuing tokens or creating records', async () => {
     const f = fixture();
     f.users.manager.query.mockResolvedValue([{ deleted: true }]);
@@ -153,7 +172,7 @@ for (const provider of ['phone', 'google', 'apple'])
       { status: UserStatus.SUSPENDED, isActive: true },
       { status: UserStatus.ACTIVE, isActive: false },
     ])(
-      'creates a separate account for an unavailable phone owner (%j)',
+      'rejects a new account for an unavailable phone owner (%j)',
       async (state) => {
         const f = fixture();
         f.users.findOne.mockImplementation(async ({ where }) => {
@@ -170,32 +189,13 @@ for (const provider of ['phone', 'google', 'apple'])
               }
             : null;
         });
-        await f.signup(provider, UserRole.PASSENGER, false);
-        expect(f.users.update).toHaveBeenCalledWith(
-          'old-account',
-          expect.objectContaining({
-            phone: expect.any(Function),
-            isActive: false,
-            isPhoneVerified: false,
-            accessToken: null,
-            refreshToken: null,
-            fcmToken: null,
-          }),
-        );
-        expect(f.users.save).toHaveBeenCalledWith(
-          expect.objectContaining({
-            role: UserRole.PASSENGER,
-            isPhoneVerified: false,
-          }),
-        );
-        expect(f.users.save.mock.calls[0][0]).not.toHaveProperty('id');
-        expect(f.jwt.signAsync).toHaveBeenCalledWith(
-          expect.objectContaining({
-            sub: 'new-account',
-            role: UserRole.PASSENGER,
-          }),
-          expect.anything(),
-        );
+        await expect(f.signup(provider, UserRole.PASSENGER, false)).rejects.toMatchObject({
+          response: { code: 'PHONE_REGISTRATION_BLOCKED' },
+        });
+        expect(f.users.update).not.toHaveBeenCalled();
+        expect(f.users.save).not.toHaveBeenCalled();
+        expect(f.jwt.signAsync).not.toHaveBeenCalled();
+        expect(f.otp.consumePhoneVerificationProof).not.toHaveBeenCalled();
       },
     );
 

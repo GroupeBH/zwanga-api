@@ -1,5 +1,12 @@
 # Journal des modifications financières
 
+## 2026-11-30 — États financiers de gestion et exports admin
+
+- Module backend dédié aux routes existantes attendues par l'admin : résultat, flux, situation, huit activités, comparaison et contrôles de rapprochement. Exports XLS et PDF réels, styles admin inchangés.
+- Lecture seule, rôles admin/super admin, périodes Kinshasa bornées, instantané SQL commun, verrous et concurrence bornés, aucune écriture de valeur ni appel prestataire. Pas de migration, variable ou tâche BullMQ supplémentaire.
+- Valeurs historiques indisponibles conservées à `null`, devises séparées, doublons de paiement signalés et dates de conversion des jetons explicitement estimées. Ce ne sont pas des comptes certifiés.
+- 41 tests réussis sur PostgreSQL/Nest et Chromium isolés ; cinq onglets et deux téléchargements exercés. Aucun déploiement AWS. [Méthode, limites et procédure](./financial-statements.md).
+
 ## 2026-11-10 — Minimum et tarification selon le trafic et la pluie
 
 - Grille commune : minimum 2 500 FC/place, 1 500 FC/km normalement, 2 000 FC/km en forte pluie ou trafic lourd. Retard facturé à 120 FC/min uniquement si trafic lourd (au moins +25 % et 5 minutes). Aucun cumul de multiplicateurs ni supplément de temps normal.

@@ -19,6 +19,7 @@ import { strictDriverBoolean } from '../../users/driver-boolean.transform';
 import { CreateVehicleDto } from '../../vehicles/dto/vehicle.dto';
 import { RegistrationCompatibilityDto } from './registration-compatibility.dto';
 import { normalizeLegalName } from '../../users/legal-identity.util';
+import { IsPlausibleProfileName } from '../../users/profile-name/profile-name.policy';
 
 const toTrimmedString = ({ value }: TransformFnParams): unknown => {
   if (value === undefined || value === null) {
@@ -78,6 +79,7 @@ export class RegisterDto extends RegistrationCompatibilityDto {
   isDriver?: boolean;
 
   @ApiProperty({ example: 'John' })
+  @IsPlausibleProfileName()
   @Transform(toNormalizedLegalName)
   @IsString()
   @IsNotEmpty()
@@ -85,6 +87,7 @@ export class RegisterDto extends RegistrationCompatibilityDto {
   firstName: string;
 
   @ApiProperty({ example: 'Doe' })
+  @IsPlausibleProfileName()
   @Transform(toNormalizedLegalName)
   @IsString()
   @IsNotEmpty()

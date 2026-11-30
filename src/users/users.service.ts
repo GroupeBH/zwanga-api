@@ -13,7 +13,8 @@ import { Repository, DeepPartial, Not, In, DataSource } from 'typeorm';
 import type { Point } from 'typeorm';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
-import { User, UserStatus } from './entities/user.entity';
+import { AccountDeletionSource, User, UserStatus } from './entities/user.entity';
+import { assertProfileName } from './profile-name/profile-name.policy';
 import { AccountLifecycleService } from './account-lifecycle.service';
 import { KycDocument, KycProvider, KycStatus } from './entities/kyc-document.entity';
 import {
@@ -49,7 +50,7 @@ import { assertSelfServiceUserRole, isAdminRole } from './user-role.policy';
 import { activateRequestedDriver } from './driver-activation';
 import { resolveDriverCategory } from './driver-category';
 import { accountReservesPhone } from './registration-phone.policy';
-import { assertPhoneNotDeleted } from './deleted-phone.policy';
+import { assertPhoneNotDeleted, blockedRegistrationPhone } from './deleted-phone.policy';
 import {
   accountPhoneWhere,
   authAccountPhoneWhere,
@@ -284,6 +285,9 @@ export class UsersService {
         appleId: () => 'NULL',
         phone: () => 'NULL',
         deletedAt: () => 'COALESCE("deletedAt", CURRENT_TIMESTAMP)',
+        // Only this authenticated self-service path requests phone reuse. The DB
+        // preserves earlier admin sanctions and unknown deletion provenance.
+        deletionSource: AccountDeletionSource.SELF,
         password: () => 'NULL',
         firstName: 'Compte',
         lastName: 'supprimé',
@@ -400,10 +404,12 @@ export class UsersService {
     }
 
     if (normalizedFirstName !== undefined) {
+      if (!hasApprovedKyc) assertProfileName(normalizedFirstName, 'firstName');
       user.firstName = normalizedFirstName;
     }
 
     if (normalizedLastName !== undefined) {
+      if (!hasApprovedKyc) assertProfileName(normalizedLastName, 'lastName');
       user.lastName = normalizedLastName;
     }
 
@@ -901,6 +907,7 @@ export class UsersService {
       if (accountReservesPhone(existingUser)) {
         throw new BadRequestException('Ce numéro de téléphone est déjà utilisé');
       }
+      if (existingUser) throw blockedRegistrationPhone();
     } else if (!accountReservesPhone(existingUser)) {
       throw new BadRequestException(
         'Aucun compte trouvé avec ce numéro de téléphone',

@@ -8,6 +8,7 @@ import { JobEvent, JobsRuntime } from './jobs.runtime';
 import { jobMetrics } from './jobs.metrics';
 import { SmsDeliveryService } from '../sms-marketing/sms.delivery';
 import { KycEvidenceService } from '../users/kyc-evidence/kyc-evidence.service';
+import { ProfileNameReviewService } from '../users/profile-name/profile-name-review.service';
 
 export function reportJobEvent(event: JobEvent) {
   // Fixed schema, no raw exception/job data; EMF does not need CloudWatch API IAM.
@@ -33,6 +34,7 @@ async function bootstrap() {
     {
       'sms-marketing-v1': () => app.get(SmsDeliveryService).tick(),
       'kyc-evidence-v1': () => app.get(KycEvidenceService).tick(),
+      'profile-name-review-v1': () => app.get(ProfileNameReviewService).tick(),
     },
     reportJobEvent,
   );

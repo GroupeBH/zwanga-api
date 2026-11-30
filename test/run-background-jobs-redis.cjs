@@ -8,9 +8,11 @@ const { randomBytes } = require('node:crypto');
 const { minimalEnvironment } = require('./load/isolation.cjs');
 const root = join(__dirname, '..');
 const e2e = process.argv.includes('--e2e');
+const profileNames = process.argv.includes('--profile-names');
+const postgresRequired = e2e || profileNames;
 let server, client;
 async function main() {
-  if (e2e && !process.env.AUDIT_TEST_POSTGRES_BIN)
+  if (postgresRequired && !process.env.AUDIT_TEST_POSTGRES_BIN)
     throw new Error('Explicit disposable PostgreSQL binaries required');
   const port = await new Promise((resolve, reject) => {
     const probe = createServer();
@@ -70,9 +72,21 @@ async function main() {
       '--runInBand',
       '--detectOpenHandles',
       '--runTestsByPath',
-      e2e
+      ...(profileNames ? [
+        'src/users/profile-name/profile-name.policy.spec.ts',
+        'src/users/profile-name/profile-name-notification.spec.ts',
+        'src/users/profile-name/profile-name-review.postgres.spec.ts',
+        'src/auth/driver-signup.spec.ts', 'src/users/legal-identity.spec.ts',
+        'src/users/registration-phone.policy.spec.ts',
+        'src/background-jobs/worker.module.spec.ts', 'src/background-jobs/jobs.redis.spec.ts',
+        'src/notifications/notification-preparation.spec.ts',
+        'src/notifications/ride-progress-outbox.spec.ts',
+        'src/notifications/trip-reminder-delivery.spec.ts',
+        'src/notifications/native-android-driver-push.spec.ts',
+        'src/notifications/passenger-ride-sound.spec.ts',
+      ] : [e2e
         ? 'src/background-jobs/jobs.e2e.spec.ts'
-        : 'src/background-jobs/jobs.redis.spec.ts',
+        : 'src/background-jobs/jobs.redis.spec.ts']),
     ],
     {
       cwd: root,
@@ -83,7 +97,8 @@ async function main() {
         TZ: 'UTC',
         AWS_EC2_METADATA_DISABLED: 'true',
         JOBS_TEST_REDIS_URL: `redis://:${password}@127.0.0.1:${port}/0`,
-        ...(e2e
+        ...(profileNames ? { NODE_OPTIONS: '--require=' + JSON.stringify(join(root, 'test/account-phone-network-guard.cjs')) } : {}),
+        ...(postgresRequired
           ? {
               AUDIT_TEST_POSTGRES_BIN: process.env.AUDIT_TEST_POSTGRES_BIN,
               ...(process.env.JOBS_E2E_CHROME
@@ -99,7 +114,7 @@ async function main() {
       console.error('Jobs test process timeout');
       child.kill();
     },
-    e2e ? 300000 : 120000,
+    postgresRequired ? 300000 : 120000,
   );
   try {
     process.exitCode = await new Promise((resolve, reject) => {

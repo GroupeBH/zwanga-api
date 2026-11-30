@@ -29,6 +29,9 @@ import { KycDocument } from '../users/entities/kyc-document.entity';
 import { JobsE2eFixture } from '../../test/jobs-e2e/fixture';
 import { JobEvent, JobsRuntime, JOBS } from './jobs.runtime';
 import { jobsSettings } from './jobs.config';
+import { Notification } from '../notifications/entities/notification.entity';
+import { isProfileNameReviewDeliverable } from '../users/profile-name/profile-name-delivery';
+import { User } from '../users/entities/user.entity';
 
 const { clientEndpoints } = require('../../test/jobs-e2e/client-modules.cjs');
 const { restrictConnections } = require('../../test/load/isolation.cjs');
@@ -67,7 +70,8 @@ integration(
       base: string,
       client: Redis,
       smsQueue: Queue,
-      kycQueue: Queue;
+      kycQueue: Queue,
+      nameQueue: Queue;
     let runtime: JobsRuntime | undefined;
     let network: ReturnType<typeof restrictConnections>;
     const events: JobEvent[] = [];
@@ -83,6 +87,7 @@ integration(
         {
           'sms-marketing-v1': () => f.delivery.tick(),
           'kyc-evidence-v1': () => f.evidence.tick(),
+          'profile-name-review-v1': () => f.nameReview.tick(f.reviewTime),
         },
         (e) => events.push(e),
       );
@@ -102,9 +107,16 @@ integration(
         method,
         headers: {
           Authorization: `Bearer ${auth}`,
-          ...(body ? { 'Content-Type': 'application/json' } : {}),
+          ...(body && !(body instanceof FormData)
+            ? { 'Content-Type': 'application/json' }
+            : {}),
         },
-        body: body ? JSON.stringify(body) : undefined,
+        body:
+          body instanceof FormData
+            ? body
+            : body
+              ? JSON.stringify(body)
+              : undefined,
       });
       const text = await response.text();
       const value = text ? JSON.parse(text) : null;
@@ -210,6 +222,7 @@ integration(
           {
             provide: UsersService,
             useValue: {
+              updateProfile: f.users.updateProfile.bind(f.users),
               getKycStatus: (userId: string) =>
                 f.db
                   .getRepository(KycDocument)
@@ -264,16 +277,26 @@ integration(
         connection: client,
         prefix: settings.prefix,
       });
+      nameQueue = new Queue(JOBS[2].name, {
+        connection: client,
+        prefix: settings.prefix,
+      });
       admin = clientEndpoints(
         resolve('..', 'zwanga-admin'),
         'lib/features/smsMarketing/smsMarketingApi.ts',
       );
+      const { loader } = require(
+        resolve('..', 'zwanga/tests/helpers/loadTypeScript.cjs'),
+      );
+      const loadProfile = loader({
+        '@react-native-async-storage/async-storage': {},
+      });
       mobile = clientEndpoints(
         resolve('..', 'zwanga'),
         'store/api/userApi.ts',
         {
           '@/features/auth/otpCountdown': { trackOtpCountdown: () => () => {} },
-          './profileMapper': {},
+          './profileMapper': loadProfile('store/api/user/profileMapper.ts'),
           '@react-native-async-storage/async-storage': {},
           './syncAccountRole': {},
           './user/deleteFavoriteLocation.endpoints': {
@@ -286,7 +309,11 @@ integration(
     });
     afterAll(async () => {
       await stopWorker();
-      await Promise.all([smsQueue?.close(), kycQueue?.close()]);
+      await Promise.all([
+        smsQueue?.close(),
+        kycQueue?.close(),
+        nameQueue?.close(),
+      ]);
       client?.disconnect();
       await app?.close();
       network?.restore();
@@ -323,6 +350,7 @@ integration(
         {
           'sms-marketing-v1': () => secondDelivery.tick(),
           'kyc-evidence-v1': () => f.evidence.tick(),
+          'profile-name-review-v1': () => f.nameReview.tick(f.reviewTime),
         },
         (e) => events.push(e),
       );
@@ -722,6 +750,117 @@ integration(
         }
       },
     );
+    it('name-review job -> durable reminder -> mobile route -> real profile HTTP correction suppresses stale pushes', async () => {
+      const id = await f.user('passenger', '+243900000007');
+      // Legacy bad profile, not a new signup bypass in the application.
+      await f.db.query(
+        `UPDATE users SET "firstName"=$2,"lastName"=$3,"fcmToken"=$4 WHERE id=$1`,
+        [id, 'XZCXZCXZ', 'ZXCXZC', 'synthetic-profile-device'],
+      );
+      const before = await f.db
+        .getRepository(Notification)
+        .count({ where: { userId: id } });
+      await f.nameReview.scheduledTick();
+      expect(
+        await f.db.getRepository(Notification).count({ where: { userId: id } }),
+      ).toBe(before);
+      await startWorker();
+      const jobs = await Promise.all(
+        Array.from({ length: 4 }, () =>
+          nameQueue.add(JOBS[2].name, { version: 1 }),
+        ),
+      );
+      await until(async () =>
+        (await Promise.all(jobs.map((job) => job.getState()))).every(
+          (state) => state === 'completed',
+        ),
+      );
+      const reminders = await f.db
+        .getRepository(Notification)
+        .find({ where: { userId: id } });
+      expect(reminders).toHaveLength(1);
+      const reminder = reminders[0];
+      expect(reminder).toMatchObject({
+        status: 'pending',
+        isAutomatic: true,
+        fcmToken: '',
+        data: { type: 'profile_name_review' },
+      });
+      expect(
+        await isProfileNameReviewDeliverable(
+          f.db.manager,
+          reminder,
+          f.reviewTime,
+        ),
+      ).toBe(true);
+      const { loader } = require(
+        resolve('..', 'zwanga/tests/helpers/loadTypeScript.cjs'),
+      );
+      const load = loader();
+      expect(
+        load(
+          'features/notifications/notificationEffects.ts',
+        ).notificationEffects(reminder.data),
+      ).toMatchObject({
+        href: '/edit-profile',
+        tags: expect.arrayContaining(['User', 'Notification']),
+      });
+      expect(
+        load('utils/notificationNavigation.ts').getNotificationHref(
+          reminder.data,
+        ),
+      ).toBe('/edit-profile');
+      const auth = token('passenger', id);
+      const invalid = new FormData();
+      invalid.set('firstName', 'QWERTY');
+      await expect(
+        invoke(mobile, 'updateUser', invalid, auth),
+      ).rejects.toMatchObject({
+        status: 400,
+        value: { code: 'PROFILE_NAME_INVALID' },
+      });
+      expect(
+        (await f.db.getRepository(User).findOneByOrFail({ id })).firstName,
+      ).toBe('XZCXZCXZ');
+      // DTO rejects mass assignment of server-owned reminder counters.
+      const forged = new FormData();
+      forged.set('firstName', 'Jean');
+      forged.set('profileNameReminderCount', '0');
+      await expect(
+        invoke(mobile, 'updateUser', forged, auth),
+      ).rejects.toMatchObject({ status: 400 });
+      const valid = new FormData();
+      valid.set('firstName', '  Jean  ');
+      valid.set('lastName', 'Ng');
+      const updated = await invoke(mobile, 'updateUser', valid, auth);
+      expect(updated).toMatchObject({ id, firstName: 'Jean', lastName: 'Ng' });
+      expect(
+        await isProfileNameReviewDeliverable(
+          f.db.manager,
+          reminder,
+          f.reviewTime,
+        ),
+      ).toBe(false);
+      await stopWorker();
+      await f.db.query(
+        'UPDATE users SET "profileNameNextCheckAt"=$2 WHERE id=$1',
+        [id, f.reviewTime],
+      );
+      await startWorker();
+      const replay = await nameQueue.add(JOBS[2].name, { version: 1 });
+      await until(async () => (await replay.getState()) === 'completed');
+      expect(
+        await f.db.getRepository(Notification).count({ where: { userId: id } }),
+      ).toBe(1);
+      const [state] = await f.db.query(
+        'SELECT "profileNameReminderCount", "profileNameReminderFingerprint" FROM users WHERE id=$1',
+        [id],
+      );
+      expect(state).toEqual({
+        profileNameReminderCount: 0,
+        profileNameReminderFingerprint: null,
+      });
+    });
     it('exposes queue monitoring without storing identities, messages or documents in jobs', async () => {
       if (!runtime) await startWorker();
       await runtime!.maintain();
@@ -732,7 +871,7 @@ integration(
           (e) => e.event === 'queue-metrics' && e.queue === JOBS[1].name,
         ),
       ).toBe(true);
-      for (const q of [smsQueue, kycQueue]) {
+      for (const q of [smsQueue, kycQueue, nameQueue]) {
         const jobs = await q.getJobs([
           'completed',
           'failed',
@@ -781,6 +920,7 @@ integration(
         health: 200,
         businessRoute: 404,
         exitCode: 0,
+        completedQueues: JOBS.map((job) => job.name),
       });
       console.log('E2E standalone worker', result);
     });

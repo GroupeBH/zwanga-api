@@ -950,6 +950,12 @@ export class AdminService {
       this.logger.warn(`User activation failed: User ${userId} not found`);
       throw new NotFoundException("Utilisateur introuvable.");
     }
+    if (user.deletedAt) {
+      throw new BadRequestException({
+        code: 'DELETED_ACCOUNT_CANNOT_BE_REACTIVATED',
+        message: 'Un compte supprimé ne peut pas être réactivé. La réutilisation du numéro dépend de l’origine de sa suppression.',
+      });
+    }
     if (isAdminRole(user.role) && !isSuperAdminRole(admin.role)) {
       throw new ForbiddenException(
         'Seul un super administrateur peut reactiver un compte administrateur',

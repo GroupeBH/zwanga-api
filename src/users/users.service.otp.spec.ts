@@ -237,7 +237,7 @@ describe('UsersService OTP routes', () => {
     { status: UserStatus.SUSPENDED, isActive: true },
     { status: UserStatus.ACTIVE, isActive: false },
   ])(
-    'allows registration OTP for an unavailable account (%j) without changing it',
+    'blocks registration OTP for an unavailable account (%j) without changing it',
     async (account) => {
       const sendOtp = jest.fn().mockResolvedValue({ success: true });
       const update = jest.fn();
@@ -255,13 +255,10 @@ describe('UsersService OTP routes', () => {
           phone: ' +243891234567 ',
           context: PhoneVerificationContext.REGISTRATION,
         }),
-      ).resolves.toMatchObject({
-        message: 'Code de vérification envoyé avec succès',
+      ).rejects.toMatchObject({
+        response: { code: 'PHONE_REGISTRATION_BLOCKED' },
       });
-      expect(sendOtp).toHaveBeenCalledWith(
-        '+243891234567',
-        'phone_verification',
-      );
+      expect(sendOtp).not.toHaveBeenCalled();
       expect(update).not.toHaveBeenCalled();
     },
   );

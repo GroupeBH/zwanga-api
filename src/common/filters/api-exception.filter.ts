@@ -11,7 +11,7 @@ import type { Request, Response } from 'express';
 import { isHttpRequestAborted } from '../http-request-abort';
 import { safeRequestPath, safeRequestError } from '../safe-request-log';
 import { DriverScheduleConflictException } from '../driver-schedule-conflict';
-import { DELETED_PHONE_MESSAGE } from '../../users/deleted-phone.policy';
+import { BLOCKED_PHONE_MESSAGE, DELETED_PHONE_MESSAGE } from '../../users/deleted-phone.policy';
 
 type ApiErrorMessage = string | string[];
 
@@ -95,6 +95,9 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const database = (exception as { driverError?: { code?: string; message?: string; constraint?: string } })?.driverError;
     if (database?.code === '23514' && database.constraint === 'CHK_users_deleted_phone') {
       return { statusCode: HttpStatus.CONFLICT, error: 'Numéro indisponible', code: 'PHONE_PREVIOUSLY_DELETED', message: DELETED_PHONE_MESSAGE };
+    }
+    if (database?.code === '23514' && database.constraint === 'CHK_users_blocked_phone') {
+      return { statusCode: HttpStatus.CONFLICT, error: 'Numéro indisponible', code: 'PHONE_REGISTRATION_BLOCKED', message: BLOCKED_PHONE_MESSAGE };
     }
     if (database?.code === '23505' && database.constraint === 'UQ_users_phone_identity') {
       return { statusCode: HttpStatus.CONFLICT, error: 'Conflit de compte', code: 'PHONE_ALREADY_REGISTERED', message: 'Ce numéro correspond déjà à un compte. Connectez-vous ou contactez le support pour récupérer votre compte.' };

@@ -41,7 +41,14 @@ export enum UserStatus {
   PENDING_KYC = 'pending_kyc',
 }
 
+export enum AccountDeletionSource {
+  SELF = 'self',
+  ADMIN = 'admin',
+  UNKNOWN = 'unknown',
+}
+
 @Entity('users')
+@Index('IDX_users_profile_name_review_due', { synchronize: false })
 @Check('CHK_users_driver_category', `"driverCategory" IS NULL OR "driverCategory" IN ('private', 'transport', 'intercity')`)
 @Index(['email'], { unique: true })
 @Index(['phone'], { unique: true })
@@ -64,6 +71,22 @@ export class User {
   // Explicit logical deletion, independent of temporary suspension/deactivation.
   @Column({ type: 'timestamptz', nullable: true })
   deletedAt: Date | null;
+
+  // Server-owned provenance. Never accepted from signup/profile DTOs.
+  @Column({ type: 'text', nullable: true, select: false })
+  deletionSource: AccountDeletionSource | null;
+
+  @Column({ type: 'timestamptz', default: () => 'CURRENT_TIMESTAMP', select: false })
+  profileNameNextCheckAt: Date;
+
+  @Column({ type: 'timestamptz', nullable: true, select: false })
+  profileNameReminderAt: Date | null;
+
+  @Column({ type: 'smallint', default: 0, select: false })
+  profileNameReminderCount: number;
+
+  @Column({ type: 'text', nullable: true, select: false })
+  profileNameReminderFingerprint: string | null;
 
   @Column({ nullable: true, select: false })
   password: string;

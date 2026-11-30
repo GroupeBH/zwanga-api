@@ -14,7 +14,7 @@ resource "aws_cloudwatch_metric_alarm" "jobs_heartbeat" {
   ok_actions          = [aws_sns_topic.alerts.arn]
 }
 resource "aws_cloudwatch_metric_alarm" "jobs_backlog" {
-  for_each            = var.enable_background_jobs_infra && var.background_jobs_desired_count > 0 ? toset(["sms-marketing-v1", "kyc-evidence-v1"]) : toset([])
+  for_each            = var.enable_background_jobs_infra && var.background_jobs_desired_count > 0 ? toset(["sms-marketing-v1", "kyc-evidence-v1", "profile-name-review-v1"]) : toset([])
   alarm_name          = "${local.jobs_name}-${each.value}-waiting"
   namespace           = "Zwanga/BackgroundJobs"
   metric_name         = "OldestWaitingSeconds"
@@ -28,7 +28,7 @@ resource "aws_cloudwatch_metric_alarm" "jobs_backlog" {
   alarm_actions       = [aws_sns_topic.alerts.arn]
 }
 resource "aws_cloudwatch_metric_alarm" "jobs_failed" {
-  for_each            = var.enable_background_jobs_infra && var.background_jobs_desired_count > 0 ? toset(["sms-marketing-v1", "kyc-evidence-v1"]) : toset([])
+  for_each            = var.enable_background_jobs_infra && var.background_jobs_desired_count > 0 ? toset(["sms-marketing-v1", "kyc-evidence-v1", "profile-name-review-v1"]) : toset([])
   alarm_name          = "${local.jobs_name}-${each.value}-failed"
   namespace           = "Zwanga/BackgroundJobs"
   metric_name         = "FailedJobs"

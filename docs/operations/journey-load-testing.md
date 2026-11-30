@@ -4,6 +4,44 @@ Le banc `test/load/journeys` prépare la validation de 1 000 trajets actifs avec
 
 Un résultat local valide le scénario sur la machine utilisée, pas la capacité de la production. Par défaut, les processus ne sont pas limités comme Fargate. Le mode `--containerized-api`, réservé à Linux/WSL, prépare des API à 0,5 vCPU et 1 Gio chacune par défaut, ou 1 vCPU et 2 Gio avec `--api-size=larger` ; le générateur, PostgreSQL et Redis restent sur le même hôte. Il ne reproduit pas RDS, ALB, les zones de disponibilité ni un générateur sur une machine séparée.
 
+## Reprise locale du 29 novembre 2026 : 100 trajets validés, montée bloquée par la RAM
+
+Essais exécutés sous Windows avec Node **24.22.1**, PostgreSQL **18/PostGIS** jetable et Redis isolé via WSL. Compilation incrémentale de production vérifiée (`tsc --project tsconfig.build.json --noEmitOnError`) et **122 tests du banc réussis** en série. Aucun accès à AWS ni envoi réel de SMS, push ou paiement. Les processus API sont natifs, sans limites Fargate ; ces résultats ne valident pas la production.
+
+| Scénario exécuté | API | Résultat métier | GPS inter-API, borne p95 | Pics d'attente du pool SQL |
+| --- | --- | --- | --- | --- |
+| `mixed-smoke-3api` | 3 | 5 embarquements / 5 déposes, 8 demandes avec offre | 50 ms | 3 / 3 / 3 |
+| `stage-100-mixed` | 2 | 100 embarquements / 100 déposes, 100 demandes avec offre | 20 ms | 5 / 6 |
+
+Le palier 100 a tenu **300 secondes**, à **40 mises à jour GPS/s** : 12 000 positions pendant le plateau, 13 548 transmissions inter-API observées sur l'ensemble du scénario. Les 1 176 offres de la cohorte contrôlée ont toutes une notification observée et acquittée ; 26 offres supplémentaires sont hors cohorte et comptées séparément. Aucun doublon d'acceptation, dépassement de vague, échec SQL/worker ou éviction Redis. Ancienneté maximale observée de la file de progression : **0,913 s** (limite inchangée : 15 s).
+
+Point à suivre : première offre attribuée en **92 ms au p95**, mais **12,698 s au maximum** ; première alerte reçue en **≤ 300 ms au p95**, avec un maximum de **12,780 s**. Le palier passe les contrôles existants, mais cette valeur extrême reste à investiguer ; les agrégats ne suffisent pas à en attribuer la cause. Aucune cadence GPS, autorisation, fenêtre métier ni limite de concurrence n'a été assouplie.
+
+Rapports privés (ignorés par Git) :
+
+- `tmp/load-results/journeys-2026-11-29T10-35-35-467Z/report.json` — scénario court réussi, nettoyage sans erreur.
+- `tmp/load-results/journeys-2026-11-29T10-45-10-515Z/report.json` — palier 100 réussi, nettoyage sans erreur.
+
+Les profils `stage-100-mixed` et `stage-1000-mixed` complètent la progression en conservant le mélange acceptation/refus/absence de réponse/annulation des paliers intermédiaires. Le profil historique `stage-1000` reste distinct : son comportement par défaut est `ignore`.
+
+Après nettoyage, les précontrôles des paliers suivants ont tous refusé le lancement pour **mémoire libre insuffisante uniquement** : environ **2,6 Gio** disponibles. Node, build, dépendances, exécutables PostgreSQL et Redis étaient disponibles.
+
+| Prochain palier | API natives | RAM libre minimale avant démarrage | État de cette reprise |
+| --- | --- | --- | --- |
+| `stage-250-mixed` | 2 | 4 Gio | Non exécuté |
+| `stage-500-mixed-3api` | 3 | 5 Gio | Non exécuté |
+| `stage-750-mixed` puis `stage-750-mixed-soak` | 3 | 5 Gio | Non exécutés |
+| `stage-1000-mixed` | 4 | 6 Gio | Non exécuté, capacité non validée |
+
+Après libération de mémoire, reprendre à 250 et n'avancer que si chaque rapport indique `localScenarioPassed=true`, aucune erreur de nettoyage et aucune perte d'alerte attendue. Exemple avec Node 24.22.1 actif dans le terminal :
+
+```powershell
+node test/load/journeys/run.cjs stage-250-mixed --preflight
+node test/load/journeys/run.cjs stage-250-mixed --execute-local --profile-sql
+```
+
+Ne pas lancer une boucle aveugle jusqu'à 1 000 : examiner le rapport de chaque palier, notamment le maximum du délai de première offre et les attentes SQL. Le générateur, PostgreSQL, Redis et les API partagent toujours le même PC ; une validation sur machines séparées reste nécessaire avant toute conclusion de dimensionnement AWS.
+
 ## Comparatif d'infrastructure préparé le 26 novembre 2026
 
 Préparation locale uniquement : aucun `terraform apply`, changement de production, lancement de ressource AWS ou nouveau palier de charge. Le laboratoire à deux machines reste **à raccorder** : les machines Linux isolées, le transport privé authentifié, la collecte distante et le nettoyage distribué doivent être définis et testés. La proposition `infra-aws/profiles/journey-load-lab.proposal.json` conserve `remoteRunnerImplemented=false` et `approvedForProvisioning=false`. Un conteneur sur le même PC n'est pas un générateur séparé ; les nouveaux rapports l'indiquent explicitement.

@@ -5,6 +5,7 @@ import { ConfigModule } from '../config/config.module';
 import { buildTypeOrmModuleOptions } from '../database/typeorm-options';
 import { SmsMarketingServicesModule } from '../sms-marketing/sms-marketing-services.module';
 import { KycEvidenceServicesModule } from '../users/kyc-evidence/kyc-evidence-services.module';
+import { ProfileNameModule } from '../users/profile-name/profile-name.module';
 
 // No AppModule, ScheduleModule, HTTP business controllers, gateways or financial crons.
 @Module({
@@ -23,6 +24,7 @@ import { KycEvidenceServicesModule } from '../users/kyc-evidence/kyc-evidence-se
     }),
     SmsMarketingServicesModule,
     KycEvidenceServicesModule,
+    ProfileNameModule,
   ],
 })
 export class WorkerModule {}

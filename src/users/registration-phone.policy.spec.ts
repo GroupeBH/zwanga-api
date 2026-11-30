@@ -40,15 +40,13 @@ describe('Phone ownership during registration', () => {
     { status: UserStatus.SUSPENDED, isActive: true },
     { status: UserStatus.SUSPENDED, isActive: false },
   ])(
-    'releases the unavailable owner (%j) only within the insert transaction',
+    'blocks the unavailable owner (%j) without releasing its phone',
     async (state) => {
       const f = fixture({ id: 'old-user', phone, ...state });
-      const result = await saveRegistrationWithPhone(
+      await expect(saveRegistrationWithPhone(
         f.repository as any,
         f.fresh,
-      );
-      expect(result.id).toBe('new-user');
-      expect(result.isPhoneVerified).toBe(false);
+      )).rejects.toMatchObject({ status: 409, response: { code: 'PHONE_REGISTRATION_BLOCKED' } });
       expect(f.manager.query).toHaveBeenCalledWith(
         'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
         [`zwanga:registration-phone:${phone}`],
@@ -57,23 +55,9 @@ describe('Phone ownership during registration', () => {
         where: { phone: expect.objectContaining({ type: 'raw', objectLiteralParameters: { accountPhone: phone } }) },
         lock: { mode: 'pessimistic_write' },
       });
-      expect(f.users.update).toHaveBeenCalledWith(
-        'old-user',
-        expect.objectContaining({
-          isActive: false,
-          isPhoneVerified: false,
-          accessToken: null,
-          refreshToken: null,
-          fcmToken: null,
-        }),
-      );
-      const patch = f.users.update.mock.calls[0][1];
-      expect(patch.phone()).toBe('NULL');
-      expect(patch).not.toHaveProperty('status');
-      expect(patch).not.toHaveProperty('role');
-      expect(patch).not.toHaveProperty('email');
+      expect(f.users.update).not.toHaveBeenCalled();
       expect(f.repository.manager.transaction).toHaveBeenCalledTimes(1);
-      expect(f.users.save).toHaveBeenCalledWith(f.fresh);
+      expect(f.users.save).not.toHaveBeenCalled();
     },
   );
 
@@ -106,6 +90,15 @@ describe('Phone ownership during registration', () => {
     await saveRegistrationWithPhone(f.repository as any, f.fresh);
     expect(f.users.update).not.toHaveBeenCalled();
     expect(f.users.save).toHaveBeenCalledWith(f.fresh);
+  });
+
+  it('rejects a junk name before acquiring any SQL registration lock', async () => {
+    const f = fixture(null); f.fresh.firstName = 'XZCXZCXZ';
+    await expect(saveRegistrationWithPhone(f.repository as any, f.fresh)).rejects.toMatchObject({
+      response: { code: 'PROFILE_NAME_INVALID' },
+    });
+    expect(f.repository.manager.transaction).not.toHaveBeenCalled();
+    expect(f.users.save).not.toHaveBeenCalled();
   });
 
   it('rejects a permanently deleted phone even without a remaining user row', async () => {

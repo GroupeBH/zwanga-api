@@ -39,6 +39,7 @@ integration('BullMQ with disposable Redis only (no SQL/providers/.env)', () => {
           }
         },
         'kyc-evidence-v1': async () => {},
+        'profile-name-review-v1': async () => {},
       },
       (event) => events.push(event),
     );
@@ -151,6 +152,7 @@ integration('BullMQ with disposable Redis only (no SQL/providers/.env)', () => {
           throw new Error('synthetic-provider-secret');
         },
         'kyc-evidence-v1': async () => {},
+        'profile-name-review-v1': async () => {},
       },
       (event) => events.push(event),
     );

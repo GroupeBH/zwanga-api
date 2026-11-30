@@ -5,7 +5,7 @@ variable "enable_background_jobs_infra" {
   default = false
 }
 variable "enable_background_jobs" {
-  description = "Disable the API SMS/KYC legacy cron after the jobs service is verified healthy."
+  description = "Disable API SMS/KYC/profile review legacy crons after the jobs service is verified healthy."
   type        = bool
   default     = false
   validation {

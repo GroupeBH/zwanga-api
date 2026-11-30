@@ -31,8 +31,9 @@ import { TYPEORM_MODULE_OPTIONS } from '@nestjs/typeorm/dist/typeorm.constants';
 import { WorkerModule } from './worker.module';
 import { SmsDeliveryService } from '../sms-marketing/sms.delivery';
 import { KycEvidenceService } from '../users/kyc-evidence/kyc-evidence.service';
+import { ProfileNameReviewService } from '../users/profile-name/profile-name-review.service';
 
-it('boots only SMS/KYC services, with no controllers/cron or schema synchronization', async () => {
+it('boots only background services, with no controllers/cron or schema synchronization', async () => {
   const database = {
     isInitialized: false,
     query: jest.fn(),
@@ -46,6 +47,7 @@ it('boots only SMS/KYC services, with no controllers/cron or schema synchronizat
     await module.init();
     expect(module.get(SmsDeliveryService)).toBeInstanceOf(SmsDeliveryService);
     expect(module.get(KycEvidenceService)).toBeInstanceOf(KycEvidenceService);
+    expect(module.get(ProfileNameReviewService)).toBeInstanceOf(ProfileNameReviewService);
     expect(() => module.get(SchedulerRegistry)).toThrow();
     for (const entry of module.get(ModulesContainer).values())
       expect(entry.controllers.size).toBe(0);
