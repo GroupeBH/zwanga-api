@@ -347,7 +347,8 @@ export class TripRequestsService {
     if (createTripRequestDto.targetDriverId) {
       if (!departurePoint) throw new BadRequestException('Choisissez le point de départ avant le conducteur.');
       await validateTargetDriver(this.tripRequestRepository.manager, passengerId, createTripRequestDto.targetDriverId,
-        { longitude: departurePoint.coordinates[0], latitude: departurePoint.coordinates[1], vehicleType, vehicleTypes, seats: numberOfSeats });
+        { longitude: departurePoint.coordinates[0], latitude: departurePoint.coordinates[1], vehicleType, vehicleTypes, seats: numberOfSeats,
+          departureDateMin: minDate.toISOString(), departureDateMax: maxDate.toISOString() });
     }
 
     const tripRequest = this.tripRequestRepository.create({
