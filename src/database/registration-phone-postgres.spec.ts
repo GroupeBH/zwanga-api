@@ -8,10 +8,11 @@ import { join, resolve, sep } from 'path';
 import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 import { DataSource, EntitySchema, Repository } from 'typeorm';
-import { User, UserRole, UserStatus } from '../users/entities/user.entity';
+import { AccountDeletionSource, User, UserRole, UserStatus } from '../users/entities/user.entity';
 import { saveRegistrationWithPhone } from '../users/registration-phone.policy';
 import { CanonicalPhoneIdentity1780000119000 } from './migrations/1780000119000-CanonicalPhoneIdentity';
 import { ReserveDeletedAccountPhones1780000144000 } from './migrations/1780000144000-ReserveDeletedAccountPhones';
+import { AccountDeletionPhonePolicy1780000150000 } from './migrations/1780000150000-AccountDeletionPhonePolicy';
 import { assertPhoneNotDeleted } from '../users/deleted-phone.policy';
 import { accountPhoneWhere, authAccountPhoneWhere, canonicalAccountPhone } from '../users/phone-identity';
 import { AuthService } from '../auth/auth.service';
@@ -31,7 +32,10 @@ const pgBin = process.env.PHONE_REGISTRATION_TEST_POSTGRES_BIN;
       const runner = source.createQueryRunner();
       try {
         await identityMigration[direction](runner);
-        if (direction === 'up') await new ReserveDeletedAccountPhones1780000144000().up(runner);
+        if (direction === 'up') {
+          await new ReserveDeletedAccountPhones1780000144000().up(runner);
+          await new AccountDeletionPhonePolicy1780000150000().up(runner);
+        }
       }
       finally { await runner.release(); }
     }
@@ -89,6 +93,7 @@ const pgBin = process.env.PHONE_REGISTRATION_TEST_POSTGRES_BIN;
           id: { type: 'uuid', primary: true },
           phone: { type: String, nullable: true, unique: true },
           deletedAt: { type: 'timestamptz', nullable: true },
+          deletionSource: { type: String, nullable: true, select: false },
           googleId: { type: String, nullable: true },
           appleId: { type: String, nullable: true },
           email: { type: String, nullable: true, unique: true },
@@ -513,7 +518,7 @@ const pgBin = process.env.PHONE_REGISTRATION_TEST_POSTGRES_BIN;
       { status: UserStatus.SUSPENDED, isActive: true },
       { status: UserStatus.ACTIVE, isActive: false },
     ])(
-      'releases %j without transferring historical records or verification',
+      'blocks %j without transferring historical records or verification',
       async (state) => {
         const old = await previous(state);
         const historyId = randomUUID();
@@ -521,24 +526,11 @@ const pgBin = process.env.PHONE_REGISTRATION_TEST_POSTGRES_BIN;
           'INSERT INTO registration_test_history (id, "userId", amount) VALUES ($1, $2, 50)',
           [historyId, old.id],
         );
-        const created = await saveRegistrationWithPhone(users, fresh());
-        expect(created.id).not.toBe(old.id);
-        expect(created).toMatchObject({
-          phone,
-          isActive: true,
-          isPhoneVerified: false,
-          role: UserRole.PASSENGER,
+        await expect(saveRegistrationWithPhone(users, fresh())).rejects.toMatchObject({
+          response: { code: 'PHONE_REGISTRATION_BLOCKED' },
         });
-        expect(await users.findOneByOrFail({ id: old.id })).toMatchObject({
-          phone: null,
-          status: state.status,
-          role: UserRole.DRIVER,
-          isActive: false,
-          isPhoneVerified: false,
-          accessToken: null,
-          refreshToken: null,
-          fcmToken: null,
-        });
+        expect(await users.findOneByOrFail({ id: old.id })).toEqual(old);
+        expect(await users.count()).toBe(1);
         expect(
           await source.query('SELECT * FROM registration_test_history'),
         ).toEqual([{ id: historyId, userId: old.id, amount: 50 }]);
@@ -557,11 +549,7 @@ const pgBin = process.env.PHONE_REGISTRATION_TEST_POSTGRES_BIN;
       },
     );
 
-    it('rolls back the phone release and session revocation if the new account cannot be saved', async () => {
-      const old = await previous({
-        status: UserStatus.INACTIVE,
-        isActive: false,
-      });
+    it('rolls back the new phone reservation if the account cannot be saved', async () => {
       await users.save({
         ...fresh(),
         phone: '+243890000002',
@@ -573,26 +561,26 @@ const pgBin = process.env.PHONE_REGISTRATION_TEST_POSTGRES_BIN;
           users.create({ ...fresh(), email: 'taken@example.invalid' }),
         ),
       ).rejects.toMatchObject({ driverError: { code: '23505' } });
-      expect(await users.findOneByOrFail({ id: old.id })).toEqual(old);
-      expect(await users.count()).toBe(2);
+      expect(await source.query('SELECT phone FROM user_phone_identities WHERE phone=$1', [phone])).toEqual([]);
+      expect(await users.count()).toBe(1);
     });
 
-    it('rolls back the account, released phone and dependent records on signup failure', async () => {
-      const old = await previous({ status: UserStatus.INACTIVE, isActive: false });
+    it('rolls back the account, reserved phone and dependent records on signup failure', async () => {
       await expect(saveRegistrationWithPhone(users, fresh(), async (created, manager) => {
         await manager.query('INSERT INTO registration_test_history VALUES ($1,$2,50)', [randomUUID(), created.id]);
         throw new Error('vehicle or referral failed');
       })).rejects.toThrow('vehicle or referral failed');
-      expect(await users.count()).toBe(1);
-      expect(await users.findOneByOrFail({ id: old.id })).toEqual(old);
+      expect(await users.count()).toBe(0);
+      expect(await source.query('SELECT * FROM user_phone_identities')).toEqual([]);
       expect(await source.query('SELECT * FROM registration_test_history')).toEqual([]);
     });
 
     it('allows exactly one of two concurrent re-registrations', async () => {
       const old = await previous({
-        status: UserStatus.SUSPENDED,
+        status: UserStatus.ACTIVE,
         isActive: true,
       });
+      await users.update(old.id, { phone: () => 'NULL', deletedAt: new Date(), deletionSource: AccountDeletionSource.SELF });
       const results = await Promise.allSettled([
         saveRegistrationWithPhone(users, fresh()),
         saveRegistrationWithPhone(users, fresh()),
@@ -611,8 +599,8 @@ const pgBin = process.env.PHONE_REGISTRATION_TEST_POSTGRES_BIN;
 
     it('still distinguishes explicit non-deletion phone release from account deletion', async () => {
       const deleted = await previous({
-        status: UserStatus.INACTIVE,
-        isActive: false,
+        status: UserStatus.ACTIVE,
+        isActive: true,
       });
       await users.update(deleted.id, { phone: () => 'NULL' });
       const results = await Promise.allSettled([
@@ -721,8 +709,135 @@ const pgBin = process.env.PHONE_REGISTRATION_TEST_POSTGRES_BIN;
       expect((await users.findOneByOrFail({ id: deleted.id })).deletedAt).toBeInstanceOf(Date);
       expect((await users.findOneByOrFail({ id: inactive.id })).deletedAt).toBeNull();
       await expect(assertPhoneNotDeleted(source.manager, phone)).rejects.toMatchObject({ status: 409 });
-      await expect(assertPhoneNotDeleted(source.manager, inactive.phone)).resolves.toBeUndefined();
+      await expect(assertPhoneNotDeleted(source.manager, inactive.phone)).rejects.toMatchObject({ response: { code: 'PHONE_REGISTRATION_BLOCKED' } });
       await expect(new ReserveDeletedAccountPhones1780000144000().down()).rejects.toThrow('automatic rollback');
+    });
+
+    it.each(['0890000001', '+243890000001', '00243890000001'])(
+      'releases a voluntary deletion for a new unverified account using %s', async input => {
+        const old = await previous({ status: UserStatus.ACTIVE, isActive: true });
+        const historyId = randomUUID();
+        await source.query('INSERT INTO registration_test_history VALUES ($1,$2,50)', [historyId, old.id]);
+        await users.update(old.id, { phone: () => 'NULL', deletedAt: new Date(), deletionSource: AccountDeletionSource.SELF });
+        const created = await saveRegistrationWithPhone(users, users.create({ ...fresh(), phone: input }));
+        expect(created).toMatchObject({ phone, role: UserRole.PASSENGER, isPhoneVerified: false });
+        expect(created.id).not.toBe(old.id);
+        expect(await source.query('SELECT * FROM registration_test_history')).toEqual([{ id: historyId, userId: old.id, amount: 50 }]);
+        expect(await source.query('SELECT "deletionSource" FROM users WHERE id=$1', [old.id])).toEqual([{ deletionSource: 'self' }]);
+        // Retry and later purge cannot seize the fresh account's phone.
+        await users.update(old.id, { phone: () => 'NULL', deletionSource: AccountDeletionSource.SELF, deletedAt: new Date() });
+        await source.query('DELETE FROM registration_test_history WHERE id=$1', [historyId]);
+        await users.delete(old.id);
+        expect(await source.query('SELECT "userId" FROM user_phone_identities WHERE phone=$1', [phone])).toEqual([{ userId: created.id }]);
+        await expect(assertPhoneNotDeleted(source.manager, phone)).resolves.toBeUndefined();
+      },
+    );
+
+    it.each([AccountDeletionSource.ADMIN, AccountDeletionSource.UNKNOWN])(
+      'never reclassifies %s deletion as voluntary, including on a retry', async deletionSource => {
+        const account = await users.save(fresh());
+        await users.update(account.id, { phone: () => 'NULL', deletedAt: new Date(), deletionSource });
+        await users.update(account.id, { deletionSource: AccountDeletionSource.SELF, deletedAt: null });
+        expect(await source.query('SELECT "deletionSource" FROM users WHERE id=$1', [account.id])).toEqual([{ deletionSource }]);
+        await users.delete(account.id);
+        await expect(saveRegistrationWithPhone(users, fresh())).rejects.toMatchObject({ response: { code: 'PHONE_PREVIOUSLY_DELETED' } });
+      },
+    );
+
+    it('cannot clear or change a suspended phone to bypass its reservation', async () => {
+      const old = await previous({ status: UserStatus.ACTIVE, isActive: true });
+      await users.update(old.id, { status: UserStatus.SUSPENDED, isActive: false });
+      for (const patch of [{ phone: () => 'NULL' }, { phone: '+243890000002' }]) {
+        await expect(users.update(old.id, patch)).rejects.toMatchObject({ driverError: { constraint: 'CHK_users_blocked_phone' } });
+      }
+      await expect(users.save({ ...fresh(), phone: '0890000001' })).rejects.toMatchObject({ driverError: { constraint: 'CHK_users_blocked_phone' } });
+      // Lifecycle first transitions to inactive; the sanction must survive this step.
+      await users.update(old.id, { status: UserStatus.INACTIVE });
+      await users.update(old.id, { phone: () => 'NULL', deletedAt: new Date(), deletionSource: AccountDeletionSource.SELF });
+      expect(await source.query('SELECT "deletionSource" FROM users WHERE id=$1', [old.id])).toEqual([{ deletionSource: 'admin' }]);
+      await expect(assertPhoneNotDeleted(source.manager, phone)).rejects.toMatchObject({ response: { code: 'PHONE_PREVIOUSLY_DELETED' } });
+    });
+
+    it('admin reactivation restores the same suspended account, never deleted accounts', async () => {
+      const old = await previous({ status: UserStatus.SUSPENDED, isActive: false });
+      await users.update(old.id, { status: UserStatus.ACTIVE, isActive: true });
+      await expect(assertPhoneNotDeleted(source.manager, phone)).resolves.toBeUndefined();
+      await expect(saveRegistrationWithPhone(users, fresh())).rejects.toMatchObject({ response: { code: 'PHONE_ALREADY_REGISTERED' } });
+      await users.update(old.id, { phone: () => 'NULL', deletedAt: new Date(), deletionSource: AccountDeletionSource.SELF });
+      await expect(saveRegistrationWithPhone(users, fresh())).resolves.toMatchObject({ phone });
+    });
+
+    it('rolls back voluntary phone release when account cleanup fails', async () => {
+      const old = await users.save(fresh());
+      await expect(source.transaction(async manager => {
+        await manager.update(User, old.id, { phone: () => 'NULL', deletedAt: new Date(), deletionSource: AccountDeletionSource.SELF });
+        throw new Error('cleanup failed');
+      })).rejects.toThrow('cleanup failed');
+      expect((await users.findOneByOrFail({ id: old.id })).phone).toBe(phone);
+      expect(await source.query('SELECT "userId" FROM user_phone_identities WHERE phone=$1', [phone])).toEqual([{ userId: old.id }]);
+      await expect(saveRegistrationWithPhone(users, fresh())).rejects.toMatchObject({ response: { code: 'PHONE_ALREADY_REGISTERED' } });
+    });
+
+    it.each([UserStatus.SUSPENDED, UserStatus.INACTIVE])('does not send a registration OTP for %s phones', async status => {
+      await previous({ status, isActive: false });
+      const sendOtp = jest.fn();
+      const service = Object.assign(Object.create(UsersService.prototype), {
+        userRepository: users, otpService: { sendOtp }, logger: { log: jest.fn(), warn: jest.fn() },
+      });
+      await expect(service.sendPhoneVerificationOtp({ phone: '0890000001', context: 'registration' })).rejects.toMatchObject({
+        response: { code: 'PHONE_REGISTRATION_BLOCKED' },
+      });
+      expect(sendOtp).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])('serializes new signup with voluntary deletion (commit=%s)', async commit => {
+      const old = await users.save(fresh());
+      const deletion = source.createQueryRunner(), signup = source.createQueryRunner();
+      await deletion.connect(); await signup.connect(); await deletion.startTransaction();
+      let attempt: Promise<any> | undefined;
+      try {
+        await deletion.manager.update(User, old.id, { phone: () => 'NULL', deletedAt: new Date(), deletionSource: AccountDeletionSource.SELF });
+        const [{ pid }] = await signup.query('SELECT pg_backend_pid() AS pid');
+        attempt = signup.manager.save(User, { ...fresh(), phone: '0890000001' }).then(
+          account => ({ account }), error => ({ error }),
+        );
+        let waiting = false;
+        for (let i = 0; i < 100; i++) {
+          const [row] = await source.query('SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=$1 AND NOT granted) AS waiting', [pid]);
+          if (row.waiting) { waiting = true; break; }
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        expect(waiting).toBe(true);
+        if (commit) await deletion.commitTransaction(); else await deletion.rollbackTransaction();
+        const result = await attempt;
+        // Repository.save returns its input phone; read the trigger-normalized row.
+        if (commit) expect(await users.findOneByOrFail({ id: result.account.id })).toMatchObject({ phone, isPhoneVerified: false });
+        else expect(result).toMatchObject({ error: { driverError: { code: '23505' } } });
+        expect(await users.countBy({ phone })).toBe(1);
+        expect(await source.query('SELECT "userId" FROM user_phone_identities WHERE phone=$1', [phone]))
+          .toEqual([{ userId: commit ? result.account.id : old.id }]);
+      } finally {
+        if (deletion.isTransactionActive) await deletion.rollbackTransaction();
+        await attempt;
+        await signup.release(); await deletion.release();
+      }
+    });
+
+    it('keeps pre-upgrade tombstones blocked and classifies their provenance as unknown', async () => {
+      await migrate('down');
+      const runner = source.createQueryRunner();
+      try {
+        await identityMigration.up(runner);
+        await new ReserveDeletedAccountPhones1780000144000().up(runner);
+        const old = await users.save(fresh());
+        await users.update(old.id, { phone: () => 'NULL', deletedAt: new Date() });
+        const before = await source.query('SELECT * FROM user_phone_identities');
+        await new AccountDeletionPhonePolicy1780000150000().up(runner);
+        expect(await source.query('SELECT phone,"userId","deletedAt" FROM user_phone_identities')).toEqual(before);
+        expect(await source.query('SELECT "deletionSource" FROM users WHERE id=$1', [old.id])).toEqual([{ deletionSource: 'unknown' }]);
+        await users.update(old.id, { deletionSource: AccountDeletionSource.SELF });
+        await expect(saveRegistrationWithPhone(users, fresh())).rejects.toMatchObject({ response: { code: 'PHONE_PREVIOUSLY_DELETED' } });
+      } finally { await runner.release(); }
     });
   },
 );

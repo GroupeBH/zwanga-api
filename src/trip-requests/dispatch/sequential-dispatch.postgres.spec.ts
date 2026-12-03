@@ -1,4 +1,5 @@
 import { sequentialMobileFlow } from '../../../test/sequential-mobile-flow';
+import { bookingCreationFixture } from '../../../test/booking-creation-fixture';
 import { profileSequentialDiscovery } from '../../../test/sequential-query-profile';
 import { fourDriverWaveFlow } from '../../../test/four-driver-wave-flow';
 import { requestPickupSummaryFlow } from '../../../test/request-pickup-summary-flow';
@@ -420,6 +421,7 @@ const redisPort = Number(process.env.DISPATCH_TEST_REDIS_PORT);
       totalSeats: 2, availableSeats: 2, pricePerSeat: 1000, currentLocation: r.departurePoint,
       lastLocationUpdateAt: new Date() });
     const bookings = Object.assign(Object.create(BookingsService.prototype), {
+      ...bookingCreationFixture(db),
       bookingRepository: db.getRepository(Booking), tripRepository: db.getRepository(Trip),
       userRepository: db.getRepository(User), dataSource: db,
       configService: new ConfigService({ FIRST_TRIP_SUBSIDY_ENABLED: 'false', TRIP_PAYMENT_CURRENCY: 'CDF' }),

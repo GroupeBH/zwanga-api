@@ -1,6 +1,8 @@
 import { BookingsService } from './bookings.service';
 import { Booking, BookingStatus } from './entities/booking.entity';
 import { TripStatus } from '../trips/entities/trip.entity';
+import { ChangeBookingStatusService } from './commands/change-booking-status.service';
+import { TypeOrmBookingDecisionRepository } from './repositories/typeorm-booking-decision.repository';
 
 describe('all driver reply entry points share a transactional outbox', () => {
   const fixture = () => {
@@ -10,14 +12,16 @@ describe('all driver reply entry points share a transactional outbox', () => {
     const values = jest.fn().mockReturnThis();
     const insert = { insert: jest.fn().mockReturnThis(), into: jest.fn().mockReturnThis(),
       values, onConflict: jest.fn().mockReturnThis(), execute: jest.fn() };
+    const seats = { select: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(), getRawOne: jest.fn(async () => ({ seats: 0 })) };
     const manager = { createQueryBuilder: () => insert, getRepository: (entity: unknown) => ({
       findOne: async () => entity === Booking ? booking : trip, save: async value => value,
+      createQueryBuilder: () => seats, update: jest.fn(),
     }) };
+    const orm: any = { findOne: async () => booking, manager: { transaction: async work => work(manager) } };
     const service: any = Object.assign(Object.create(BookingsService.prototype), {
-      bookingRepository: { manager: { transaction: async work => work(manager) } },
-      ensurePassengerKycApprovedForTrip: jest.fn(), getAcceptedSeatCount: jest.fn(async () => 0),
+      decisions: new ChangeBookingStatusService(new TypeOrmBookingDecisionRepository(orm), { get: () => undefined } as any),
       invalidateBookingCaches: jest.fn(), refundPointsPaymentIfNeeded: jest.fn(),
-      recalculateAvailableSeatsForTrip: jest.fn(), releaseFirstTripSubsidyReservation: jest.fn(),
       notificationService: { sendNotification: jest.fn() }, logger: { log() {}, warn() {} },
     });
     return { service, booking, trip, values, insert };

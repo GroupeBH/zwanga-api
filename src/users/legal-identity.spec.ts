@@ -42,6 +42,21 @@ const createService = (user: User) => {
 };
 
 describe('UsersService legal identity', () => {
+  it('rejects junk names during profile editing without writing anything', async () => {
+    const { service, userRepository } = createService(createUser());
+    await expect(service.updateProfile('user-1', { lastName: 'ZXCXZC' })).rejects.toMatchObject({
+      response: { code: 'PROFILE_NAME_INVALID', field: 'lastName' },
+    });
+    expect(userRepository.update).not.toHaveBeenCalled();
+  });
+
+  it('lets an existing suspect profile edit unrelated fields and then correct its names', async () => {
+    const user = createUser(); user.firstName = 'XZCXZCXZ';
+    const { service } = createService(user);
+    await expect(service.updateProfile(user.id, {})).resolves.toBeDefined();
+    await expect(service.updateProfile(user.id, { firstName: 'Jean' })).resolves.toMatchObject({ firstName: 'Jean' });
+  });
+
   it('does not clear verification or rewrite an old identifier for a formatting-only edit', async () => {
     const user = createUser();
     user.phone = '0900000000';

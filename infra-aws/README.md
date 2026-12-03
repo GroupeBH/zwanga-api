@@ -716,6 +716,15 @@ La couche d'observabilite fournit :
 - alertes de securite CloudTrail : `AccessDenied`, usage root et echecs de connexion console ;
 - tracing X-Ray avec echantillonnage economique.
 
+L'alarme ALB `alb-high-latency` utilise `treat_missing_data = "ignore"` : sans
+requetes, `TargetResponseTime` peut etre absent. L'alarme conserve alors son dernier
+etat, y compris `ALARM`, jusqu'a de nouvelles mesures evaluables. Cela evite les
+emails repetes `INSUFFICIENT_DATA -> OK` dus aux periodes sans trafic, sans modifier
+le seuil ni supprimer les notifications de depassement et de retablissement.
+Cette alarme n'est pas un controle de disponibilite : les alarmes targets unhealthy
+et HTTP 5xx restent distinctes et inchangees. Un etat `OK` conserve sans mesures
+ne prouve pas que l'API repond actuellement.
+
 ## Profil cout economique
 
 Les valeurs par defaut sont pensees pour environ 100 utilisateurs quotidiens :

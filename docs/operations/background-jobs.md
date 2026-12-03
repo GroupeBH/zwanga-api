@@ -1,4 +1,4 @@
-# BullMQ : worker SMS marketing et archivage KYC
+# BullMQ : worker SMS marketing, archivage KYC et noms de profil
 
 Préparation du 27 novembre 2026. **Aucun déploiement ni apply effectué.**
 BullMQ `6.7.10` et ioredis `6.1.0` sont verrouillés dans npm. Le client `redis`
@@ -10,11 +10,12 @@ historique du cache, du tracking et des OTP n'est pas remplacé.
 | --- | --- | --- |
 | Relève des campagnes SMS | Cron API toutes les 10 s | Scheduler `sms-marketing-v1`, worker séparé |
 | Archivage et purge des preuves KYC | Cron API chaque minute | Scheduler `kyc-evidence-v1`, worker séparé |
+| Vérification des noms de profil | Cron API chaque minute, actif après migration et déploiement | Scheduler `profile-name-review-v1`, lots de 100 ; aucun paramètre d'activation dédié |
 | GPS, dispatch, progression/embarquement/dépose, alertes de trajet | Traitements actuels | Inchangés |
 | Paiements, portefeuilles, recouvrement, OTP | Traitements actuels | Inchangés |
 | Stores, campagnes push, autres maintenances | Cron actuels | Pas encore migrés |
 
-La première étape déplace réellement ces deux consommateurs hors des API. Elle
+La première étape déplace réellement ces consommateurs hors des API. Elle
 ne remplace pas toutes les files PostgreSQL par des jobs Redis. Une migration
 ultérieure des autres cron demande sa propre recette métier et de concurrence.
 
@@ -26,11 +27,11 @@ aucun gateway WebSocket et aucun autre cron. Le seul endpoint est
 
 - Les intentions SMS, budgets globaux, autorisations, désinscriptions et baux restent
   en PostgreSQL. KYC conserve ses révisions, baux, tentatives et purges. Aucune
-  nouvelle migration SQL pour BullMQ ; les migrations SMS/KYC existantes doivent
-  être appliquées avant démarrage.
+  nouvelle migration SQL pour le moteur BullMQ lui-même ; les migrations métier
+  SMS/KYC et `1780000151000-ProfileNameReview` doivent être appliquées avant démarrage.
 - Redis contient uniquement `{version:1}` : pas de téléphone, texte, URL signée,
-  jeton, document ou information personnelle. Deux files séparées empêchent une
-  capture KYC longue de bloquer les SMS.
+  jeton, document ou information personnelle. Les trois files séparées empêchent une
+  capture KYC longue de bloquer les SMS ou les vérifications de profil.
 - `upsertJobScheduler` avec identifiants stables ; concurrence locale **et globale**
   de 1 par file, y compris pendant un rolling deployment. Pool SQL limité à 3 par
   worker (jusqu'à 12 connexions pour 2 workers en rolling à 200 %).
@@ -70,8 +71,12 @@ alors aucune connexion BullMQ. Pour un environnement de recette isolé :
    Ne pas recopier les identifiants de production.
 3. `npm run build`, puis `npm run start:jobs` dans un processus séparé. Ne pas lancer
    le worker depuis PM2/API automatiquement. Vérifier sa santé locale.
-4. Redémarrer ensuite les API de recette avec `BULLMQ_ENABLED=true`. Les deux seuls
+4. Redémarrer ensuite les API de recette avec `BULLMQ_ENABLED=true`. Les trois seuls
    cron concernés sont neutralisés. Les autres continuent.
+
+Les rappels de nom sont actifs après migration et déploiement, sans variable
+d'environnement dédiée. Leur émission reste assurée par la file de notifications PostgreSQL de
+l'API ; BullMQ ne fait que déclencher l'analyse. Voir [la procédure dédiée](profile-name-review.md).
 
 Le préfixe des schedulers est celui du worker ; il doit être identique entre ses
 réplicas et distinct entre environnements. Ne pas utiliser `keyPrefix` d'ioredis.
@@ -296,7 +301,7 @@ jetables qu'il crée sont arrêtés/nettoyés à la fin normale de la recette.
 PowerShell, depuis le backend :
 
 ```powershell
-npm.cmd run build
+node --max-old-space-size=1536 node_modules/typescript/bin/tsc -p tsconfig.build.json --outDir tmp/jobs-e2e/backend-dist --incremental false
 node --max-old-space-size=512 test/jobs-e2e/build-admin.cjs
 $env:AUDIT_TEST_POSTGRES_BIN = 'C:\Program Files\PostgreSQL\18\bin'
 # Adapter à un Chromium installé ; ne pas utiliser le profil personnel du navigateur.
@@ -305,9 +310,11 @@ npm.cmd run test:jobs:redis
 npm.cmd run test:jobs:e2e
 ```
 
-Sans `JOBS_E2E_CHROME`, le scénario navigateur est **ignoré**, pas validé. Le port
-5201 doit être libre pour le test du processus worker ; aucun programme existant
-n'est arrêté pour le libérer. Ces tests inter-dépôts ne sont pas ajoutés à la CI
+Sans `JOBS_E2E_CHROME`, le scénario navigateur est **ignoré**, pas validé. Le worker
+de test utilise un port de santé éphémère via un préchargement réservé au banc ;
+le contrat de production `127.0.0.1:5201` est toujours vérifié, sans occuper ce
+port ni arrêter le worker local. La compilation séparée ci-dessus ne remplace
+pas le `dist` du backend en cours d'exécution. Ces tests inter-dépôts ne sont pas ajoutés à la CI
 backend seule, qui ne dispose pas nécessairement des deux autres dépôts.
 
 ### Limites explicites
@@ -319,12 +326,27 @@ backend seule, qui ne dispose pas nécessairement des deux autres dépôts.
   le serveur Next complet : login, middleware, CSS global et déploiement non certifiés.
 - Le mobile est testé au niveau JavaScript/hook/API, **pas sur téléphone ni
   émulateur Android/iOS**. Reprendre la recette native sur appareils avant livraison.
-- La fixture d'identité est réduite ; seules les migrations SMS/KYC concernées
+- La fixture d'identité est réduite ; seules les migrations SMS/KYC et de revue des noms concernées
   sont appliquées. Ce test ne remplace pas la répétition de toutes les migrations
   de production, la CI sur la version Node requise ou un test de charge.
 - Ni TLS/KMS/IAM réels, ni Multi-AZ/failover AWS, ni capacité 750/1 000 trajets ne
   sont validés par cette recette. Le fonctionnement des trajets n'est pas déplacé
   vers BullMQ dans cette intégration.
+
+### Reprise du 30 novembre : troisième file et correction du profil
+
+Le scénario interapplications exécute désormais réellement `profile-name-review-v1`,
+en plus des files SMS et KYC. Il vérifie la création d'un unique rappel malgré les
+rejeux, le routage mobile vers `/edit-profile`, le refus HTTP d'un nom fantaisiste
+ou d'un compteur injecté, puis la correction via le vrai `UsersService` et PostgreSQL.
+La correction rend le rappel déjà en attente non distribuable ; le redémarrage
+du worker ne recrée pas de rappel. Aucun push fournisseur n'est envoyé.
+
+Le processus worker compilé doit terminer une tâche sur chacune des trois files,
+exposer seulement sa santé et ses métriques, puis sortir normalement. Les
+conditions navigateur attendent maintenant la création du document HTML après
+navigation, sans masquer les exceptions JavaScript réelles. Résultat du rejeu :
+8 scénarios réussis, aucun ignoré, trois files sans tâche échouée.
 
 Références officielles : [production et noeviction](https://docs.bullmq.io/guide/going-to-production),
 [Job Schedulers](https://docs.bullmq.io/guide/job-schedulers/),

@@ -1,4 +1,6 @@
 import { BookingsService } from '../bookings/bookings.service';
+import { BookingReadsService } from '../bookings/queries/booking-reads.service';
+import { TypeOrmBookingReadRepository } from '../bookings/repositories/typeorm-booking-read.repository';
 
 describe('activity booking list freshness', () => {
   const fixture = () => {
@@ -7,9 +9,10 @@ describe('activity booking list freshness', () => {
     const cache = { get: jest.fn(async (): Promise<typeof stale | undefined> => stale), set: jest.fn(async () => undefined) };
     const repository = { find: jest.fn(async (_options: { where: { passengerId: string }[] }) => fresh) };
     const attach = jest.fn(async () => undefined);
+    const adapter = new TypeOrmBookingReadRepository(repository as any, {} as any, {} as any, {} as any);
+    jest.spyOn(adapter as any, 'attachInterruptions').mockImplementation(attach);
     const service: BookingsService = Object.assign(Object.create(BookingsService.prototype), {
-      cacheService: cache, bookingRepository: repository, CACHE_TTL: 180,
-      logger: { debug: jest.fn() }, attachActiveInterruptionRequestsToBookings: attach,
+      reads: new BookingReadsService(adapter, cache as any),
     });
     return { service, cache, repository, attach, fresh, stale };
   };

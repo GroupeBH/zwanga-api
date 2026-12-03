@@ -48,6 +48,7 @@ import { User, UserRole, UserStatus } from '../users/entities/user.entity';
 import { canReceiveDriverRequests, DRIVER_REQUEST_NOTIFICATION_TYPES, isDriverRequestNotification } from './driver-request-policy';
 import { resolveDriverRequestOwner } from './driver-request-owner';
 import { readPushRecipient } from './read-push-recipient';
+import { isProfileNameReviewDeliverable } from '../users/profile-name/profile-name-delivery';
 import { sharedTripAlertIsDeliverable } from '../trip-requests/dispatch/shared-trip-alert';
 import { isTripStartDeliverable } from './trip-start-delivery';
 import { AUTOMATIC_RIDE_NOTIFICATION_TYPES, isRideProgressDeliverable } from './ride-progress-delivery';
@@ -384,6 +385,11 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
     savedNotification: Notification,
     revalidate = false,
   ): Promise<string | null> {
+    if (savedNotification.data?.type === 'profile_name_review' &&
+        !await isProfileNameReviewDeliverable(this.notificationRepository.manager, savedNotification)) {
+      await this.suppressCriticalNotification(savedNotification, 'PROFILE_NAME_REVIEW_NO_LONGER_RELEVANT');
+      return null;
+    }
     if (revalidate && !await this.isCriticalNotificationStillDeliverable(savedNotification)) {
       await this.suppressCriticalNotification(savedNotification,
         isRetryPushClaim(savedNotification) && !savedNotification.eventKey
@@ -550,7 +556,7 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
           ['driver_dispatch_offer', 'trip_request_nearby'].includes(notification.data?.type)
             ? Date.parse(this.driverRingUntil(notification)) : undefined)
         : getMessaging(this.firebaseApp).send(message);
-    if (notification.data?.type === 'mobile_campaign') {
+    if (notification.data?.type === 'mobile_campaign' || notification.data?.type === 'profile_name_review') {
       const ttl = Math.max(0, Math.min(3600, Math.floor((Date.parse(notification.data.expiresAt) - Date.now()) / 1000)));
       return send({ token: pushToken, notification: { title: notification.title, body: notification.body },
         data: this.stringifyNotificationData(notification.data),
@@ -666,9 +672,12 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
         ...(timeSensitive ? { interruptionLevel: 'time-sensitive' } : {}),
         ...(passengerRing ? { ttl: 60 } : {}),
         ...(notification.data?.type === 'app_update' ? { ttl: 86400 } : {}),
+        ...(notification.data?.type === 'profile_name_review' ? {
+          ttl: Math.max(0, Math.min(3600, Math.floor((Date.parse(notification.data.expiresAt) - Date.now()) / 1000))),
+        } : {}),
         ...(version >= 2 || passengerRing || nearbyRing ? { channelId: 'booking-ring-v2' } : {}),
         sound: longRing ? 'driver_ring.wav' : 'default',
-        priority: notification.data?.type === 'app_update' ? 'normal' : 'high',
+        priority: ['app_update', 'profile_name_review'].includes(notification.data?.type) ? 'normal' : 'high',
       }),
       signal: AbortSignal.timeout(PUSH_DELIVERY_TIMEOUT_MS),
     });

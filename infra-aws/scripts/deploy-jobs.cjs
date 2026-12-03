@@ -9,7 +9,8 @@ async function deployJobs({ aws, cluster, apiService, image, apiRevision, wait =
   if (!cluster || !apiService?.endsWith('-api')) throw new Error('Invalid ECS context');
   const serviceName = apiService.slice(0, -4) + '-jobs';
   const api = await aws(['ecs', 'describe-task-definition', '--task-definition', apiRevision]);
-  const toggle = api.taskDefinition.containerDefinitions.find(c => c.name === 'api')?.secrets?.find(s => s.name === 'BULLMQ_ENABLED');
+  const apiContainer = api.taskDefinition.containerDefinitions.find(c => c.name === 'api');
+  const toggle = apiContainer?.secrets?.find(s => s.name === 'BULLMQ_ENABLED');
   let enabled = false;
   if (toggle) {
     const result = await aws(['ssm', 'get-parameter', '--name', toggle.valueFrom, '--with-decryption']);
@@ -31,6 +32,17 @@ async function deployJobs({ aws, cluster, apiService, image, apiRevision, wait =
   if (family !== serviceName) throw new Error('Unexpected jobs task family');
   const template = await aws(['ecs', 'describe-task-definition', '--task-definition', family]);
   const definition = pinTaskDefinition(template, 'jobs', image);
+  // Keep announcements at the API's existing enablement level, even when the
+  // previous worker task template predates this queue. Copy only this flag's
+  // reference/value, never JWT, payment credentials or the full API environment.
+  const jobsContainer = definition.containerDefinitions.find(c => c.name === 'jobs');
+  const updateSecret = apiContainer?.secrets?.find(s => s.name === 'APP_UPDATES_ENABLED');
+  const updateValue = apiContainer?.environment?.find(s => s.name === 'APP_UPDATES_ENABLED');
+  if (updateSecret && updateValue) throw new Error('Ambiguous app-update configuration');
+  jobsContainer.secrets = (jobsContainer.secrets || []).filter(s => s.name !== 'APP_UPDATES_ENABLED');
+  jobsContainer.environment = (jobsContainer.environment || []).filter(s => s.name !== 'APP_UPDATES_ENABLED');
+  if (updateSecret) jobsContainer.secrets.push({ ...updateSecret });
+  else jobsContainer.environment.push(updateValue ? { ...updateValue } : { name: 'APP_UPDATES_ENABLED', value: 'false' });
   const revision = await aws(['ecs', 'register-task-definition', '--cli-input-json', JSON.stringify(definition)]);
   const arn = revision.taskDefinition?.taskDefinitionArn;
   if (!arn) throw new Error('Jobs revision missing');

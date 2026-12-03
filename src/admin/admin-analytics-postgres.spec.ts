@@ -360,6 +360,55 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
         total: 1,
       });
     });
+    it('filters every lifecycle state before the 50-row page and counts only matching trips', async () => {
+      const runner = db.createQueryRunner();
+      await runner.connect();
+      await runner.startTransaction();
+      try {
+        const repository = runner.manager.getRepository(Trip);
+        const service = Object.assign(Object.create(AdminService.prototype), {
+          tripRepository: repository, maxPageLimit: 200, logger: { debug: jest.fn() },
+        }) as AdminService;
+        const search = `Lifecycle-${randomUUID()}`;
+        const now = Date.now();
+        const old = new Date(now - 24 * 3600000);
+        const future = new Date(now + 24 * 3600000);
+        const common = { driverId: driver.id, departureLocation: search, arrivalLocation: 'B', pricePerSeat: 1000, availableSeats: 3 };
+        // Reproduce the reported screen: first page contains only upcoming trips.
+        await repository.save(Array.from({ length: 55 }, () => ({
+          ...common, departureDate: future, status: TripStatus.PENDING, createdAt: new Date(now),
+        })));
+        const otherStates = await repository.save([
+          { ...common, departureDate: old, status: TripStatus.COMPLETED, createdAt: old },
+          { ...common, departureDate: old, status: TripStatus.CANCELLED, createdAt: old },
+          { ...common, departureDate: old, status: TripStatus.ACTIVE, createdAt: old },
+          { ...common, departureDate: old, status: TripStatus.PENDING, createdAt: old },
+        ]);
+        const unfiltered = await service.getAllTrips(1, 50, { search });
+        expect(unfiltered.total).toBe(59);
+        expect(unfiltered.trips).toHaveLength(50);
+        expect(unfiltered.trips.every(row => row?.status === 'upcoming')).toBe(true);
+        for (const [index, lifecycleStatus] of ['completed', 'cancelled', 'ongoing', 'expired'].entries()) {
+          const result = await service.getAllTrips(1, 50, { search, lifecycleStatus });
+          expect(result.total).toBe(1);
+          expect(result.trips.map(row => row?.id)).toEqual([otherStates[index].id]);
+          expect(await service.getAllTrips(2, 50, { search, lifecycleStatus })).toMatchObject({ total: 1, trips: [] });
+        }
+        const upcoming = await service.getAllTrips(2, 50, { search, lifecycleStatus: 'upcoming' });
+        expect(upcoming.total).toBe(55);
+        expect(upcoming.trips).toHaveLength(5);
+        expect(upcoming.trips.every(row => row?.departureDate.getTime() === future.getTime())).toBe(true);
+        // Raw status remains backward-compatible, including expired upcoming trips.
+        expect(await service.getAllTrips(1, 50, { search, status: 'upcoming' })).toMatchObject({ total: 56 });
+        expect(await service.getAllTrips(1, 50, { search, lifecycleStatus: 'all' })).toMatchObject({ total: 59 });
+        expect(await service.getAllTrips(1, 50, { search: otherStates[0].id, lifecycleStatus: 'completed' })).toMatchObject({ total: 1 });
+        expect(await service.getAllTrips(1, 50, { search: otherStates[0].id, lifecycleStatus: 'cancelled' })).toMatchObject({ total: 0, trips: [] });
+        await expect(service.getAllTrips(1, 50, { lifecycleStatus: 'invalid' })).rejects.toThrow('État de trajet invalide');
+      } finally {
+        await runner.rollbackTransaction();
+        await runner.release();
+      }
+    });
     it('applies dates and safe sorting to every admin list, with consistent payment summary', async () => {
       expect(
         await admin.getAllBookings(1, 10, undefined, {

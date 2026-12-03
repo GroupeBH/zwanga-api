@@ -1,5 +1,7 @@
 import { AssetCredits1780000124000 } from './1780000124000-AssetCredits';
 import { SmsMarketing1780000149000 } from './1780000149000-SmsMarketing';
+import { AccountDeletionPhonePolicy1780000150000 } from './1780000150000-AccountDeletionPhonePolicy';
+import { ProfileNameReview1780000151000 } from './1780000151000-ProfileNameReview';
 import { ZwangaProFoundations1780000137000 } from './1780000137000-ZwangaProFoundations';
 import { ZwangaProSettlements1780000138000 } from './1780000138000-ZwangaProSettlements';
 import { ZwangaProOperations1780000139000 } from './1780000139000-ZwangaProOperations';
@@ -305,4 +307,6 @@ export const databaseMigrations = [
   ManualKycEvidence1780000147000,
   UpgradeDriverCashExceptions1780000148000,
   SmsMarketing1780000149000,
+  AccountDeletionPhonePolicy1780000150000,
+  ProfileNameReview1780000151000,
 ];

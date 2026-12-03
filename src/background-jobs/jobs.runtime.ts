@@ -2,12 +2,8 @@ import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import { JobsSettings } from './jobs.config';
 
-export const JOBS = [
-  { name: 'sms-marketing-v1', every: 10_000 },
-  { name: 'kyc-evidence-v1', every: 60_000 },
-] as const;
-export type JobName = (typeof JOBS)[number]['name'];
-export type JobHandlers = Record<JobName, () => Promise<void>>;
+import { JOBS, type JobName, type JobHandlers } from './jobs.catalog';
+export { JOBS, type JobName, type JobHandlers } from './jobs.catalog';
 export type JobEvent = {
   event: string;
   queue?: JobName;

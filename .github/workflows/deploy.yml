@@ -78,6 +78,7 @@ jobs:
 
       - name: Check dependency integrations
         run: |
+          npm run test:architecture
           npm run test:dependencies
           npm run test:load:journeys:unit
           node --test test/background-jobs-infra.test.cjs

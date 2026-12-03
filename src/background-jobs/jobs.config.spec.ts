@@ -6,8 +6,9 @@ import {
 } from './jobs.config';
 import { assertNoEviction, deadline } from './jobs.runtime';
 import { jobMetrics } from './jobs.metrics';
-import { SmsDeliveryService } from '../sms-marketing/sms.delivery';
-import { KycEvidenceService } from '../users/kyc-evidence/kyc-evidence.service';
+import { SmsDeliveryScheduler } from '../sms-marketing/sms-delivery.scheduler';
+import { KycEvidenceScheduler } from '../users/kyc-evidence/kyc-evidence.scheduler';
+import { ProfileNameReviewScheduler } from '../users/profile-name/profile-name-review.scheduler';
 
 describe('background jobs configuration and cron cutover', () => {
   it('isolates alarm dimensions by environment without serializing unexpected payloads', () => {
@@ -103,10 +104,13 @@ describe('background jobs configuration and cron cutover', () => {
         config: config({ BULLMQ_ENABLED: flag }),
         tick: jest.fn(async () => {}),
       };
-      await SmsDeliveryService.prototype.scheduledTick.call(sms);
-      await KycEvidenceService.prototype.scheduledTick.call(kyc);
+      const profile = { tick: jest.fn(async () => {}) };
+      await new SmsDeliveryScheduler(sms.config as any, sms as any).scheduledTick();
+      await new KycEvidenceScheduler(kyc.config as any, kyc as any).scheduledTick();
+      await new ProfileNameReviewScheduler(kyc.config as any, profile as any).scheduledTick();
       expect(sms.tick).toHaveBeenCalledTimes(flag === 'true' ? 0 : 1);
       expect(kyc.tick).toHaveBeenCalledTimes(flag === 'true' ? 0 : 1);
+      expect(profile.tick).toHaveBeenCalledTimes(flag === 'true' ? 0 : 1);
     },
   );
 });

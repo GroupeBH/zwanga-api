@@ -40,9 +40,67 @@ comptes restent possibles. Les nouvelles insertions et les modifications effecti
 de téléphone sont normalisées par un trigger. Les numéros historiques malformés ne
 sont pas réécrits ; ils nécessitent une vérification par le support.
 
-La politique existante de réinscription pour un compte indisponible est conservée
-uniquement en l'absence de conflit historique. Sa libération de numéro et la création
-du nouveau compte sont atomiques. Aucun historique financier n'est transféré.
+Depuis le correctif du 30 novembre, une inscription ne libère plus le numéro d'un
+compte indisponible. Seule une suppression volontaire explicitement enregistrée par
+le serveur peut le libérer. Aucun historique financier n'est transféré.
+
+## Suppression volontaire et blocage administratif
+
+La migration `AccountDeletionPhonePolicy1780000150000` distingue les origines de
+suppression dans `users.deletionSource`, un champ interne non accepté dans les DTO
+publics. Elle conserve les réservations existantes dont l'auteur est inconnu.
+
+| Situation | Nouvelle inscription avec le même numéro |
+| --- | --- |
+| Suppression volontaire via `DELETE /users/me`, sans sanction administrative | Autorisée après validation de la transaction de suppression |
+| Compte suspendu ou désactivé | Bloquée, avec invitation à contacter le support |
+| Suppression administrative | Bloquée même après suppression physique du profil |
+| Ancienne suppression sans origine conservée | Bloquée en attendant une vérification administrative |
+| Doublon historique réservé sans propriétaire unique | Aucun choix automatique du titulaire |
+
+Une nouvelle inscription reçoit un nouvel UUID et ne récupère ni les trajets, ni
+le solde, ni le KYC, ni la validation du téléphone de l'ancien compte. Les règles
+d'inscription et de preuve téléphonique restent applicables. La suppression
+conserve les contrôles existants sur les trajets en cours et les écritures financières.
+
+La libération volontaire et l'anonymisation sont atomiques : un échec de nettoyage
+annule les deux. Répéter la suppression ou purger ultérieurement l'ancien profil
+ne retire pas le numéro au nouveau compte. Une suspension ne peut pas être
+contournée par une suppression volontaire ou par un changement de numéro.
+
+Dans le back-office actuel, les actions de suspension et de désactivation des
+utilisateurs suspendent le compte ; elles ne sont pas des suppressions volontaires.
+La réactivation administrative d'un compte suspendu restaure ce même compte. Elle
+ne crée pas de nouveau compte et ne réactive pas un profil supprimé. Une ancienne
+suppression inconnue ne doit pas être transformée automatiquement en suppression
+volontaire : une éventuelle levée du blocage exige une procédure administrative
+distincte et tracée, non fournie par ce correctif.
+
+Les API d'inscription classique, Google, Apple et d'envoi OTP renvoient un refus
+explicite (`PHONE_REGISTRATION_BLOCKED` ou `PHONE_PREVIOUSLY_DELETED`). Le trigger
+PostgreSQL protège aussi les écritures concurrentes et les autres chemins de
+création ou d'association d'un numéro. Les formats locaux et internationaux restent
+équivalents. Aucun numéro ancien déjà effacé et non conservé dans la table des
+réservations ne peut être reconstruit par la migration.
+
+### Validation locale
+
+Depuis la racine du backend, avec Node 24 et un PostgreSQL local comprenant PostGIS :
+
+```powershell
+node test/run-account-phone-policy.cjs "C:/Program Files/PostgreSQL/18/bin"
+```
+
+Le lanceur utilise des bases jetables, n'hérite pas des secrets applicatifs et bloque
+les connexions réseau non locales. Il couvre les migrations, les suppressions,
+les inscriptions concurrentes, les annulations de transaction, les sanctions, les
+inscriptions sociales et les refus OTP sans envoi de SMS réel.
+
+Validation du 30 novembre 2026 : 7 suites réussies, 195 tests réussis sur PostgreSQL
+18 isolé, et vérification TypeScript réussie avec
+`tsc --noEmit --incremental false -p tsconfig.build.json`. Ces résultats ne valent
+pas application de la migration sur la base courante ni validation sur téléphone
+ou en production.
 
 ## Déploiement
 
@@ -54,6 +112,11 @@ du nouveau compte sont atomiques. Aucun historique financier n'est transféré.
    inscription locale normalisée par le trigger peut ne plus être retrouvée par
    la recherche exacte de l'ancienne version. Ne pas laisser cet état transitoire
    se prolonger.
+   Pour la politique du 30 novembre, appliquer aussi `AccountDeletionPhonePolicy1780000150000`
+   avant le nouveau backend. Une ancienne instance ne renseigne pas l'origine d'une
+   suppression : son traitement restera conservateur et bloquera le numéro. Éviter
+   cette coexistence pendant les suppressions de comptes. Ne pas activer la nouvelle
+   version sans migration ; `deletionSource` et `blockedAt` sont nécessaires.
 3. La migration limite l'attente d'un verrou à 3 secondes et chaque instruction à
    30 secondes. En cas de contention, elle échoue et sa transaction est annulée ;
    replanifier l'exécution, sans désactiver la protection.
@@ -92,7 +155,7 @@ authentifiable, sans fusion ni réattribution du numéro dans les données. Si u
 doublon est réactivé, la connexion redevient ambiguë et est bloquée. Les rôles,
 UUID, soldes et historiques ne passent jamais d'un compte à l'autre.
 
-Ce correctif est applicatif : aucune nouvelle migration n'est nécessaire si
+Le correctif de connexion du 11 novembre est applicatif : aucune nouvelle migration n'est nécessaire si
 `CanonicalPhoneIdentity1780000119000` est déjà appliquée. Il faut déployer le
 backend corrigé pour changer le comportement de production. Les groupes `710`
 et `654` diagnostiqués le 11 novembre avaient encore trois comptes non désactivés
@@ -100,9 +163,12 @@ chacun : ce changement seul ne les départage pas.
 
 ## Retour arrière
 
-Revenir d'abord au code précédent, puis exécuter le `down` de cette migration
-uniquement lorsque toutes les instances du nouveau code sont arrêtées. Le `down`
-retire les objets techniques sans supprimer de compte ni modifier ses données.
+Les migrations de réservation des numéros supprimés et d'origine de suppression
+refusent un retour arrière automatique : il ne faut pas effacer les blocages pour
+revenir à une ancienne version. Le `down` historique de `CanonicalPhoneIdentity`
+retire toute la protection d'unicité canonique ; il n'est pas une procédure de
+retour arrière pour cette politique. Préparer un correctif en avant, après revue,
+et conserver les réservations et leur provenance.
 Les numéros des comptes créés depuis la migration restent internationaux. Le retour
 arrière retire aussi la protection contre les doublons de formats.
 

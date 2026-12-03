@@ -39,6 +39,8 @@ integration('BullMQ with disposable Redis only (no SQL/providers/.env)', () => {
           }
         },
         'kyc-evidence-v1': async () => {},
+        'profile-name-review-v1': async () => {},
+        'app-updates-v1': async () => {},
       },
       (event) => events.push(event),
     );
@@ -109,6 +111,23 @@ integration('BullMQ with disposable Redis only (no SQL/providers/.env)', () => {
       jobs.every((job) => JSON.stringify(job.data) === '{"version":1}'),
     ).toBe(true);
   }, 25000);
+  it('schedules every catalog entry once across replicas, including app updates', async () => {
+    const a = makeRuntime(), b = makeRuntime();
+    runtimes.push(a, b);
+    await a.start();
+    await b.start();
+    for (const task of JOBS) {
+      const current = new Queue(task.name, { connection: client, prefix: settings.prefix });
+      try {
+        expect(await current.getJobSchedulersCount()).toBe(1);
+        expect(await current.getGlobalConcurrency()).toBe(1);
+        const job = await current.add(task.name, { version: 1 });
+        await until(async () => (await job.getState()) === 'completed');
+        expect(job.data).toEqual({ version: 1 });
+        expect(events.some(event => event.event === 'queue-metrics' && event.queue === task.name)).toBe(true);
+      } finally { await current.close(); }
+    }
+  }, 25000);
   it('fails an unexpected payload without invoking business processing', async () => {
     const runtime = makeRuntime();
     runtimes.push(runtime);
@@ -151,6 +170,8 @@ integration('BullMQ with disposable Redis only (no SQL/providers/.env)', () => {
           throw new Error('synthetic-provider-secret');
         },
         'kyc-evidence-v1': async () => {},
+        'profile-name-review-v1': async () => {},
+        'app-updates-v1': async () => {},
       },
       (event) => events.push(event),
     );

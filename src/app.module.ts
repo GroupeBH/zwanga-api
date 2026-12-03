@@ -12,6 +12,7 @@ import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { ConfigModule as AppConfigModule } from './config/config.module';
+import type { ApiRuntimeConfiguration } from './config/runtime.config';
 import { CommonModule } from './common/common.module';
 import { LoggerModule } from './common/logger/logger.module';
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
@@ -59,7 +60,7 @@ import { AssetCreditModule } from './asset-credit/asset-credit.module';
   imports: [
     SmsMarketingModule,
     AssetCreditModule,
-    AppConfigModule,
+    AppConfigModule.forRoot('api'),
     LoggerModule,
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
@@ -82,12 +83,7 @@ import { AssetCreditModule } from './asset-credit/asset-credit.module';
     ThrottlerModule.forRootAsync({
       imports: [ConfigModule, CommonModule],
       useFactory: (configService: ConfigService, redis: RedisService) => {
-        const ttl = Number(configService.get('THROTTLE_TTL_MS') ??
-          Number(configService.get('THROTTLE_TTL') ?? 60) * 1000);
-        const limit = Number(configService.get('THROTTLE_LIMIT') ?? 10);
-        if (!Number.isFinite(ttl) || ttl < 1000 || !Number.isInteger(limit) || limit < 1) {
-          throw new Error('Invalid rate limit configuration: TTL must be >= 1000 ms and limit a positive integer');
-        }
+        const { ttl, limit } = configService.getOrThrow<ApiRuntimeConfiguration>('runtime').http.throttle;
         return {
         storage: new RedisThrottlerStorage(redis),
         errorMessage: 'Trop de demandes. Réessayez dans un instant.',

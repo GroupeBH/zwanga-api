@@ -22,8 +22,8 @@ export async function withBookableTrip<T>(
   return repository.manager.transaction(async (manager) => {
     await beforeTripLock?.(manager);
     await lockTripBookingCreation(manager, tripId);
-    // Only new bookings are inserted here; existing booking transitions keep
-    // their booking -> trip lock order. No geocoding, push or HTTP under this lock.
+    // Only new bookings are inserted here. Decisions and cancellations also
+    // lock the trip before the booking. No geocoding, push or HTTP under this lock.
     const trip = await manager.findOne(Trip, {
       where: { id: tripId },
       lock: { mode: 'pessimistic_write' },

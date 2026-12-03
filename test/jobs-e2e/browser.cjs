@@ -145,13 +145,16 @@ class IsolatedBrowser {
   }
   async until(expression, timeout = 20000) {
     const end = Date.now() + timeout;
-    while (!(await this.evaluate(expression))) {
+    // Page.navigate/Page.reload acknowledge the navigation before the new
+    // document has a body. Do not read stale/absent UI, and do not swallow real
+    // JavaScript exceptions from the condition once the document is available.
+    while (!(await this.evaluate(`document.body !== null && (${expression})`))) {
       if (Date.now() > end)
         throw new Error(
           'Browser condition timeout: ' +
             expression +
             '\n' +
-            (await this.evaluate('document.body.innerText')).slice(0, 2200),
+            (await this.evaluate("document.body?.innerText ?? '<document not ready>'")).slice(0, 2200),
         );
       await sleep(120);
     }
@@ -182,10 +185,17 @@ class IsolatedBrowser {
     }
     this.pending.clear();
     if (this.process && this.process.exitCode === null) {
-      await Promise.race([
-        new Promise((r) => this.process.once('exit', r)),
-        sleep(3000),
-      ]);
+      // Do not leave the losing timeout/listener alive after the other branch wins.
+      // This timer previously kept Jest open after an otherwise completed UI run.
+      await new Promise((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          this.process.removeListener('exit', finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, 3000);
+        this.process.once('exit', finish);
+      });
       if (this.process.exitCode === null) this.process.kill();
     }
     if (

@@ -22,8 +22,7 @@ import { CreateBookingDto, UpdateBookingStatusDto, RejectBookingDto, ConfirmPick
 import { SendWhatsAppNotificationDto } from './dto/send-whatsapp-notification.dto';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { SensitiveThrottle } from '../common/decorators/sensitive-throttle.decorator';
-import { Public } from '../common/decorators/public.decorator';
-import { FlexPayCallbackDto, InitiatePaymentDto } from '../payments/dto/payment.dto';
+import { InitiatePaymentDto } from '../payments/dto/payment.dto';
 import {
   RejectTripInterruptionDto,
   RequestTripInterruptionDto,
@@ -41,14 +40,6 @@ export class BookingsController {
       eventId: randomUUID(), actorUserId: userId, stage, decision: 'confirm', occurredAt: new Date().toISOString(),
     }, actor);
     return this.bookingsService.findOne(id);
-  }
-
-  @Post('flexpay/callback')
-  @Public()
-  @SensitiveThrottle(120, 60000)
-  @ApiOperation({ summary: 'Receive FlexPay payment callback for trip bookings' })
-  async handleFlexPayCallback(@Body() dto: FlexPayCallbackDto) {
-    return this.bookingsService.handleFlexPayCallback(dto);
   }
 
   @Post()

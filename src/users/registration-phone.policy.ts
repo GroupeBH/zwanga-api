@@ -2,7 +2,8 @@ import { BadRequestException } from '@nestjs/common';
 import { EntityManager, Repository } from 'typeorm';
 import { User, UserStatus } from './entities/user.entity';
 import { accountPhoneWhere, canonicalAccountPhone } from './phone-identity';
-import { assertPhoneNotDeleted } from './deleted-phone.policy';
+import { assertPhoneNotDeleted, blockedRegistrationPhone } from './deleted-phone.policy';
+import { assertProfileNames } from './profile-name/profile-name.policy';
 
 /** Pending KYC is still a usable account, not an available phone number. */
 export function accountReservesPhone(
@@ -17,16 +18,16 @@ export function accountReservesPhone(
 }
 
 /**
- * Keep the global unique phone constraint. A non-deleted unavailable account relinquishes
- * only its phone when the new account is actually persisted, never on OTP send.
- * Its UUID, financial history, KYC and restrictions are not inherited or reset.
- * Deleted accounts reserve their number permanently, even without a remaining user row.
+ * Registration never evicts an existing owner, including disabled accounts.
+ * Only an explicitly voluntary deletion releases its phone, atomically in PostgreSQL.
+ * The new account receives a new UUID and inherits no history or verification.
  */
 export async function saveRegistrationWithPhone(
   users: Repository<User>,
   newUser: User,
   afterSave?: (user: User, manager: EntityManager) => Promise<void>,
 ): Promise<User> {
+  assertProfileNames(newUser.firstName, newUser.lastName);
   return users.manager.transaction(async (manager) => {
     const phone = canonicalAccountPhone(newUser.phone);
     await manager.query(
@@ -46,14 +47,7 @@ export async function saveRegistrationWithPhone(
       });
     }
     if (previous) {
-      await repository.update(previous.id, {
-        phone: () => 'NULL',
-        isPhoneVerified: false,
-        isActive: false,
-        accessToken: null,
-        refreshToken: null,
-        fcmToken: null,
-      });
+      throw blockedRegistrationPhone();
     }
     newUser.phone = phone;
     const saved = await repository.save(newUser);

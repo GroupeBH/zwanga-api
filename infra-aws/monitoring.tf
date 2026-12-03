@@ -196,9 +196,11 @@ resource "aws_cloudwatch_metric_alarm" "alb_high_latency" {
   datapoints_to_alarm = var.alarm_evaluation_periods
   period              = 300
   statistic           = "Average"
-  treat_missing_data  = "missing"
-  alarm_actions       = [aws_sns_topic.alerts.arn]
-  ok_actions          = [aws_sns_topic.alerts.arn]
+  # TargetResponseTime is absent without traffic. Keep the last state (including
+  # ALARM) until fresh samples arrive; do not send idle INSUFFICIENT_DATA -> OK emails.
+  treat_missing_data = "ignore"
+  alarm_actions      = [aws_sns_topic.alerts.arn]
+  ok_actions         = [aws_sns_topic.alerts.arn]
 }
 
 resource "aws_cloudwatch_metric_alarm" "alb_unhealthy_targets" {
