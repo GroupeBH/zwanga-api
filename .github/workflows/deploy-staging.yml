@@ -82,6 +82,7 @@ jobs:
         if: inputs.action == 'deploy' || inputs.action == 'bootstrap'
         run: |
           npm ci --legacy-peer-deps
+          npm run test:architecture
           npm run test:dependencies
           npm run test:load:journeys:unit
           node --test test/secret-scan.test.cjs test/ci-integration-policy.test.cjs test/observability-kms.test.cjs test/capacity-budget.test.cjs test/terraform-backend.test.cjs test/load/production-readonly.test.cjs test/load/production-monitoring.test.cjs

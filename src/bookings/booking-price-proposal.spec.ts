@@ -2,6 +2,8 @@ import { Booking, BookingPaymentStatus, BookingStatus } from './entities/booking
 import { Trip, TripStatus } from '../trips/entities/trip.entity';
 import { acceptedBookingProposalTotal, validateBookingPriceProposal } from './booking-price-proposal';
 import { BookingsService } from './bookings.service';
+import { ChangeBookingStatusService } from './commands/change-booking-status.service';
+import { TypeOrmBookingDecisionRepository } from './repositories/typeorm-booking-decision.repository';
 import { validate } from 'class-validator';
 import { AcceptBookingDto, CreateBookingDto } from './dto/booking.dto';
 
@@ -41,17 +43,17 @@ describe('booking price proposals', () => {
     const insert = { insert: jest.fn().mockReturnThis(), into: jest.fn().mockReturnThis(), values: jest.fn().mockReturnThis(),
       onConflict: jest.fn().mockReturnThis(), execute: jest.fn() };
     const save = jest.fn(async v => v);
+    const seats = { select: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(), getRawOne: jest.fn(async () => ({ seats: 0 })) };
     const manager = { createQueryBuilder: () => insert, getRepository: entity => ({
       findOne: async () => entity === Booking ? booking : currentTrip, save,
+      createQueryBuilder: () => seats, update: jest.fn(),
     }) };
+    const orm: any = { findOne: async () => booking, manager: { transaction: async work => work(manager) } };
     const service: any = Object.assign(Object.create(BookingsService.prototype), {
-      FIRST_TRIP_SUBSIDY_RELEASED_STATUSES: [BookingStatus.CANCELLED, BookingStatus.REJECTED, BookingStatus.EXPIRED,
-        BookingStatus.NO_SHOW, BookingStatus.BOARDING_UNCERTAIN],
-      bookingRepository: { manager: { transaction: async work => work(manager) } },
-      ensurePassengerKycApprovedForTrip: jest.fn(), getAcceptedSeatCount: jest.fn(async () => 0),
+      decisions: new ChangeBookingStatusService(new TypeOrmBookingDecisionRepository(orm), { get: () => undefined } as any),
       invalidateBookingCaches: jest.fn(), refundPointsPaymentIfNeeded: jest.fn(),
-      recalculateAvailableSeatsForTrip: jest.fn(), logger: { log() {}, warn() {} },
-      canReserveFirstTripSubsidy: jest.fn(async () => false),
+      logger: { log() {}, warn() {} },
     });
     return { service, booking, trip: currentTrip, save, insert };
   };

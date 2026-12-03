@@ -1,4 +1,6 @@
 import { BookingsService } from './bookings.service';
+import { BookingPaymentsService } from './payments/booking-payments.service';
+import { TypeOrmBookingPaymentRepository } from './repositories/typeorm-booking-payment.repository';
 import { Booking, BookingPaymentStatus, BookingStatus } from './entities/booking.entity';
 import { PaymentStatus } from '../payments/entities/payment-transaction.entity';
 import { TripPaymentMode } from '../payments/enums/trip-payment-mode.enum';
@@ -22,6 +24,10 @@ describe('booking payment mode recovery (service doubles, no production data)', 
     service.saveBookingWithFirstTripSubsidyRaceFallback = jest.fn(async value => value);
     service.invalidateBookingCaches = jest.fn();
     service.applyPaymentToBooking = jest.fn();
+    service.bookingPayments = new BookingPaymentsService(
+      new TypeOrmBookingPaymentRepository(service.bookingRepository, service.dataSource),
+      service.paymentsService, { get: () => undefined } as any,
+    );
     return { service, booking, payment };
   }
   it.each([PaymentStatus.FAILED, PaymentStatus.CANCELLED])('allows cash after %s without a provider charge', async status => {

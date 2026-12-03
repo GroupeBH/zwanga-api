@@ -5,7 +5,6 @@ import {
   Put,
   Post,
   Body,
-  Headers,
   Request,
   Param,
   UploadedFiles,
@@ -182,18 +181,6 @@ export class UsersController {
     @Body() dto: SyncDiditKycSessionDto,
   ) {
     return this.diditKycService.syncSession(req.user.userId, dto);
-  }
-
-  @Post('kyc/didit/webhook')
-  @Public()
-  @HttpCode(HttpStatus.OK)
-  @SensitiveThrottle(60, 60000)
-  @ApiOperation({ summary: 'Receive signed Didit KYC webhook events' })
-  async handleDiditKycWebhook(
-    @Headers() headers: Record<string, string | string[] | undefined>,
-    @Body() body: Record<string, unknown>,
-  ) {
-    return this.diditKycService.handleWebhook(headers, body);
   }
 
   @Post('fcm-token')

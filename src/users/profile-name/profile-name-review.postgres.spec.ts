@@ -8,6 +8,7 @@ import { ProfileNameReview1780000151000 } from '../../database/migrations/178000
 import { JobsRuntime } from '../../background-jobs/jobs.runtime';
 import { jobsSettings } from '../../background-jobs/jobs.config';
 import { ProfileNameReviewService } from './profile-name-review.service';
+import { ProfileNameReviewScheduler } from './profile-name-review.scheduler';
 import { isProfileNameReviewDeliverable } from './profile-name-delivery';
 
 const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
@@ -58,7 +59,7 @@ const NOW = new Date('2026-11-30T10:00:00Z');
       } finally {
         await runner.release();
       }
-      service = new ProfileNameReviewService(db, config);
+      service = new ProfileNameReviewService(db);
     });
     afterAll(() => cluster.stop(), 40000);
     beforeEach(async () => {
@@ -82,24 +83,19 @@ const NOW = new Date('2026-11-30T10:00:00Z');
 
     it('runs without a profile feature flag after deployment', async () => {
       await user();
-      await new ProfileNameReviewService(db, new ConfigService()).tick(NOW);
+      await new ProfileNameReviewService(db).tick(NOW);
       expect(await alerts()).toHaveLength(1);
     });
     it('respects quiet hours and disables the legacy cron under BullMQ', async () => {
       await user();
       await service.tick(new Date('2026-11-30T21:00:00Z'));
-      await service.scheduledTick();
+      await new ProfileNameReviewScheduler(config, service).scheduledTick();
       expect(await alerts()).toHaveLength(0);
     });
     it('keeps the API cron fallback only when BullMQ is disabled', async () => {
-      const legacy = new ProfileNameReviewService(
-        db,
-        new ConfigService({
-          BULLMQ_ENABLED: 'false',
-        }),
-      );
+      const legacy = new ProfileNameReviewService(db);
       const tick = jest.spyOn(legacy, 'tick').mockResolvedValue(undefined);
-      await legacy.scheduledTick();
+      await new ProfileNameReviewScheduler(new ConfigService({ BULLMQ_ENABLED: 'false' }), legacy).scheduledTick();
       expect(tick).toHaveBeenCalledTimes(1);
     });
     it('atomically creates one private, nonurgent outbox reminder across concurrent ticks', async () => {
@@ -265,6 +261,7 @@ const NOW = new Date('2026-11-30T10:00:00Z');
           'sms-marketing-v1': async () => {},
           'kyc-evidence-v1': async () => {},
           'profile-name-review-v1': () => service.tick(NOW),
+          'app-updates-v1': async () => {},
         };
         const a = new JobsRuntime(settings, handlers, () => {}),
           b = new JobsRuntime(settings, handlers, () => {});

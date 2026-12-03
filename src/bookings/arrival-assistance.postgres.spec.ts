@@ -6,7 +6,7 @@ import { Trip } from '../trips/entities/trip.entity';
 import { Notification } from '../notifications/entities/notification.entity';
 import { ArrivalAssistance1780000141000 } from '../database/migrations/1780000141000-ArrivalAssistance';
 import { ArrivalAssistanceService } from './arrival-assistance.service';
-import { RideDeclarationsService } from '../ride-declarations/ride-declarations.service';
+import { rideDeclarationsFixture } from '../../test/ride-declarations-fixture';
 import { isRideProgressDeliverable } from '../notifications/ride-progress-delivery';
 
 // Fresh loopback cluster only; never loads .env or application connection URLs.
@@ -170,14 +170,13 @@ const bin = process.env.ARRIVAL_TEST_POSTGRES_BIN;
         locations as any,
       );
       const followup = {
-        validateManualRidePassenger: jest.fn(),
         invalidateManualRideCaches: jest.fn().mockResolvedValue(undefined),
         finishManualRideEffects: jest.fn(),
       };
       return {
         assistance,
         observation,
-        service: new RideDeclarationsService(db, followup as any, assistance),
+        service: rideDeclarationsFixture(db, followup as any, assistance),
       };
     }
     it('concurrent replicas create one proposal and exactly two outbox notifications', async () => {
@@ -263,6 +262,45 @@ const bin = process.env.ARRIVAL_TEST_POSTGRES_BIN;
         [bookingId],
       );
       expect(row).toEqual({ status: 'accepted', rideEffectsVersion: 0 });
+    });
+    it('a failure to persist prompt acceptance rolls back arrival, evidence and follow-up together', async () => {
+      const h = await setup();
+      await h.assistance['propose'](bookingId, tripId, h.observation);
+      const prompt = (
+        await db.getRepository(Booking).findOneByOrFail({ id: bookingId })
+      ).arrivalPrompt!;
+      // Only the disposable test schema: fail the second write, after ride progress.
+      await db.query(
+        'ALTER TABLE bookings ADD CONSTRAINT test_refuse_consent CHECK (("arrivalPrompt"->>\'acceptedAt\') IS NULL)',
+      );
+      try {
+        await expect(
+          h.service.declare(bookingId, passengerId, {
+            actorUserId: passengerId,
+            eventId: randomUUID(),
+            occurredAt: new Date().toISOString(),
+            stage: 'dropoff',
+            decision: 'confirm',
+            arrivalPromptId: prompt.id,
+          }),
+        ).rejects.toMatchObject({ code: '23514' });
+        const [row] = await db.query(
+          'SELECT status, "droppedOff", "rideDeclarations", "rideEffectsVersion", "rideEffectsPending", "arrivalPrompt" FROM bookings WHERE id=$1',
+          [bookingId],
+        );
+        expect(row).toEqual({
+          status: 'accepted',
+          droppedOff: false,
+          rideDeclarations: {},
+          rideEffectsVersion: 0,
+          rideEffectsPending: [],
+          arrivalPrompt: prompt,
+        });
+      } finally {
+        await db.query(
+          'ALTER TABLE bookings DROP CONSTRAINT test_refuse_consent',
+        );
+      }
     });
     it('simultaneous driver confirmation and passenger consent share one terminal transition', async () => {
       const h = await setup();

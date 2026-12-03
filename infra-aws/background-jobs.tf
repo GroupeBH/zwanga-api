@@ -5,7 +5,7 @@ variable "enable_background_jobs_infra" {
   default = false
 }
 variable "enable_background_jobs" {
-  description = "Disable API SMS/KYC/profile review legacy crons after the jobs service is verified healthy."
+  description = "Disable API SMS/KYC/profile review/app-update legacy crons after the matching jobs image is verified healthy."
   type        = bool
   default     = false
   validation {
@@ -41,7 +41,7 @@ locals {
     "DATABASE_URL", "DATABASE_SSL_CA_FILE", "DATABASE_SSL_REJECT_UNAUTHORIZED", "AWS_REGION", "AWS_S3_BUCKET_NAME", "AWS_S3_PUBLIC_BUCKET",
     "DIDIT_API_KEY", "DIDIT_KYC_API_KEY", "DIDIT_KYC_ARCHIVE_ENABLED", "DIDIT_KYC_ARCHIVE_FULL_DATA_ENABLED",
     "DIDIT_KYC_ARCHIVE_RETENTION_DAYS", "DIDIT_KYC_MEDIA_HOSTS", "MOBISHASTRA_PROFILE_ID", "MOBISHASTRA_PASSWORD",
-    "MOBISHASTRA_SMS_URL", "MOBISHASTRA_PROXY_URL",
+    "MOBISHASTRA_SMS_URL", "MOBISHASTRA_PROXY_URL", "APP_UPDATES_ENABLED",
   ])
   jobs_secrets = [for name, arn in merge(
     local.ecs_environment_parameter_arns_by_env, local.generated_runtime_environment_parameter_arns_by_env,

@@ -35,6 +35,9 @@ import { Vehicle } from '../../src/vehicles/entities/vehicle.entity';
 import { Notification } from '../../src/notifications/entities/notification.entity';
 import { ProfileNameReview1780000151000 } from '../../src/database/migrations/1780000151000-ProfileNameReview';
 import { ProfileNameReviewService } from '../../src/users/profile-name/profile-name-review.service';
+import { AppUpdateJobsService } from '../../src/app-updates/app-update-jobs.service';
+import { AppUpdateDispatchService } from '../../src/app-updates/app-update-dispatch.service';
+import { InstallationUpdateDispatchService } from '../../src/app-updates/installation-update-dispatch.service';
 
 /** Small identity fixture, not a replacement for running every production migration.
  * Real repositories/transactions; relationships outside the exercised flow are omitted.
@@ -171,6 +174,7 @@ export class JobsE2eFixture {
   didit!: DiditKycService;
   users!: UsersService;
   nameReview!: ProfileNameReviewService;
+  appUpdates!: AppUpdateJobsService;
   readonly reviewTime = new Date('2030-01-15T10:00:00Z');
   actor!: string;
   passenger!: string;
@@ -222,7 +226,13 @@ export class JobsE2eFixture {
     this.actor = await this.user('admin', '+243900000010');
     this.passenger = await this.user('passenger', '+243900000001');
     this.driver = await this.user('driver', '+243900000002');
-    this.nameReview = new ProfileNameReviewService(this.db, this.config);
+    this.nameReview = new ProfileNameReviewService(this.db);
+    // This fixture does not enable announcements. The real handler must be a
+    // safe no-op without touching tables not included in this small database.
+    this.appUpdates = new AppUpdateJobsService(
+      new AppUpdateDispatchService(this.db, this.config),
+      new InstallationUpdateDispatchService(this.db, this.config),
+    );
     // The profile write path, identity validation and repositories are real.
     // Unrelated services are not invoked; file/provider I/O stays disabled.
     this.users = new UsersService(

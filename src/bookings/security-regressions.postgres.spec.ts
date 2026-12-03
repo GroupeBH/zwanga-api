@@ -3,8 +3,15 @@ import { DataSource, EntitySchema } from 'typeorm';
 import { IsolatedPostgres } from '../../test/isolated-postgres';
 import { Booking, BookingStatus } from './entities/booking.entity';
 import { Trip } from '../trips/entities/trip.entity';
-import { cancelBookingBeforePickup } from './cancel-booking';
-import { RideDeclarationsService } from '../ride-declarations/ride-declarations.service';
+import { TypeOrmBookingCancellationRepository } from './repositories/typeorm-booking-cancellation.repository';
+import { TypeOrmAutomaticRideProgressRepository } from './repositories/typeorm-automatic-ride-progress.repository';
+import { AutomaticDropoffService } from './progression/automatic-dropoff.service';
+import { TypeOrmAutomaticBoardingRepository } from './repositories/typeorm-automatic-boarding.repository';
+import { TypeOrmAutomaticTripCompletionRepository } from './repositories/typeorm-automatic-trip-completion.repository';
+import { TypeOrmRideAwarenessRepository } from './repositories/typeorm-ride-awareness.repository';
+import { rideDeclarationsFixture } from '../../test/ride-declarations-fixture';
+import { TypeOrmRideDeclarationRepository } from '../ride-declarations/repositories/typeorm-ride-declaration.repository';
+import { TypeOrmRideEffectsRepository } from '../ride-declarations/repositories/typeorm-ride-effects.repository';
 import { UniqueFlexPayOrder1780000142000 } from '../database/migrations/1780000142000-UniqueFlexPayOrder';
 import {
   assertNoSubsidyPayoutHold,
@@ -50,6 +57,9 @@ const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
               status: { type: String },
               departureDate: nullableTime,
               startedAt: nullableTime,
+              completedAt: nullableTime,
+              destinationReachedAt: nullableTime,
+              destinationApproachNotifiedAt: nullableTime,
               currentLocation: geo,
               lastLocationUpdateAt: nullableTime,
             },
@@ -69,12 +79,21 @@ const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
               droppedOffConfirmedByPassenger: boolean,
               pickedUpAt: nullableTime,
               droppedOffAt: nullableTime,
+              passengerDestinationApproachNotifiedAt: nullableTime,
               pickedUpConfirmedAt: nullableTime,
               droppedOffConfirmedAt: nullableTime,
               cancelledAt: nullableTime,
+              driverPickupArrivedAt: nullableTime,
+              rejectionReason: { type: String, nullable: true },
+              noShowDetectedAt: nullableTime,
+              noShowReason: { type: String, nullable: true },
+              boardingUncertainDetectedAt: nullableTime,
+              boardingUncertainReason: { type: String, nullable: true },
               pickupDetectionMethod: { type: String, nullable: true },
               dropoffDetectionMethod: { type: String, nullable: true },
               passengerCurrentLocation: geo,
+              passengerDestinationPoint: geo,
+              destinationProximityNotified: boolean,
               passengerLastLocationUpdateAt: nullableTime,
               rideDeclarations: {
                 type: 'jsonb',
@@ -131,17 +150,42 @@ const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
         status: BookingStatus.ACCEPTED,
       } as Booking);
     });
+    it('claims each proximity/approach alert once across concurrent evaluators without completing the booking', async () => {
+      const repository = new TypeOrmRideAwarenessRepository(db.getRepository(Booking));
+      const at = new Date();
+      const proximity = await Promise.all(Array.from({ length: 4 }, () => repository.claimDestinationProximity(bookingId)));
+      const approach = await Promise.all(Array.from({ length: 4 }, () => repository.claimDestinationApproach(bookingId, at)));
+      expect(proximity.filter(Boolean)).toHaveLength(1);
+      expect(approach.filter(Boolean)).toHaveLength(1);
+      const saved = await db.getRepository(Booking).findOneByOrFail({ id: bookingId });
+      expect(saved.destinationProximityNotified).toBe(true);
+      expect(saved.passengerDestinationApproachNotifiedAt).toEqual(at);
+      expect(saved.status).toBe(BookingStatus.ACCEPTED);
+      expect(saved.pickedUp).toBe(false);
+      expect(saved.droppedOff).toBe(false);
+      expect(saved.paymentStatus).toBe('pending');
+    });
+    it('retains PostGIS distance and refuses alert claims for cancelled bookings', async () => {
+      const repository = new TypeOrmRideAwarenessRepository(db.getRepository(Booking));
+      expect(await repository.distanceToDestination(bookingId)).toBeNull();
+      await db.getRepository(Booking).update(bookingId, {
+        passengerCurrentLocation: { type: 'Point', coordinates: [15.3, -4.3] },
+        passengerDestinationPoint: { type: 'Point', coordinates: [15.3, -4.3] },
+        status: BookingStatus.CANCELLED,
+      });
+      expect(Number(await repository.distanceToDestination(bookingId))).toBe(0);
+      expect(await repository.claimDestinationProximity(bookingId)).toBe(false);
+      expect(await repository.claimDestinationApproach(bookingId, new Date())).toBe(false);
+      expect(await repository.findPassengerBooking(bookingId, randomUUID())).toBeNull();
+      expect(await repository.findPassengerBooking(bookingId, passengerId)).toMatchObject({ id: bookingId, passengerId });
+    });
     const cancel = () =>
-      cancelBookingBeforePickup(
+      new TypeOrmBookingCancellationRepository(
         db.getRepository(Booking),
-        bookingId,
-        passengerId,
-        () => undefined,
-      );
+      ).cancelBeforePickup(bookingId, passengerId);
     const declarations = () =>
-      new RideDeclarationsService(db, {
+      rideDeclarationsFixture(db, {
         invalidateManualRideCaches: async () => undefined,
-        validateManualRidePassenger: async () => undefined,
       } as any);
     const pickup = () =>
       declarations().declare(bookingId, driverId, {
@@ -151,6 +195,259 @@ const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
         decision: 'confirm',
         occurredAt: new Date().toISOString(),
       });
+
+    const automaticDropoff = () =>
+      new AutomaticDropoffService(
+        new TypeOrmAutomaticRideProgressRepository(
+          db.getRepository(Booking),
+          db,
+        ),
+        {} as any,
+      );
+    const boardingRepository = () =>
+      new TypeOrmAutomaticBoardingRepository(
+        db.getRepository(Booking),
+        {} as any,
+      );
+    const automaticPickup = () =>
+      boardingRepository().confirmPickup(bookingId, {
+        status: BookingStatus.ACCEPTED,
+        pickedUp: true,
+        pickedUpAt: new Date(),
+        pickupDetectionMethod: 'automatic_shared_movement',
+        rejectionReason: null,
+      });
+    const absence = (recordedAt: Date | null = null) =>
+      boardingRepository().markAbsence(bookingId, recordedAt, {
+        status: BookingStatus.NO_SHOW,
+        rejectionReason: 'test no-show',
+        noShowDetectedAt: new Date(),
+      });
+
+    it('two GPS pickups commit once and absence cannot overwrite the winner', async () => {
+      expect(
+        (await Promise.all([automaticPickup(), automaticPickup()])).filter(
+          Boolean,
+        ),
+      ).toHaveLength(1);
+      expect(await absence()).toBe(false);
+      expect(
+        await db.getRepository(Booking).findOneByOrFail({ id: bookingId }),
+      ).toMatchObject({ status: BookingStatus.ACCEPTED, pickedUp: true });
+    });
+
+    it('a partial manual pickup receipt blocks automatic absence even while pickedUp is false', async () => {
+      await db.getRepository(Trip).update(tripId, { tripRequestId: null });
+      await declarations().declare(bookingId, passengerId, {
+        eventId: randomUUID(),
+        actorUserId: passengerId,
+        stage: 'pickup',
+        decision: 'confirm',
+        occurredAt: new Date().toISOString(),
+      });
+      expect(
+        (await db.getRepository(Booking).findOneByOrFail({ id: bookingId }))
+          .pickedUp,
+      ).toBe(false);
+      expect(await absence()).toBe(false);
+    });
+
+    it.each(['pickup', 'dropoff'])(
+      'a persisted %s dispute blocks an old automatic pickup',
+      async (stage) => {
+        await db.query(
+          'UPDATE bookings SET "rideDeclarations"=$2::jsonb WHERE id=$1',
+          [
+            bookingId,
+            JSON.stringify({ [stage]: { passenger: { decision: 'reject' } } }),
+          ],
+        );
+        expect(await automaticPickup()).toBe(false);
+        expect(await absence()).toBe(false);
+      },
+    );
+
+    it('new passenger coordinates invalidate both null and dated absence observations', async () => {
+      const old = new Date(Date.now() - 5000),
+        fresh = new Date();
+      await db
+        .getRepository(Booking)
+        .update(bookingId, { passengerLastLocationUpdateAt: fresh });
+      expect(await absence()).toBe(false);
+      expect(await absence(old)).toBe(false);
+      expect(await absence(fresh)).toBe(true);
+      // Late boarding remains recoverable; a no-show is not a permanent rejection.
+      expect(await automaticPickup()).toBe(true);
+    });
+
+    it('published trip completion is conditional and cannot revive a cancelled trip', async () => {
+      await db.getRepository(Trip).update(tripId, { tripRequestId: null });
+      const repository = new TypeOrmAutomaticTripCompletionRepository(
+        db.getRepository(Booking),
+        db.getRepository(Trip),
+      );
+      const complete = () =>
+        repository.completePublishedTrip(tripId, { completedAt: new Date() });
+      expect(
+        (await Promise.all([complete(), complete()])).filter(Boolean),
+      ).toHaveLength(1);
+      await db
+        .getRepository(Trip)
+        .update(tripId, { status: 'cancelled' as any });
+      expect(await complete()).toBe(false);
+    });
+    const snapshot = () =>
+      db.getRepository(Booking).findOneOrFail({
+        where: { id: bookingId },
+        relations: ['trip'],
+      });
+
+    it('concurrent GPS replicas complete once and run the follow-up after releasing the row lock', async () => {
+      await pickup();
+      const first = await snapshot();
+      const second = await snapshot();
+      const followup = jest.fn(async (booking: Booking) => {
+        // A separate connection can immediately lock the row: no settlement under the UPDATE lock.
+        await db.transaction(async (manager) => {
+          const [row] = await manager.query(
+            'SELECT status FROM bookings WHERE id=$1 FOR UPDATE NOWAIT',
+            [bookingId],
+          );
+          expect(row.status).toBe(BookingStatus.COMPLETED);
+        });
+        return booking;
+      });
+      const results = await Promise.all(
+        [first, second].map((booking) =>
+          automaticDropoff().completeAutomaticDropoff(
+            booking,
+            new Date(),
+            'automatic_driver_destination',
+            followup,
+          ),
+        ),
+      );
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(followup).toHaveBeenCalledTimes(1);
+      expect(await snapshot()).toMatchObject({
+        status: BookingStatus.COMPLETED,
+        droppedOff: true,
+        dropoffDetectionMethod: 'automatic_driver_destination',
+      });
+    });
+
+    it('a committed manual dispute blocks a GPS confirmation made from an older snapshot', async () => {
+      await pickup();
+      const beforeDispute = await snapshot();
+      await declarations().declare(bookingId, passengerId, {
+        eventId: randomUUID(),
+        actorUserId: passengerId,
+        stage: 'dropoff',
+        decision: 'reject',
+        occurredAt: new Date().toISOString(),
+      });
+      const followup = jest.fn(async (booking: Booking) => booking);
+      expect(
+        await automaticDropoff().completeAutomaticDropoff(
+          beforeDispute,
+          new Date(),
+          'automatic_driver_destination',
+          followup,
+        ),
+      ).toBeNull();
+      expect(followup).not.toHaveBeenCalled();
+      expect(await snapshot()).toMatchObject({
+        status: BookingStatus.ACCEPTED,
+        droppedOff: false,
+      });
+      const [row] = await db.query(
+        'SELECT "rideDeclarations" FROM bookings WHERE id=$1',
+        [bookingId],
+      );
+      expect(row.rideDeclarations.dropoff.passenger.decision).toBe('reject');
+    });
+
+    it('a committed cancellation cannot be overwritten by an older automatic completion', async () => {
+      const beforeCancellation = await snapshot();
+      await cancel();
+      const followup = jest.fn(async (booking: Booking) => booking);
+      expect(
+        await automaticDropoff().completeAutomaticDropoff(
+          beforeCancellation,
+          new Date(),
+          'automatic_driver_destination',
+          followup,
+        ),
+      ).toBeNull();
+      expect(followup).not.toHaveBeenCalled();
+      expect(await snapshot()).toMatchObject({
+        status: BookingStatus.CANCELLED,
+        droppedOff: false,
+      });
+    });
+
+    it('manual driver arrival and GPS completion cannot both schedule their arrival effects', async () => {
+      await pickup();
+      const automaticSnapshot = await snapshot();
+      const followup = jest.fn(async (booking: Booking) => booking);
+      await Promise.all([
+        automaticDropoff().completeAutomaticDropoff(
+          automaticSnapshot,
+          new Date(),
+          'automatic_driver_destination',
+          followup,
+        ),
+        declarations().declare(bookingId, driverId, {
+          eventId: randomUUID(),
+          actorUserId: driverId,
+          stage: 'dropoff',
+          decision: 'confirm',
+          occurredAt: new Date().toISOString(),
+        }),
+      ]);
+      const [row] = await db.query(
+        'SELECT "droppedOff", status, "rideEffectsPending" FROM bookings WHERE id=$1',
+        [bookingId],
+      );
+      expect(row).toMatchObject({
+        droppedOff: true,
+        status: BookingStatus.COMPLETED,
+      });
+      expect(
+        followup.mock.calls.length +
+          Number(row.rideEffectsPending.includes('dropoff')),
+      ).toBe(1);
+    });
+
+    it('a failed GPS write leaves progression unchanged and cannot trigger settlement', async () => {
+      await pickup();
+      const before = await snapshot();
+      const followup = jest.fn(async (booking: Booking) => booking);
+      // Constraint belongs only to this disposable schema, never the application DB.
+      await db.query(
+        "ALTER TABLE bookings ADD CONSTRAINT reject_test_arrival CHECK (status <> 'completed')",
+      );
+      try {
+        await expect(
+          automaticDropoff().completeAutomaticDropoff(
+            before,
+            new Date(),
+            'automatic_driver_destination',
+            followup,
+          ),
+        ).rejects.toThrow();
+        expect(followup).not.toHaveBeenCalled();
+        expect(await snapshot()).toMatchObject({
+          status: BookingStatus.ACCEPTED,
+          droppedOff: false,
+          droppedOffAt: null,
+        });
+      } finally {
+        await db.query(
+          'ALTER TABLE bookings DROP CONSTRAINT reject_test_arrival',
+        );
+      }
+    });
 
     it('refuses cancellation after a real driver pickup declaration', async () => {
       await pickup();
@@ -174,6 +471,186 @@ const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
         .getRepository(Booking)
         .findOneByOrFail({ id: bookingId });
       expect(b.status === 'cancelled' && b.pickedUp).toBe(false);
+    });
+    it('concurrent driver confirmations commit one pickup and one durable follow-up', async () => {
+      await Promise.all([pickup(), pickup()]);
+      const [row] = await db.query(
+        'SELECT "pickedUp", "rideEffectsVersion", "rideEffectsPending" FROM bookings WHERE id=$1',
+        [bookingId],
+      );
+      expect(row).toEqual({
+        pickedUp: true,
+        rideEffectsVersion: 1,
+        rideEffectsPending: ['pickup'],
+      });
+    });
+    it('concurrent published-trip declarations preserve both receipts and apply pickup once', async () => {
+      await db.getRepository(Trip).update(tripId, { tripRequestId: null });
+      await Promise.all([
+        pickup(),
+        declarations().declare(bookingId, passengerId, {
+          eventId: randomUUID(),
+          actorUserId: passengerId,
+          stage: 'pickup',
+          decision: 'confirm',
+          occurredAt: new Date().toISOString(),
+        }),
+      ]);
+      const [row] = await db.query(
+        'SELECT "pickedUp", "pickupDetectionMethod", "rideDeclarations", "rideEffectsVersion", "rideEffectsPending" FROM bookings WHERE id=$1',
+        [bookingId],
+      );
+      expect(row).toMatchObject({
+        pickedUp: true,
+        pickupDetectionMethod: 'manual_dual_confirmation',
+        rideEffectsVersion: 2,
+        rideEffectsPending: ['pickup'],
+        rideDeclarations: {
+          pickup: {
+            driver: { decision: 'confirm' },
+            passenger: { decision: 'confirm' },
+          },
+        },
+      });
+    });
+    it('rolls back a declaration and its durable marker together on a transaction failure', async () => {
+      const repository = new TypeOrmRideDeclarationRepository(db);
+      await expect(
+        repository.withLockedBooking(bookingId, tripId, async (tx) => {
+          await tx.persist(
+            { rideDeclarations: {}, pickedUp: true, pickedUpAt: new Date() },
+            'pickup',
+          );
+          throw new Error('synthetic failure after write');
+        }),
+      ).rejects.toThrow('synthetic failure after write');
+      const [row] = await db.query(
+        'SELECT "pickedUp", "pickedUpAt", "rideEffectsVersion", "rideEffectsPending", "rideEffectsRetryAt" FROM bookings WHERE id=$1',
+        [bookingId],
+      );
+      expect(row).toEqual({
+        pickedUp: false,
+        pickedUpAt: null,
+        rideEffectsVersion: 0,
+        rideEffectsPending: [],
+        rideEffectsRetryAt: null,
+      });
+    });
+    it('a new arrival retains the active worker lease and cannot be cleared by an older version', async () => {
+      await pickup();
+      const repository = new TypeOrmRideEffectsRepository(db);
+      const lease = new Date(Date.now() + 120_000);
+      expect(
+        (await repository.findDue(new Date())).map((row) => row.id),
+      ).toContain(bookingId);
+      expect(await repository.claim(bookingId, new Date(), lease)).toBe(true);
+      const claim = await repository.readClaim(bookingId, lease);
+      expect(claim?.rideEffectsVersion).toBe(1);
+      await declarations().declare(bookingId, driverId, {
+        eventId: randomUUID(),
+        actorUserId: driverId,
+        stage: 'dropoff',
+        decision: 'confirm',
+        occurredAt: new Date().toISOString(),
+      });
+      const [row] = await db.query(
+        'SELECT "rideEffectsVersion", "rideEffectsPending", "rideEffectsRetryAt" FROM bookings WHERE id=$1',
+        [bookingId],
+      );
+      expect(row).toEqual({
+        rideEffectsVersion: 2,
+        rideEffectsPending: ['pickup', 'dropoff'],
+        rideEffectsRetryAt: lease,
+      });
+      expect(
+        await repository.acknowledge(
+          bookingId,
+          claim!.rideEffectsVersion,
+          lease,
+        ),
+      ).toBe(false);
+      await repository.reschedule(bookingId, lease);
+      expect(
+        (await repository.findDue(new Date())).map((row) => row.id),
+      ).toContain(bookingId);
+      const nextLease = new Date(Date.now() + 125_000);
+      expect(await repository.claim(bookingId, new Date(), nextLease)).toBe(
+        true,
+      );
+      const latest = await repository.readClaim(bookingId, nextLease);
+      expect(latest?.rideEffectsPending).toEqual(['pickup', 'dropoff']);
+      expect(
+        await repository.acknowledge(
+          bookingId,
+          latest!.rideEffectsVersion,
+          nextLease,
+        ),
+      ).toBe(true);
+      expect(await repository.findDue(new Date())).toEqual([]);
+    });
+    it('concurrent repairers claim once and an expired owner cannot clear a replacement lease', async () => {
+      await pickup();
+      const repository = new TypeOrmRideEffectsRepository(db);
+      const firstLease = new Date(Date.now() + 120_000),
+        otherLease = new Date(Date.now() + 121_000);
+      const claims = await Promise.all([
+        repository.claim(bookingId, new Date(), firstLease),
+        repository.claim(bookingId, new Date(), otherLease),
+      ]);
+      expect(claims.filter(Boolean)).toHaveLength(1);
+      const winnerLease = claims[0] ? firstLease : otherLease;
+      const claim = await repository.readClaim(bookingId, winnerLease);
+      await db
+        .getRepository(Booking)
+        .update(bookingId, { rideEffectsRetryAt: new Date(0) });
+      const replacementLease = new Date(Date.now() + 130_000);
+      expect(
+        await repository.claim(bookingId, new Date(), replacementLease),
+      ).toBe(true);
+      expect(await repository.readClaim(bookingId, winnerLease)).toBeNull();
+      expect(
+        await repository.acknowledge(
+          bookingId,
+          claim!.rideEffectsVersion,
+          winnerLease,
+        ),
+      ).toBe(false);
+      await repository.reschedule(bookingId, winnerLease);
+      expect(
+        await repository.readClaim(bookingId, replacementLease),
+      ).toMatchObject({
+        id: bookingId,
+        rideEffectsPending: ['pickup'],
+      });
+    });
+    it('commits only one of two competing cancellations through the repository', async () => {
+      const results = await Promise.allSettled([cancel(), cancel()]);
+      expect(
+        results.filter((result) => result.status === 'fulfilled'),
+      ).toHaveLength(1);
+      const booking = await db
+        .getRepository(Booking)
+        .findOneByOrFail({ id: bookingId });
+      expect(booking.status).toBe(BookingStatus.CANCELLED);
+      expect(booking.cancelledAt).toBeInstanceOf(Date);
+    });
+    it('rolls back the decision and timestamp if the SQL write fails', async () => {
+      // Disposable test schema only: force the last write to fail after the locks.
+      await db.query(
+        "ALTER TABLE bookings ADD CONSTRAINT test_reject_cancel CHECK (status <> 'cancelled')",
+      );
+      try {
+        await expect(cancel()).rejects.toMatchObject({ code: '23514' });
+        const booking = await db
+          .getRepository(Booking)
+          .findOneByOrFail({ id: bookingId });
+        expect(booking.status).toBe(BookingStatus.ACCEPTED);
+        expect(booking.cancelledAt).toBeNull();
+      } finally {
+        await db.query(
+          'ALTER TABLE bookings DROP CONSTRAINT test_reject_cancel',
+        );
+      }
     });
     it('reads fresh permissions and geometry when sanitizing a cached HTTP response', async () => {
       await db.query(

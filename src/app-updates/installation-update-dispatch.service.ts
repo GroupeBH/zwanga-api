@@ -1,6 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Cron } from '@nestjs/schedule';
 import { DataSource } from 'typeorm';
 import type { UpdateDispatchResult } from './app-update-delivery.service';
 import {
@@ -16,7 +15,6 @@ export class InstallationUpdateDispatchService {
     private readonly db: DataSource,
     private readonly config: ConfigService,
   ) {}
-  @Cron('*/30 * * * * *')
   async enqueue(releaseId?: string): Promise<UpdateDispatchResult> {
     if (this.config.get<string>('APP_UPDATES_ENABLED') !== 'true') return { state: 'disabled', queued: 0 };
     if (this.running) return { state: 'busy', queued: 0 };

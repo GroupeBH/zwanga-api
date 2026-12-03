@@ -1,8 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import { Cron } from '@nestjs/schedule';
 import { DataSource } from 'typeorm';
-import { bullJobsEnabled } from '../../background-jobs/jobs.config';
 import {
   enqueueTransactionalNotifications,
   TransactionalNotification,
@@ -30,14 +27,7 @@ export interface ReviewCandidate {
 export class ProfileNameReviewService {
   constructor(
     private readonly db: DataSource,
-    private readonly config: ConfigService,
   ) {}
-
-  // Legacy fallback; BullMQ owns scheduling after cutover. SQL guards both modes.
-  @Cron('*/1 * * * *', { waitForCompletion: true })
-  async scheduledTick(): Promise<void> {
-    if (!bullJobsEnabled(this.config)) await this.tick();
-  }
 
   async tick(now = new Date()): Promise<void> {
     // Always active after migration/deployment; no separate feature flag.

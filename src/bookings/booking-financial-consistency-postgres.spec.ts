@@ -12,6 +12,16 @@ import {
   BookingStatus,
 } from './entities/booking.entity';
 import { BookingsService } from './bookings.service';
+import { BookingPaymentsService } from './payments/booking-payments.service';
+import { TypeOrmBookingPaymentRepository } from './repositories/typeorm-booking-payment.repository';
+import { CreateBookingService } from './commands/create-booking.service';
+import { TypeOrmBookingCreationRepository } from './repositories/typeorm-booking-creation.repository';
+import { BookingCreationLocationService } from './booking-creation-location.service';
+import { TransactionalNotificationsSubscriber } from '../notifications/transactional-notifications.subscriber';
+import { enqueueTransactionalNotification } from '../notifications/transactional-notification';
+import { ChangeBookingStatusService } from './commands/change-booking-status.service';
+import { TypeOrmBookingDecisionRepository } from './repositories/typeorm-booking-decision.repository';
+import { TypeOrmBookingCancellationRepository } from './repositories/typeorm-booking-cancellation.repository';
 import { Trip, TripStatus } from '../trips/entities/trip.entity';
 import { User } from '../users/entities/user.entity';
 import { PaymentsService } from '../payments/payments.service';
@@ -166,6 +176,7 @@ const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
           logger,
           dataSource: db,
           bookingRepository: repo(Booking),
+          decisions: new ChangeBookingStatusService(new TypeOrmBookingDecisionRepository(repo(Booking)), { get: () => undefined } as any),
           tripRepository: repo(Trip),
           paymentsService: payments,
           BOOKING_RELATED_ENTITY_TYPE: 'booking',
@@ -190,10 +201,17 @@ const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
         },
       );
       const pay = (method = PaymentMethod.MOBILE_MONEY) =>
+        // Preserve the fixture's raw provider response; business code uses the real mapper.
         service.initiateBookingPayment(booking.id, passenger.id, {
           method,
           phone: '+243900000001',
         });
+      service.bookingPayments = new BookingPaymentsService(
+        new TypeOrmBookingPaymentRepository(repo(Booking), db), payments,
+        { get: (key: string) => key === 'FLEXPAY_BOOKING_CALLBACK_URL' ? 'https://example.invalid/callback' : undefined } as any,
+      );
+      service.bookingPayments.buildPaymentResponse = service.buildPaymentResponse;
+      service.bookingPayments.logBookingPaymentResponse = service.logBookingPaymentResponse;
       const load = () => repo(Booking).findOneByOrFail({ id: booking.id });
       const apply = (payment: PaymentTransaction) =>
         service.applyPaymentToBooking(booking, payment);
@@ -209,6 +227,113 @@ const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
         apply,
       };
     }
+
+    describe('creation through domain repositories', () => {
+      let subscriber: TransactionalNotificationsSubscriber;
+      beforeAll(async () => {
+        await db.query('CREATE TABLE booking_creation_selection_test (id uuid PRIMARY KEY, "bookingId" uuid)');
+      });
+      beforeEach(() => { subscriber = new TransactionalNotificationsSubscriber(db); });
+      afterEach(() => { subscriber.onModuleDestroy(); });
+
+      async function setCreationRoute(tripId: string) {
+        await repo(Trip).update(tripId, {
+          departurePoint: { type: 'Point', coordinates: [15.3, -4.3] },
+          arrivalPoint: { type: 'Point', coordinates: [15.35, -4.3] },
+        });
+      }
+
+      async function creationFixture() {
+        const f = await fixture();
+        await setCreationRoute(f.trip.id);
+        const passenger = await repo(User).save({ firstName: 'Synthetic', lastName: 'Creator' });
+        const repository = new TypeOrmBookingCreationRepository(repo(Booking), repo(Trip), repo(User));
+        const locations = new BookingCreationLocationService({ getDirections: () => { throw Error('unexpected provider call'); } } as any);
+        const command = new CreateBookingService(repository, locations, { get: () => undefined } as any, {} as any);
+        const create = (scoped = repository) => command.execute(passenger.id, { tripId: f.trip.id, numberOfSeats: 2 }, scoped);
+        const bookings = () => repo(Booking).find({ where: { passengerId: passenger.id, tripId: f.trip.id } });
+        const notices = async () => Number((await db.query('SELECT count(*)::int AS count FROM notifications WHERE data->>\'tripId\'=$1', [f.trip.id]))[0].count);
+        return { ...f, passenger, repository, locations, command, create, bookings, notices };
+      }
+
+      it('concurrent creates commit one pending booking and one durable invitation, without consuming seats', async () => {
+        const f = await creationFixture();
+        const outcomes = await Promise.allSettled([f.create(), f.create(), f.create()]);
+        expect(outcomes.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+        const bookings = await f.bookings();
+        expect(bookings).toHaveLength(1); expect(bookings[0].status).toBe(BookingStatus.PENDING);
+        expect(await f.notices()).toBe(1);
+        expect((await repo(Trip).findOneByOrFail({ id: f.trip.id })).availableSeats).toBe(4);
+      });
+
+      it('an aborted pending creation rolls back the actual subscriber invitation too', async () => {
+        const f = await creationFixture();
+        const run = f.repository.withBookableTrip.bind(f.repository);
+        jest.spyOn(f.repository, 'withBookableTrip').mockImplementation((trip, passenger, seats, work) =>
+          run(trip, passenger, seats, async tx => { await work(tx); throw Error('abort before commit'); }));
+        await expect(f.create()).rejects.toThrow('abort before commit');
+        expect(await f.bookings()).toHaveLength(0); expect(await f.notices()).toBe(0);
+      });
+
+      it.each([false, true])('shared selection and seat/outbox changes are atomic (abort=%s)', async abort => {
+        const f = await creationFixture(), selectionId = randomUUID();
+        await db.query('INSERT INTO booking_creation_selection_test(id) VALUES($1)', [selectionId]);
+        const scoped = f.repository.forSelection({
+          lockRequest: async manager => { await manager.query('SELECT id FROM booking_creation_selection_test WHERE id=$1 FOR UPDATE', [selectionId]); },
+          validate: async (manager, trip) => {
+            expect(manager.queryRunner!.isTransactionActive).toBe(true); expect(trip.id).toBe(f.trip.id);
+          },
+          selected: async (manager, booking) => {
+            await manager.query('UPDATE booking_creation_selection_test SET "bookingId"=$2 WHERE id=$1', [selectionId, booking.id]);
+            await enqueueTransactionalNotification(manager, { eventKey: `creation-selection:${selectionId}`, userId: f.passenger.id,
+              title: 'Synthetic', body: 'Synthetic', data: { type: 'shared_trip_accepted', tripId: f.trip.id } });
+            if (abort) throw Error('selection aborted');
+          },
+        });
+        const creating = f.command.execute(f.passenger.id, { tripId: f.trip.id, numberOfSeats: 2 }, scoped);
+        if (abort) await expect(creating).rejects.toThrow('selection aborted');
+        else expect(await creating).toMatchObject({ status: BookingStatus.ACCEPTED });
+        expect(await f.bookings()).toHaveLength(abort ? 0 : 1);
+        expect(await f.notices()).toBe(abort ? 0 : 1);
+        expect((await repo(Trip).findOneByOrFail({ id: f.trip.id })).availableSeats).toBe(abort ? 4 : 2);
+        const rows = await db.query('SELECT "bookingId" FROM booking_creation_selection_test WHERE id=$1', [selectionId]);
+        if (abort) expect(rows[0].bookingId).toBeNull(); else expect(rows[0].bookingId).toBe((await f.bookings())[0].id);
+      });
+
+      it.each(['seats', 'account'])('rechecks %s changed after preparation before inserting', async type => {
+        const f = await creationFixture(), resolve = f.locations.resolve.bind(f.locations);
+        jest.spyOn(f.locations, 'resolve').mockImplementation(async (trip, dto) => {
+          const prepared = await resolve(trip, dto);
+          if (type === 'seats') await repo(Trip).update(trip.id, { availableSeats: 0 });
+          else await repo(User).update(f.passenger.id, { isActive: false });
+          return prepared;
+        });
+        if (type === 'seats') await expect(f.create()).rejects.toThrow('places disponibles ont changé');
+        else await expect(f.create()).rejects.toMatchObject({ response: { code: 'ACCOUNT_UNAVAILABLE' } });
+        expect(f.locations.resolve).toHaveBeenCalledTimes(1);
+        expect(await f.bookings()).toHaveLength(0); expect(await f.notices()).toBe(0);
+      });
+
+      it('a concurrent subsidy conflict recovers through a savepoint without losing either invitation', async () => {
+        const f = await creationFixture(), second = await fixture();
+        await setCreationRoute(second.trip.id);
+        await db.query(`CREATE UNIQUE INDEX "creation_test_subsidy_once" ON bookings("passengerId")
+          WHERE "firstTripSubsidyApplied"=true AND status NOT IN ('cancelled','rejected','expired','no_show','boarding_uncertain')`);
+        try {
+          let reached = 0, release!: () => void;
+          const prepared = new Promise<void>(done => { release = done; });
+          jest.spyOn(f.repository, 'hasOtherSubsidyReservation').mockImplementation(async () => {
+            if (++reached === 2) release(); await prepared; return false;
+          });
+          const command = new CreateBookingService(f.repository, f.locations,
+            { get: key => key === 'FIRST_TRIP_SUBSIDY_ENABLED' ? 'true' : undefined } as any, {} as any);
+          const results = await Promise.all([f.trip.id, second.trip.id].map(tripId => command.execute(f.passenger.id, { tripId, numberOfSeats: 1 })));
+          expect(results.filter(booking => booking.firstTripSubsidyApplied)).toHaveLength(1);
+          expect(results.map(booking => Number(booking.paymentAmount)).sort((a,b) => a-b)).toEqual([2000, 5000]);
+          for (const booking of results) expect((await db.query('SELECT count(*)::int AS count FROM notifications WHERE "eventKey"=$1', [`booking:${booking.id}:new`]))[0].count).toBe(1);
+        } finally { await db.query('DROP INDEX "creation_test_subsidy_once"'); }
+      });
+    });
 
     async function priceProposalFixture() {
       const f = await fixture();
@@ -245,6 +370,70 @@ const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
       expect(Number(saved.grossPaymentAmount)).toBe(5000);
       expect((await db.query('SELECT count(*)::int AS count FROM notifications WHERE "eventKey"=$1',
         [`booking-response:${saved.id}:accepted`]))[0].count).toBe(0);
+    });
+
+    it('serializes two bookings competing for the last seats without overselling', async () => {
+      const f = await priceProposalFixture();
+      await repo(Booking).update(f.booking.id, { numberOfSeats: 3 });
+      const passenger = await repo(User).save({ firstName: 'Synthetic', lastName: 'Competitor' });
+      const second = await repo(Booking).save({ tripId: f.trip.id, passengerId: passenger.id,
+        numberOfSeats: 3, status: BookingStatus.PENDING, proposedPricePerSeat: 2000,
+        grossPaymentAmount: 15000, paymentAmount: 15000, paymentCurrency: 'CDF',
+        paymentStatus: BookingPaymentStatus.PENDING, paymentMode: TripPaymentMode.CASH });
+      const outcomes = await Promise.allSettled([f.booking.id, second.id].map(id => f.service.acceptBooking(id, f.driver.id, 2000)));
+      expect(outcomes.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+      const bookings = await repo(Booking).find({ where: { tripId: f.trip.id, status: BookingStatus.ACCEPTED } });
+      expect(bookings.reduce((sum, booking) => sum + booking.numberOfSeats, 0)).toBe(3);
+      expect((await repo(Trip).findOneByOrFail({ id: f.trip.id })).availableSeats).toBe(1);
+      expect((await db.query('SELECT count(*)::int AS count FROM notifications WHERE "eventKey"=ANY($1)',
+        [[f.booking.id, second.id].map(id => `booking-response:${id}:accepted`)]))[0].count).toBe(1);
+    });
+
+    it('rolls back fare, seats and outbox together if the decision transaction aborts', async () => {
+      const f = await priceProposalFixture();
+      const repository = new TypeOrmBookingDecisionRepository(repo(Booking));
+      const command = new ChangeBookingStatusService({
+        withLockedBooking: (id, work) => repository.withLockedBooking(id, async tx => {
+          const result = await work(tx);
+          expect((result as Booking).status).toBe(BookingStatus.ACCEPTED);
+          throw new Error('synthetic failure before commit');
+        }),
+      }, { get: () => undefined } as any);
+      await expect(command.execute(f.booking.id, f.driver.id, { status: BookingStatus.ACCEPTED, acceptedPricePerSeat: 2000 }))
+        .rejects.toThrow('synthetic failure before commit');
+      const booking = await f.load();
+      expect(booking.status).toBe(BookingStatus.PENDING);
+      expect(Number(booking.grossPaymentAmount)).toBe(5000);
+      expect((await repo(Trip).findOneByOrFail({ id: f.trip.id })).availableSeats).toBe(4);
+      expect((await db.query('SELECT count(*)::int AS count FROM notifications WHERE "eventKey"=$1',
+        [`booking-response:${booking.id}:accepted`]))[0].count).toBe(0);
+    });
+
+    it('acceptance and passenger cancellation share lock order and do not deadlock', async () => {
+      const f = await priceProposalFixture();
+      const cancellation = new TypeOrmBookingCancellationRepository(repo(Booking));
+      const outcomes = await Promise.allSettled([
+        f.service.acceptBooking(f.booking.id, f.driver.id, 2000),
+        cancellation.cancelBeforePickup(f.booking.id, f.passenger.id),
+      ]);
+      expect(outcomes[1].status).toBe('fulfilled');
+      for (const result of outcomes) {
+        if (result.status === 'rejected') expect(result.reason.code).not.toBe('40P01');
+      }
+      expect((await f.load()).status).toBe(BookingStatus.CANCELLED);
+    });
+
+    it('opposing native replies commit one decision and one outbox event', async () => {
+      const f = await priceProposalFixture();
+      // Set up the native-invitation fixture directly: the ORM deliberately
+      // prevents applications from modifying an existing passenger proposal.
+      await db.query('UPDATE bookings SET "proposedPricePerSeat"=NULL WHERE id=$1', [f.booking.id]);
+      const outcomes = await Promise.allSettled([true, false].map(accept =>
+        f.service.respondToInvitation(f.booking.id, f.driver.id, accept)));
+      expect(outcomes.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+      expect([BookingStatus.ACCEPTED, BookingStatus.REJECTED]).toContain((await f.load()).status);
+      expect((await db.query('SELECT count(*)::int AS count FROM notifications WHERE "eventKey"=ANY($1)',
+        [[`booking-response:${f.booking.id}:accepted`, `booking-response:${f.booking.id}:rejected`]]))[0].count).toBe(1);
     });
 
     it('migration rejects invalid proposals and refuses rollback while offers are pending', async () => {

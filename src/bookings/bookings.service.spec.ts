@@ -5,6 +5,30 @@ import {
   BookingStatus,
 } from './entities/booking.entity';
 import { BookingsService } from './bookings.service';
+import { BookingPaymentsService } from './payments/booking-payments.service';
+import { TypeOrmBookingPaymentRepository } from './repositories/typeorm-booking-payment.repository';
+import { RideAwarenessService } from './progression/ride-awareness.service';
+import { AutomaticRideEffectsService } from './progression/automatic-ride-effects.service';
+import { RideProgressNotificationsService } from './notifications/ride-progress-notifications.service';
+import { TypeOrmRideAwarenessRepository } from './repositories/typeorm-ride-awareness.repository';
+import { TypeOrmRideNotificationRepository } from './repositories/typeorm-ride-notification.repository';
+import { AutomaticRideProgressService } from './progression/automatic-ride-progress.service';
+import { AutomaticDropoffService } from './progression/automatic-dropoff.service';
+import { AutomaticBoardingService } from './progression/automatic-boarding.service';
+import { AutomaticBoardingAbsenceService } from './progression/automatic-boarding-absence.service';
+import { AutomaticTripCompletionService } from './progression/automatic-trip-completion.service';
+import { TypeOrmAutomaticBoardingRepository } from './repositories/typeorm-automatic-boarding.repository';
+import { TypeOrmAutomaticTripCompletionRepository } from './repositories/typeorm-automatic-trip-completion.repository';
+import { TypeOrmAutomaticRideProgressRepository } from './repositories/typeorm-automatic-ride-progress.repository';
+import { CreateBookingService } from './commands/create-booking.service';
+import { BookingCreationLocationService } from './booking-creation-location.service';
+import { TypeOrmBookingCreationRepository } from './repositories/typeorm-booking-creation.repository';
+import { BookingReadsService } from './queries/booking-reads.service';
+import { TypeOrmBookingReadRepository } from './repositories/typeorm-booking-read.repository';
+import { CancelBookingService } from './commands/cancel-booking.service';
+import { TypeOrmBookingCancellationRepository } from './repositories/typeorm-booking-cancellation.repository';
+import { ChangeBookingStatusService } from './commands/change-booking-status.service';
+import { TypeOrmBookingDecisionRepository } from './repositories/typeorm-booking-decision.repository';
 import { readRideProgressBookings } from './read-ride-progress';
 jest.mock('./read-ride-progress');
 import { scanFinancialIntegrity } from '../wallet/financial-integrity-scan';
@@ -250,6 +274,11 @@ describe('BookingsService trip payments', () => {
       query: jest.fn().mockResolvedValue([]),
     };
     tripRepository.manager = dataSource;
+    const boardingRepository = new TypeOrmAutomaticBoardingRepository(bookingRepository as any, userRepository as any);
+    const boarding = new AutomaticBoardingService(boardingRepository, locationHistoryService as any, configService as any);
+    const rideNotifications = new RideProgressNotificationsService(
+      new TypeOrmRideNotificationRepository(bookingRepository as any, userRepository as any), notificationService as any,
+    );
     service = new BookingsService(
       bookingRepository as any,
       tripRepository as any,
@@ -269,6 +298,33 @@ describe('BookingsService trip payments', () => {
       referralsService as any,
       locationHistoryService as any,
       dataSource as any,
+      new BookingReadsService(new TypeOrmBookingReadRepository(
+        bookingRepository as any, tripRepository as any,
+        { find: jest.fn().mockResolvedValue([]) } as any,
+        { find: jest.fn().mockResolvedValue([]) } as any,
+      ), cacheService as any),
+      new CancelBookingService(new TypeOrmBookingCancellationRepository(bookingRepository as any)),
+      new ChangeBookingStatusService(new TypeOrmBookingDecisionRepository(bookingRepository as any), configService as any),
+      new CreateBookingService(
+        new TypeOrmBookingCreationRepository(bookingRepository as any, tripRepository as any, userRepository as any),
+        new BookingCreationLocationService(googleMapsService as any), configService as any, walletService as any,
+      ),
+      new TypeOrmBookingCreationRepository(bookingRepository as any, tripRepository as any, userRepository as any),
+      new AutomaticRideProgressService(
+        new TypeOrmAutomaticRideProgressRepository(bookingRepository as any, dataSource as any),
+        locationHistoryService as any,
+      ),
+      new AutomaticDropoffService(
+        new TypeOrmAutomaticRideProgressRepository(bookingRepository as any, dataSource as any),
+        locationHistoryService as any,
+      ),
+      boarding,
+      new AutomaticBoardingAbsenceService(boardingRepository, boarding, configService as any),
+      new AutomaticTripCompletionService(new TypeOrmAutomaticTripCompletionRepository(bookingRepository as any, tripRepository as any), locationHistoryService as any, boarding),
+      new RideAwarenessService(new TypeOrmRideAwarenessRepository(bookingRepository as any), rideNotifications),
+      rideNotifications,
+      new AutomaticRideEffectsService(rideNotifications, cacheService as any, walletService as any, driverSettlementsService as any),
+      new BookingPaymentsService(new TypeOrmBookingPaymentRepository(bookingRepository as any, dataSource as any), paymentsService as any, configService as any),
     );
   });
 
@@ -297,13 +353,17 @@ describe('BookingsService trip payments', () => {
         } }),
       } as any);
       (service as any).locationHistoryService = history;
+      (service as any).automaticProgress.locationHistoryService = history;
+      (service as any).automaticDropoff.locationHistoryService = history;
+      (service as any).automaticBoarding.locationHistoryService = history;
+      (service as any).automaticCompletion.locationHistoryService = history;
       jest.spyOn((service as any).logger, 'log').mockImplementation(() => {});
       jest.spyOn((service as any).logger, 'debug').mockImplementation(() => {});
       jest.spyOn((service as any).logger, 'warn').mockImplementation(() => {});
       for (const method of ['notifySelectedEmergencyContacts', 'notifyDriverEmergencyContactsOnPickup',
         'notifyPassengerAboutAutomaticPickupConfirmation', 'notifyDriverAboutAutomaticPickupConfirmation',
         'notifyPassengerAboutAutomaticDropoffConfirmation', 'notifyDriverAboutAutomaticDropoffConfirmation',
-        'touchTripInteraction']) jest.spyOn(service as any, method).mockResolvedValue(undefined);
+        'touchTripInteraction']) jest.spyOn(method.includes('AboutAutomatic') ? (service as any).rideNotifications : service as any, method).mockResolvedValue(undefined);
       const point = (meters: number) => ({ type: 'Point' as const,
         coordinates: [15.3 + meters / (111195 * Math.cos(-4.3 * Math.PI / 180)), -4.3] });
       const trip = { ...booking.trip, id: 'trip-1', driverId: 'driver-1', status: TripStatus.ACTIVE,
@@ -1478,6 +1538,7 @@ describe('BookingsService trip payments', () => {
       transaction: jest.fn((callback) => callback(manager)),
     };
 
+    bookingRepository.findOne.mockResolvedValue(pendingBooking);
     const result = await service.updateStatus('booking-1', 'driver-1', {
       status: BookingStatus.ACCEPTED,
     });
@@ -1627,10 +1688,10 @@ describe('BookingsService trip payments', () => {
       .spyOn(service as any, 'notifyDriverEmergencyContactsOnPickup')
       .mockResolvedValue(undefined);
     jest
-      .spyOn(service as any, 'notifyPassengerAboutAutomaticPickupConfirmation')
+      .spyOn((service as any).rideNotifications, 'notifyPassengerAboutAutomaticPickupConfirmation')
       .mockResolvedValue(undefined);
     jest
-      .spyOn(service as any, 'notifyDriverAboutAutomaticPickupConfirmation')
+      .spyOn((service as any).rideNotifications, 'notifyDriverAboutAutomaticPickupConfirmation')
       .mockResolvedValue(undefined);
     jest
       .spyOn(service as any, 'touchTripInteraction')
@@ -1664,8 +1725,8 @@ describe('BookingsService trip payments', () => {
     locationHistoryService.getPassengerLocationHistory.mockResolvedValue(
       buildLocationHistory([15.3005, -4.3], [15.302, -4.3], now),
     );
-    (service as any).boardingDetectionConfig = {
-      ...(service as any).boardingDetectionConfig,
+    (service as any).automaticBoarding.boardingDetectionConfig = {
+      ...(service as any).automaticBoarding.boardingDetectionConfig,
       minimumValidSamples: 3,
       minimumSharedMovementDurationMs: 0,
     };
@@ -1730,10 +1791,10 @@ describe('BookingsService trip payments', () => {
 
   it('emits the automatic pickup only once when a stale evaluation retries the same confirmation', async () => {
     const notifyPassenger = jest
-      .spyOn(service as any, 'notifyPassengerAboutAutomaticPickupConfirmation')
+      .spyOn((service as any).rideNotifications, 'notifyPassengerAboutAutomaticPickupConfirmation')
       .mockResolvedValue(undefined);
     const notifyDriver = jest
-      .spyOn(service as any, 'notifyDriverAboutAutomaticPickupConfirmation')
+      .spyOn((service as any).rideNotifications, 'notifyDriverAboutAutomaticPickupConfirmation')
       .mockResolvedValue(undefined);
     jest
       .spyOn(service as any, 'notifySelectedEmergencyContacts')
@@ -1794,8 +1855,8 @@ describe('BookingsService trip payments', () => {
       current: passengerSamples.at(-1),
       samples: passengerSamples,
     });
-    (service as any).boardingDetectionConfig = {
-      ...(service as any).boardingDetectionConfig,
+    (service as any).automaticBoarding.boardingDetectionConfig = {
+      ...(service as any).automaticBoarding.boardingDetectionConfig,
       minimumValidSamples: 3,
       minimumSharedMovementDurationMs: 0,
     };
@@ -1864,10 +1925,10 @@ describe('BookingsService trip payments', () => {
       .spyOn(service as any, 'notifyDriverEmergencyContactsOnPickup')
       .mockResolvedValue(undefined);
     jest
-      .spyOn(service as any, 'notifyPassengerAboutAutomaticPickupConfirmation')
+      .spyOn((service as any).rideNotifications, 'notifyPassengerAboutAutomaticPickupConfirmation')
       .mockResolvedValue(undefined);
     jest
-      .spyOn(service as any, 'notifyDriverAboutAutomaticPickupConfirmation')
+      .spyOn((service as any).rideNotifications, 'notifyDriverAboutAutomaticPickupConfirmation')
       .mockResolvedValue(undefined);
     jest
       .spyOn(service as any, 'touchTripInteraction')
@@ -1987,7 +2048,7 @@ describe('BookingsService trip payments', () => {
     let activeEvaluations = 0;
     let maximumConcurrentEvaluations = 0;
     const unlocked = jest
-      .spyOn(service as any, 'evaluateAutomaticRideProgressForTripUnlocked')
+      .spyOn((service as any).automaticProgress, 'evaluateUnlocked')
       .mockImplementation(async () => {
         activeEvaluations += 1;
         maximumConcurrentEvaluations = Math.max(
@@ -2073,10 +2134,10 @@ describe('BookingsService trip payments', () => {
       .spyOn(service as any, 'notifyDriverEmergencyContactsOnPickup')
       .mockResolvedValue(undefined);
     jest
-      .spyOn(service as any, 'notifyPassengerAboutAutomaticPickupConfirmation')
+      .spyOn((service as any).rideNotifications, 'notifyPassengerAboutAutomaticPickupConfirmation')
       .mockResolvedValue(undefined);
     jest
-      .spyOn(service as any, 'notifyDriverAboutAutomaticPickupConfirmation')
+      .spyOn((service as any).rideNotifications, 'notifyDriverAboutAutomaticPickupConfirmation')
       .mockResolvedValue(undefined);
     jest
       .spyOn(service as any, 'touchTripInteraction')
@@ -2193,10 +2254,10 @@ describe('BookingsService trip payments', () => {
       .spyOn(service as any, 'notifyDriverEmergencyContactsOnPickup')
       .mockResolvedValue(undefined);
     jest
-      .spyOn(service as any, 'notifyPassengerAboutAutomaticPickupConfirmation')
+      .spyOn((service as any).rideNotifications, 'notifyPassengerAboutAutomaticPickupConfirmation')
       .mockResolvedValue(undefined);
     jest
-      .spyOn(service as any, 'notifyDriverAboutAutomaticPickupConfirmation')
+      .spyOn((service as any).rideNotifications, 'notifyDriverAboutAutomaticPickupConfirmation')
       .mockResolvedValue(undefined);
     jest
       .spyOn(service as any, 'touchTripInteraction')
@@ -2299,7 +2360,7 @@ describe('BookingsService trip payments', () => {
     };
     bookingRepository.find.mockResolvedValue([autoBooking]);
 
-    jest.spyOn(service as any, 'calculatePointDistanceMeters').mockReturnValue(distance);
+    jest.spyOn((service as any).awareness, 'calculatePointDistanceMeters').mockReturnValue(distance);
     const result = await service.evaluateAutomaticRideProgressForTrip('trip-1');
 
     expect(result.events).toEqual(distance <= 300 ? [
@@ -2544,10 +2605,10 @@ describe('BookingsService trip payments', () => {
       .spyOn(service as any, 'notifySelectedEmergencyContacts')
       .mockResolvedValue(undefined);
     jest
-      .spyOn(service as any, 'notifyPassengerAboutAutomaticDropoffConfirmation')
+      .spyOn((service as any).rideNotifications, 'notifyPassengerAboutAutomaticDropoffConfirmation')
       .mockResolvedValue(undefined);
     jest
-      .spyOn(service as any, 'notifyDriverAboutAutomaticDropoffConfirmation')
+      .spyOn((service as any).rideNotifications, 'notifyDriverAboutAutomaticDropoffConfirmation')
       .mockResolvedValue(undefined);
     jest
       .spyOn(service as any, 'touchTripInteraction')
@@ -2865,6 +2926,39 @@ describe('BookingsService trip payments', () => {
     );
   });
 
+  it.each([0, 1])('keeps the automatic dropoff effect chain behind the successful write (affected=%s)', async (affected) => {
+    const order: string[] = [];
+    const current = { ...booking, pickedUp: true, droppedOff: false } as Booking;
+    const settled = { ...current, status: BookingStatus.COMPLETED, droppedOff: true };
+    bookingRepository.update.mockImplementation(async () => {
+      order.push('write');
+      return { affected };
+    });
+    jest.spyOn(service as any, 'settlePaymentAfterArrival').mockImplementation(async () => {
+      order.push('settlement');
+      return settled;
+    });
+    const steps = [
+      'touchTripInteraction', 'notifySelectedEmergencyContacts',
+      'notifyPassengerAboutAutomaticDropoffConfirmation',
+      'notifyDriverAboutAutomaticDropoffConfirmation', 'invalidateBookingCaches',
+    ];
+    const effects = steps.map(name => jest.spyOn(name.includes('AboutAutomatic') ? (service as any).rideNotifications : service as any, name).mockImplementation(async () => {
+      order.push(name);
+    }));
+    const result = await (service as any).completeAutomaticDropoff(current, new Date(), 'automatic_trip_destination');
+    expect(order).toEqual(affected === 1 ? ['write', 'settlement', ...steps] : ['write']);
+    if (affected === 1) {
+      expect(result).toMatchObject({ type: 'dropoff_confirmed', bookingId: current.id });
+      expect(effects[0]).toHaveBeenCalledWith(settled.tripId);
+      expect(effects[1]).toHaveBeenCalledWith(settled, 'dropoff');
+      for (const effect of effects.slice(2)) expect(effect).toHaveBeenCalledWith(settled);
+    } else {
+      expect(result).toBeNull();
+      expect(current.droppedOff).toBe(false);
+    }
+  });
+
   it('closes an unboarded booking as uncertain without payment at final destination', async () => {
     const now = new Date();
     const uncertainBooking = {
@@ -2899,7 +2993,7 @@ describe('BookingsService trip payments', () => {
       .spyOn(service as any, 'touchTripInteraction')
       .mockResolvedValue(undefined);
     jest
-      .spyOn(service as any, 'notifyPassengerAboutAutomaticBoardingUncertain')
+      .spyOn((service as any).rideNotifications, 'notifyPassengerAboutAutomaticBoardingUncertain')
       .mockResolvedValue(undefined);
 
     const result = await service.evaluateAutomaticRideProgressForTrip('trip-1');

@@ -1,4 +1,6 @@
 import { BookingsService } from './bookings.service';
+import { BookingReadsService } from './queries/booking-reads.service';
+import { TypeOrmBookingReadRepository } from './repositories/typeorm-booking-read.repository';
 import { attachBookingRoutePreviews } from '../common/route-preview';
 
 jest.mock('../common/route-preview', () => ({ attachBookingRoutePreviews: jest.fn().mockResolvedValue(undefined) }));
@@ -8,8 +10,10 @@ describe('Passenger pickup vehicle reads', () => {
     const records = [{ id: 'booking', passengerId: 'owner', tripId: 'trip' }];
     const find = jest.fn().mockResolvedValue(records);
     const interruptions = jest.fn().mockResolvedValue(undefined);
+    const repository = new TypeOrmBookingReadRepository({ find } as any, {} as any, {} as any, {} as any);
+    jest.spyOn(repository as any, 'attachInterruptions').mockImplementation(interruptions);
     const service = Object.assign(Object.create(BookingsService.prototype), {
-      bookingRepository: { find }, cacheService: {}, attachActiveInterruptionRequestsToBookings: interruptions,
+      reads: new BookingReadsService(repository, {} as any),
     }) as BookingsService;
     expect(await service.findMineForTrip('owner', 'trip')).toBe(records);
     expect(find).toHaveBeenCalledWith(expect.objectContaining({ where: { passengerId: 'owner', tripId: 'trip' },
@@ -22,9 +26,10 @@ describe('Passenger pickup vehicle reads', () => {
       trip: { id: 'trip', vehicleId: vehicle.id, vehicle } }];
     const repository = { find: jest.fn().mockResolvedValue(bookings) };
     const cache = { get: jest.fn().mockResolvedValue(undefined), set: jest.fn().mockResolvedValue(undefined) };
+    const adapter = new TypeOrmBookingReadRepository(repository as any, {} as any,
+      { find: jest.fn().mockResolvedValue([]) } as any, { find: jest.fn().mockResolvedValue([]) } as any);
     const service = Object.assign(Object.create(BookingsService.prototype), {
-      bookingRepository: repository, cacheService: cache, CACHE_TTL: 60,
-      logger: { debug: jest.fn() }, attachActiveInterruptionRequestsToBookings: jest.fn().mockResolvedValue(undefined),
+      reads: new BookingReadsService(adapter, cache as any),
     }) as BookingsService;
 
     const result = await service.findAllByPassenger('holder', activityOnly);

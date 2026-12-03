@@ -2,6 +2,8 @@ jest.mock('./bounded-firebase-send', () => ({ sendBoundedFirebase: (app: unknown
 import { getMessaging } from 'firebase-admin/messaging';
 import { NotificationService } from './notifications.service';
 import { BookingsService } from '../bookings/bookings.service';
+import { ChangeBookingStatusService } from '../bookings/commands/change-booking-status.service';
+import { TypeOrmBookingDecisionRepository } from '../bookings/repositories/typeorm-booking-decision.repository';
 import { Booking } from '../bookings/entities/booking.entity';
 import { DriverDispatchService } from '../trip-requests/dispatch/dispatch.service';
 import { createHash } from 'node:crypto';
@@ -398,13 +400,15 @@ describe('driver notification transport', () => {
   });
 });
 
+
 describe('booking invitation late actions', () => {
   const fixture = (status: string) => {
     const booking = { id: 'booking', tripId: 'trip', passengerId: 'passenger', status };
     const trip = { id: 'trip', driverId: 'driver' };
     const manager = { getRepository: (entity: unknown) => ({ findOne: async () => entity === Booking ? booking : trip }) };
+    const orm: any = { findOne: async () => booking, manager: { transaction: work => work(manager) } };
     const service = Object.assign(Object.create(BookingsService.prototype), {
-      bookingRepository: { manager: { transaction: (work: (value: unknown) => Promise<unknown>) => work(manager) } },
+      decisions: new ChangeBookingStatusService(new TypeOrmBookingDecisionRepository(orm), { get: () => undefined } as any),
       invalidateBookingCaches: jest.fn(), refundPointsPaymentIfNeeded: jest.fn(), logger: { log() {}, warn() {} },
     });
     return service;

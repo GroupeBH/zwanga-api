@@ -1,6 +1,7 @@
 import { join } from 'path';
 import { DataSource, SelectQueryBuilder } from 'typeorm';
-import { BookingsService } from './bookings.service';
+import { RideAwarenessService } from './progression/ride-awareness.service';
+import { TypeOrmRideAwarenessRepository } from './repositories/typeorm-ride-awareness.repository';
 import { Booking, BookingStatus } from './entities/booking.entity';
 
 // Exercise the production method and real TypeORM SQL generation. No application
@@ -46,16 +47,12 @@ describe('destination proximity: PostgreSQL query and notification boundaries', 
     update = jest.fn().mockResolvedValue({ affected: 1 });
     notify = jest.fn().mockResolvedValue(undefined);
     logger = { log: jest.fn(), error: jest.fn() };
-    service = Object.assign(Object.create(BookingsService.prototype), {
-      bookingRepository: {
+    service = new RideAwarenessService(new TypeOrmRideAwarenessRepository({
         createQueryBuilder: () =>
           source.getRepository(Booking).createQueryBuilder('booking'),
         update,
-      },
-      logger,
-      DESTINATION_PROXIMITY_THRESHOLD_METERS: 1000,
-      notifyDestinationProximity: notify,
-    });
+      } as any), { notifyDestinationProximity: notify } as any);
+    Object.assign(service, { logger });
   });
 
   afterEach(() => jest.restoreAllMocks());

@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
+import type { ApiRuntimeConfiguration } from './config/runtime.config';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { ConfiguredIoAdapter } from './common/configured-io.adapter';
 import { HealthController } from './health/health.controller';
@@ -271,7 +272,7 @@ async function bootstrap() {
   const document = SwaggerModule.createDocument(app, config);
   SwaggerModule.setup(`${apiPrefix}/docs`, app, document);
 
-  const port = configService.get<number>('PORT') || 5200;
+  const port = configService.getOrThrow<ApiRuntimeConfiguration>('runtime').http.port;
   const host = configService.get<string>('HOST') || '0.0.0.0';
   // ALB liveness must not recycle every worker during a shared dependency
   // outage. Verify readiness/schema once before accepting any HTTP traffic.

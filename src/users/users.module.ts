@@ -4,6 +4,7 @@ import { ConfigModule } from '@nestjs/config';
 import { UsersService } from './users.service';
 import { AccountLifecycleModule } from './account-lifecycle.module';
 import { UsersController } from './users.controller';
+import { DiditKycWebhookController } from './webhooks/didit-kyc-webhook.controller';
 import { PublicDriverController } from './public-driver/public-driver.controller';
 import { PublicDriverService } from './public-driver/public-driver.service';
 import { User } from './entities/user.entity';
@@ -41,7 +42,7 @@ import { ProfileNameModule } from './profile-name/profile-name.module';
     AwsKycModule,
     SubscriptionsModule,
   ],
-  controllers: [UsersController, PublicDriverController],
+  controllers: [DiditKycWebhookController, UsersController, PublicDriverController],
   providers: [UsersService, DiditKycService, PublicDriverService],
   exports: [UsersService, DiditKycService],
 })

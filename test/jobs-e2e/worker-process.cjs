@@ -115,6 +115,7 @@ async function workerProcessSmoke(dbOptions, redisUrl, allowHealthPort) {
       'sms-marketing-v1',
       'kyc-evidence-v1',
       'profile-name-review-v1',
+      'app-updates-v1',
     ]) {
       const queue = new Queue(name, { connection: client, prefix });
       queues.push(queue);

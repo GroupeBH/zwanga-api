@@ -110,6 +110,7 @@ describe('admin analytics HTTP contracts (isolated synthetic authentication)', (
     });
   });
   const routes = [
+    'admin/trips?lifecycleStatus=completed',
     'admin/analytics/overview',
     'admin/payments/stats',
     'admin/ratings/stats',
@@ -180,6 +181,7 @@ describe('admin analytics HTTP contracts (isolated synthetic authentication)', (
       from: '2026-10-01',
       to: '2026-10-31',
       sort: 'departureDate:asc',
+      lifecycleStatus: undefined,
     });
     for (const route of ['admin/kyc?status=pending', 'safety/admin/reports']) {
       const result = await request(app.getHttpServer())
@@ -189,6 +191,18 @@ describe('admin analytics HTTP contracts (isolated synthetic authentication)', (
       expect(result.body.total).toBe(2500);
     }
   });
+  it.each(['upcoming', 'ongoing', 'completed', 'cancelled', 'expired', 'all'])(
+    'forwards the displayed state %s without substituting the raw status',
+    async (lifecycleStatus) => {
+      await request(app.getHttpServer())
+        .get(`/api/v1/admin/trips?page=1&limit=50&lifecycleStatus=${lifecycleStatus}`)
+        .set('x-test-role', 'admin')
+        .expect(200);
+      expect(admin.getAllTrips).toHaveBeenCalledWith(1, 50, expect.objectContaining({
+        lifecycleStatus, status: undefined,
+      }));
+    },
+  );
   it('rejects invalid statistical query options and forged bulk actor IDs', async () => {
     for (const route of [
       'admin/payments/stats?groupBy=raw',

@@ -1,4 +1,6 @@
 import { BookingsService } from './bookings.service';
+import { BookingPaymentsService } from './payments/booking-payments.service';
+import { TypeOrmBookingPaymentRepository } from './repositories/typeorm-booking-payment.repository';
 import { calculateInterruptionFare } from './interruption-fare';
 import { Booking, BookingPaymentStatus, BookingStatus } from './entities/booking.entity';
 import { TripPaymentMode } from '../payments/enums/trip-payment-mode.enum';
@@ -100,6 +102,10 @@ describe('interruption booking settlement', () => {
       save: f.service.bookingRepository.save,
     }) };
     f.service.finalizeCompletedBooking = jest.fn();
+    f.service.bookingPayments = new BookingPaymentsService(
+      new TypeOrmBookingPaymentRepository(f.service.bookingRepository, f.service.dataSource),
+      {} as any, { get: () => undefined } as any,
+    );
     await f.service.applyPaymentToBooking(f.booking, {
       id: 'payment', reference: 'reference', amount: 10000, currency: 'CDF', status: 'succeeded',
     });

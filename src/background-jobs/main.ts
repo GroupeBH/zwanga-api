@@ -6,9 +6,7 @@ import { WorkerModule } from './worker.module';
 import { bullJobsEnabled, jobsSettings } from './jobs.config';
 import { JobEvent, JobsRuntime } from './jobs.runtime';
 import { jobMetrics } from './jobs.metrics';
-import { SmsDeliveryService } from '../sms-marketing/sms.delivery';
-import { KycEvidenceService } from '../users/kyc-evidence/kyc-evidence.service';
-import { ProfileNameReviewService } from '../users/profile-name/profile-name-review.service';
+import { BackgroundJobHandlers } from './jobs.handlers';
 
 export function reportJobEvent(event: JobEvent) {
   // Fixed schema, no raw exception/job data; EMF does not need CloudWatch API IAM.
@@ -31,11 +29,7 @@ async function bootstrap() {
   }
   const runtime = new JobsRuntime(
     jobsSettings(config),
-    {
-      'sms-marketing-v1': () => app.get(SmsDeliveryService).tick(),
-      'kyc-evidence-v1': () => app.get(KycEvidenceService).tick(),
-      'profile-name-review-v1': () => app.get(ProfileNameReviewService).tick(),
-    },
+    app.get(BackgroundJobHandlers).handlers(),
     reportJobEvent,
   );
   const server = createServer((req, res) => {

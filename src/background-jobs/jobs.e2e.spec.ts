@@ -21,6 +21,10 @@ import { SmsDeliveryService } from '../sms-marketing/sms.delivery';
 import { SmsOptOutsService } from '../sms-marketing/sms.opt-outs';
 import { SmsAudienceDto } from '../sms-marketing/sms.dto';
 import { UsersController } from '../users/users.controller';
+import { DiditKycWebhookController } from '../users/webhooks/didit-kyc-webhook.controller';
+import { SmsDeliveryScheduler } from '../sms-marketing/sms-delivery.scheduler';
+import { KycEvidenceScheduler } from '../users/kyc-evidence/kyc-evidence.scheduler';
+import { ProfileNameReviewScheduler } from '../users/profile-name/profile-name-review.scheduler';
 import { UsersService } from '../users/users.service';
 import { DiditKycService } from '../users/didit-kyc.service';
 import { KycEvidenceController } from '../users/kyc-evidence/kyc-evidence.controller';
@@ -88,6 +92,7 @@ integration(
           'sms-marketing-v1': () => f.delivery.tick(),
           'kyc-evidence-v1': () => f.evidence.tick(),
           'profile-name-review-v1': () => f.nameReview.tick(f.reviewTime),
+          'app-updates-v1': () => f.appUpdates.tick(),
         },
         (e) => events.push(e),
       );
@@ -208,6 +213,7 @@ integration(
           SmsMarketingController,
           SmsUnsubscribeController,
           UsersController,
+          DiditKycWebhookController,
           KycEvidenceController,
         ],
         providers: [
@@ -332,7 +338,7 @@ integration(
       ]);
       const args = await launch(c, 2);
       const before = f.sent.length;
-      await f.delivery.scheduledTick();
+      await new SmsDeliveryScheduler((f.delivery as any).config, f.delivery).scheduledTick();
       expect(f.sent).toHaveLength(before);
       expect((await invoke(admin, 'getSmsCampaign', c.id)).stats.queued).toBe(
         2,
@@ -351,6 +357,7 @@ integration(
           'sms-marketing-v1': () => secondDelivery.tick(),
           'kyc-evidence-v1': () => f.evidence.tick(),
           'profile-name-review-v1': () => f.nameReview.tick(f.reviewTime),
+          'app-updates-v1': () => f.appUpdates.tick(),
         },
         (e) => events.push(e),
       );
@@ -540,7 +547,7 @@ integration(
       let [archive] = await http(`/admin/kyc/${kyc.id}/evidence`);
       expect(archive.state).toBe('pending');
       expect(archive.revision).toBe(2);
-      await f.evidence.scheduledTick();
+      await new KycEvidenceScheduler(f.config, f.evidence).scheduledTick();
       expect(f.objects.size).toBe(0);
       // Provider storage failure must not undo the KYC approval or lose the SQL job.
       f.archiveFailure = true;
@@ -760,7 +767,7 @@ integration(
       const before = await f.db
         .getRepository(Notification)
         .count({ where: { userId: id } });
-      await f.nameReview.scheduledTick();
+      await new ProfileNameReviewScheduler(f.config, f.nameReview).scheduledTick();
       expect(
         await f.db.getRepository(Notification).count({ where: { userId: id } }),
       ).toBe(before);
