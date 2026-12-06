@@ -55,10 +55,11 @@ import { OtpService } from '../otp/otp.service';
 import { resolveDriverCategory } from '../users/driver-category';
 import { provisionAdminAccount } from '../admin/admin-account.provisioning';
 import { normalizeLegalName } from '../users/legal-identity.util';
+import { assertProfileNames } from '../users/profile-name/profile-name.policy';
 import { RedisService } from '../common/services/redis.service';
 import { matchesStoredToken, tokenFingerprint } from './token-fingerprint';
 import { rethrowSessionError } from './session-error';
-import { assertPhoneNotDeleted } from '../users/deleted-phone.policy';
+import { assertPhoneNotDeleted, blockedRegistrationPhone } from '../users/deleted-phone.policy';
 import { openRefreshReceipt, REFRESH_RECOVERY_SECONDS, sealRefreshReceipt } from './refresh-recovery';
 import {
   accountReservesPhone,
@@ -190,6 +191,7 @@ export class AuthService {
     assertSelfServiceUserRole(role);
     const legalFirstName = normalizeLegalName(firstName);
     const legalLastName = normalizeLegalName(lastName);
+    assertProfileNames(legalFirstName, legalLastName);
 
     const referralAttribution = {
       referralCode,
@@ -219,6 +221,8 @@ export class AuthService {
         message: 'Ce numéro de téléphone existe déjà',
       });
     }
+
+    if (existingUser) throw blockedRegistrationPhone();
 
     await this.referralsService.assertReferralAttribution(referralAttribution);
 
@@ -1212,6 +1216,7 @@ export class AuthService {
             'Ce numéro de téléphone est déjà utilisé',
           );
         }
+        if (phoneOwner) throw blockedRegistrationPhone();
 
         const role = signupOptions?.role ?? UserRole.PASSENGER;
         assertSelfServiceUserRole(role);
@@ -1234,6 +1239,7 @@ export class AuthService {
             'Vos prénom(s) et votre nom exacts sont requis avant la vérification KYC. Le post-nom est facultatif.',
           );
         }
+        assertProfileNames(legalFirstName, legalLastName);
         const referralAttribution = {
           referralCode: signupOptions?.referralCode,
           referralToken: signupOptions?.referralToken,
@@ -1618,6 +1624,7 @@ export class AuthService {
           'Ce numéro de téléphone est déjà utilisé',
         );
       }
+      if (phoneOwner) throw blockedRegistrationPhone();
 
       const role = signupOptions?.role ?? UserRole.PASSENGER;
       assertSelfServiceUserRole(role);
@@ -1636,6 +1643,7 @@ export class AuthService {
           'Vos prénom(s) et votre nom exacts sont requis avant la vérification KYC. Le post-nom est facultatif.',
         );
       }
+      assertProfileNames(legalFirstName, legalLastName);
       const referralAttribution = {
         referralCode: signupOptions?.referralCode,
         referralToken: signupOptions?.referralToken,

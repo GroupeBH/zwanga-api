@@ -5,6 +5,35 @@ const { estimate } = require('../infra-aws/scripts/capacity-cost.cjs');
 const { deployJobs } = require('../infra-aws/scripts/deploy-jobs.cjs');
 const profile = require('../infra-aws/profiles/capacity-175.tfvars.json');
 const hcl = readFileSync('infra-aws/background-jobs.tf', 'utf8');
+
+test('every catalog queue has backlog and failure alarms; worker receives the existing announcements flag', () => {
+  const catalog = readFileSync('src/background-jobs/jobs.catalog.ts', 'utf8');
+  const queues = [...catalog.matchAll(/name: '([^']+)'/g)].map(match => match[1]);
+  assert.ok(queues.includes('app-updates-v1'));
+  assert.ok(queues.includes('ongoing-trip-expiry-v1'));
+  const alarms = readFileSync('infra-aws/background-jobs-monitoring.tf', 'utf8');
+  for (const resource of ['jobs_backlog', 'jobs_failed']) {
+    const block = alarms.split(`resource "aws_cloudwatch_metric_alarm" "${resource}"`)[1].split('alarm_name')[0];
+    for (const queue of queues) assert.ok(block.includes('"' + queue + '"'), queue + ' lacks ' + resource);
+  }
+  const secrets = hcl.split('jobs_secret_allowlist = toset([')[1].split('])')[0];
+  assert.match(secrets, /"APP_UPDATES_ENABLED"/);
+  assert.match(secrets, /"GOOGLE_MAPS_API_KEY"/);
+});
+
+test('profile reviews need no dedicated flag and retain per-queue monitoring without new compute', () => {
+  const secrets = hcl.split('jobs_secret_allowlist = toset([')[1].split('])')[0];
+  assert.doesNotMatch(secrets, /"PROFILE_NAME_REVIEW_ENABLED"/);
+  const alarms = readFileSync('infra-aws/background-jobs-monitoring.tf', 'utf8');
+  for (const resource of ['jobs_backlog', 'jobs_failed']) {
+    const block = alarms.split(`resource "aws_cloudwatch_metric_alarm" "${resource}"`)[1].split('alarm_name')[0];
+    assert.match(block, /"profile-name-review-v1"/);
+  }
+  assert.equal((hcl.match(/resource "aws_ecs_service"/g) || []).length, 1);
+  for (const file of ['.env.example', '.env.production.example',
+    'src/users/profile-name/profile-name-review.service.ts', 'src/notifications/notifications.service.ts'])
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /PROFILE_NAME_REVIEW_ENABLED/);
+});
 test('dedicated replicated noeviction Redis and worker are opt-in; existing cache unchanged', () => {
   assert.match(hcl, /name\s*=\s*"maxmemory-policy"\s+value\s*=\s*"noeviction"/);
   assert.match(hcl, /num_cache_clusters\s*=\s*2/);
@@ -29,7 +58,7 @@ test('optional preparation does not silently enable a billable worker or API cut
   assert.equal(active.withinIllustrativeBudget, false);
   assert.equal(active.capacityValidated, false);
 });
-function scenario({ enabled = false, missing = false, desired = 1, failedWait = false } = {}) {
+function scenario({ enabled = false, missing = false, desired = 1, failedWait = false, updateSecret, updateValue } = {}) {
   const calls = [];
   const taskDefinition = { family: 'project-production-jobs', containerDefinitions: [{ name: 'jobs', image: 'old' }] };
   const service = { status: 'ACTIVE', desiredCount: desired, taskDefinition: 'arn:aws:ecs:r:a:task-definition/project-production-jobs:1' };
@@ -42,7 +71,7 @@ function scenario({ enabled = false, missing = false, desired = 1, failedWait = 
       aws: async args => {
         calls.push(args);
         if (args[1] === 'describe-task-definition' && args[3] === 'api:2')
-          return { taskDefinition: { containerDefinitions: [{ name: 'api', secrets: [{ name: 'BULLMQ_ENABLED', valueFrom: 'flag' }] }] } };
+          return { taskDefinition: { containerDefinitions: [{ name: 'api', secrets: [{ name: 'BULLMQ_ENABLED', valueFrom: 'flag' }, ...(updateSecret ? [{ name: 'APP_UPDATES_ENABLED', valueFrom: updateSecret }] : [])], environment: updateValue === undefined ? [] : [{ name: 'APP_UPDATES_ENABLED', value: updateValue }] }] } };
         if (args[0] === 'ssm') return { Parameter: { Value: String(enabled) } };
         if (args[1] === 'describe-services') return missing ? { services: [], failures: [{ reason: 'MISSING' }] } : { services: [service] };
         if (args[1] === 'describe-task-definition') return { taskDefinition };
@@ -77,4 +106,22 @@ test('CI order is migrations, worker, then API; dedicated Redis test is mandator
   assert.ok(workflow.indexOf('id: migrations') < workflow.indexOf('run: node infra-aws/scripts/deploy-jobs.cjs'));
   assert.ok(workflow.indexOf('run: node infra-aws/scripts/deploy-jobs.cjs') < workflow.indexOf('id: deploy'));
   assert.match(workflow, /run: node test\/run-background-jobs-redis.cjs/);
+});
+
+test('CI keeps the existing API app-update configuration when rolling out the new queue', async () => {
+  for (const config of [{ updateSecret: 'test-update-flag-arn' }, { updateValue: 'true' }, {}]) {
+    const s = scenario(config); await deployJobs(s.options);
+    const registration = s.calls.find(args => args[1] === 'register-task-definition');
+    const worker = JSON.parse(registration[3]).containerDefinitions[0];
+    if (config.updateSecret) {
+      assert.deepEqual(worker.secrets, [{ name: 'APP_UPDATES_ENABLED', valueFrom: config.updateSecret }]);
+      assert.deepEqual(worker.environment, []);
+    } else {
+      assert.deepEqual(worker.environment, [{ name: 'APP_UPDATES_ENABLED', value: config.updateValue ?? 'false' }]);
+      assert.deepEqual(worker.secrets, []);
+    }
+  }
+  const s = scenario({ updateSecret: 'test-arn', updateValue: 'true' });
+  await assert.rejects(deployJobs(s.options), /Ambiguous/);
+  assert.equal(s.calls.some(args => args[1] === 'register-task-definition'), false);
 });

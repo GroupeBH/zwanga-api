@@ -1,6 +1,6 @@
 # Documentation financière de Zwanga
 
-Dernière mise à jour : 20 octobre 2026
+Dernière mise à jour : 30 novembre 2026
 
 Règle actuelle : **1 jeton = 10 FC**, sans modification du nombre de jetons existants. Retrait du portefeuille interdit ; parrainage disponible retirable dès **1 000 jetons = 10 000 FC** ; gains conducteur conservés. [Migrations, historique et précautions mobiles](./purchased-token-withdrawals.md).
 
@@ -60,6 +60,7 @@ Toute évolution financière doit respecter les règles suivantes :
 
 ## Registre des documents
 
+- [États financiers de gestion : calculs, exports, contrôles et limites historiques](./financial-statements.md)
 - [Tarification actuelle des trajets : minimum, kilomètres, trafic et pluie](./trip-pricing-2026-11-10.md)
 
 - [Crédit fiable des subventions cash et reprise autorisée](./cash-subsidy-credit-reliability.md)

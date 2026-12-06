@@ -30,6 +30,14 @@ import { KycEvidenceStorage } from '../../src/users/kyc-evidence/kyc-evidence.st
 import { KycEvidenceService } from '../../src/users/kyc-evidence/kyc-evidence.service';
 import { DiditFullCollector } from '../../src/users/kyc-evidence/didit-full-collector';
 import { DiditKycService } from '../../src/users/didit-kyc.service';
+import { UsersService } from '../../src/users/users.service';
+import { Vehicle } from '../../src/vehicles/entities/vehicle.entity';
+import { Notification } from '../../src/notifications/entities/notification.entity';
+import { ProfileNameReview1780000151000 } from '../../src/database/migrations/1780000151000-ProfileNameReview';
+import { ProfileNameReviewService } from '../../src/users/profile-name/profile-name-review.service';
+import { AppUpdateJobsService } from '../../src/app-updates/app-update-jobs.service';
+import { AppUpdateDispatchService } from '../../src/app-updates/app-update-dispatch.service';
+import { InstallationUpdateDispatchService } from '../../src/app-updates/installation-update-dispatch.service';
 
 /** Small identity fixture, not a replacement for running every production migration.
  * Real repositories/transactions; relationships outside the exercised flow are omitted.
@@ -46,6 +54,9 @@ const entities = [
       role: { type: 'text', default: 'passenger' },
       firstName: nullable('text'),
       lastName: nullable('text'),
+      gender: nullable('text'),
+      profilePicture: nullable('text'),
+      fcmToken: { ...nullable('text'), select: false },
       email: nullable('text'),
       isActive: { type: 'boolean', default: true },
       isPhoneVerified: { type: 'boolean', default: true },
@@ -55,6 +66,51 @@ const entities = [
       lastLoginAt: nullable('timestamp'),
       driverOnboardingRequestedAt: nullable('timestamp'),
       createdAt: { type: 'timestamp', createDate: true },
+    },
+    relations: {
+      vehicles: {
+        type: 'one-to-many',
+        target: 'Vehicle',
+        inverseSide: 'owner',
+      },
+      kycDocuments: {
+        type: 'one-to-many',
+        target: 'KycDocument',
+        inverseSide: 'user',
+      },
+    },
+  }),
+  new EntitySchema<any>({
+    name: 'Vehicle',
+    target: Vehicle,
+    tableName: 'vehicles',
+    columns: {
+      id: { type: 'uuid', primary: true, generated: 'uuid' },
+      userId: { type: 'uuid' },
+    },
+    relations: {
+      owner: {
+        type: 'many-to-one',
+        target: 'User',
+        joinColumn: { name: 'userId' },
+      },
+    },
+  }),
+  new EntitySchema<any>({
+    name: 'Notification',
+    target: Notification,
+    tableName: 'notifications',
+    columns: {
+      id: { type: 'uuid', primary: true, generated: 'uuid' },
+      eventKey: { type: 'text', unique: true },
+      userId: { type: 'uuid' },
+      title: { type: 'text' },
+      body: { type: 'text' },
+      data: { type: 'jsonb' },
+      fcmToken: { type: 'text' },
+      isAutomatic: { type: 'boolean' },
+      status: { type: 'text' },
+      errorMessage: nullable('text'),
     },
   }),
   new EntitySchema<any>({
@@ -78,6 +134,13 @@ const entities = [
       reviewedAt: nullable('timestamp'),
       createdAt: { type: 'timestamp', createDate: true },
       updatedAt: { type: 'timestamp', updateDate: true },
+    },
+    relations: {
+      user: {
+        type: 'many-to-one',
+        target: 'User',
+        joinColumn: { name: 'userId' },
+      },
     },
   }),
 ];
@@ -109,6 +172,10 @@ export class JobsE2eFixture {
   evidence!: KycEvidenceService;
   evidenceRepo!: KycEvidenceRepository;
   didit!: DiditKycService;
+  users!: UsersService;
+  nameReview!: ProfileNameReviewService;
+  appUpdates!: AppUpdateJobsService;
+  readonly reviewTime = new Date('2030-01-15T10:00:00Z');
   actor!: string;
   passenger!: string;
   driver!: string;
@@ -152,12 +219,38 @@ export class JobsE2eFixture {
       new KycEvidenceIndefiniteRetention1780000062000(),
       new DiditFullEvidence1780000146000(),
       new ManualKycEvidence1780000147000(),
+      new ProfileNameReview1780000151000(),
     ]) {
       await this.db.transaction((m) => migration.up(m.queryRunner!));
     }
     this.actor = await this.user('admin', '+243900000010');
     this.passenger = await this.user('passenger', '+243900000001');
     this.driver = await this.user('driver', '+243900000002');
+    this.nameReview = new ProfileNameReviewService(this.db);
+    // This fixture does not enable announcements. The real handler must be a
+    // safe no-op without touching tables not included in this small database.
+    this.appUpdates = new AppUpdateJobsService(
+      new AppUpdateDispatchService(this.db, this.config),
+      new InstallationUpdateDispatchService(this.db, this.config),
+    );
+    // The profile write path, identity validation and repositories are real.
+    // Unrelated services are not invoked; file/provider I/O stays disabled.
+    this.users = new UsersService(
+      this.db.getRepository(User),
+      this.db.getRepository(KycDocument),
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      this.db.getRepository(Vehicle),
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      this.db,
+      this.config,
+    );
     const smsConfig = new SmsMarketingConfig(this.config);
     // Deterministic sending-window seam only; all budgets and SQL claims stay real.
     jest.spyOn(smsConfig, 'open').mockReturnValue(true);

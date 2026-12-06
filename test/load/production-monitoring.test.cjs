@@ -1,7 +1,45 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { resolve } = require('node:path');
 const { createAwsReader, classifyFailure } = require('./production-monitoring.cjs');
+
+// Static Terraform guards, not a simulation of CloudWatch evaluation or delivery.
+function alarm(name) {
+  const hcl = readFileSync(resolve(__dirname, '../../infra-aws/monitoring.tf'), 'utf8');
+  const marker = `resource "aws_cloudwatch_metric_alarm" "${name}" {`;
+  assert.ok(hcl.includes(marker), `Missing alarm ${name}`);
+  return hcl.split(marker)[1].split(/^}/m)[0];
+}
+
+test('ALB latency retains its last state without traffic and preserves thresholds and notifications', () => {
+  const latency = alarm('alb_high_latency');
+  assert.match(latency, /metric_name\s*=\s*"TargetResponseTime"/);
+  assert.match(latency, /treat_missing_data\s*=\s*"ignore"/);
+  assert.match(latency, /comparison_operator\s*=\s*"GreaterThanOrEqualToThreshold"/);
+  assert.match(latency, /threshold\s*=\s*var\.alb_latency_alarm_threshold_seconds/);
+  assert.match(latency, /period\s*=\s*300/);
+  assert.match(latency, /statistic\s*=\s*"Average"/);
+  for (const setting of ['evaluation_periods', 'datapoints_to_alarm'])
+    assert.match(latency, new RegExp(`${setting}\\s*=\\s*var\\.alarm_evaluation_periods`));
+  for (const setting of ['alarm_actions', 'ok_actions'])
+    assert.match(latency, new RegExp(`${setting}\\s*=\\s*\\[aws_sns_topic\\.alerts\\.arn\\]`));
+});
+
+test('latency change does not replace independent ALB health and error alarms', () => {
+  for (const [name, metric] of [['alb_unhealthy_targets', 'UnHealthyHostCount'], ['alb_target_5xx', 'HTTPCode_Target_5XX_Count']]) {
+    const block = alarm(name);
+    assert.match(block, new RegExp(`metric_name\\s*=\\s*"${metric}"`));
+    assert.match(block, /treat_missing_data\s*=\s*"notBreaching"/);
+    assert.match(block, /alarm_actions\s*=\s*\[aws_sns_topic\.alerts\.arn\]/);
+  }
+});
+
+test('ECS CPU and memory retain their missing-data policy', () => {
+  for (const name of ['ecs_high_cpu', 'ecs_high_memory'])
+    assert.match(alarm(name), /treat_missing_data\s*=\s*"missing"/);
+});
 
 test('reader keeps the operation allowlist, deadlines and single attempt unchanged', async () => {
   const diagnostics = [];

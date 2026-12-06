@@ -42,9 +42,11 @@ import { FinanceOtpModule } from '../otp/finance-otp.module';
 import { ManualKycController } from './manual-kyc/manual-kyc.controller';
 import { ManualKycService } from './manual-kyc/manual-kyc.service';
 import { ManualKycRepository } from './manual-kyc/manual-kyc.repository';
+import { FinancialStatementsModule } from './financial-statements/financial-statements.module';
 
 @Module({
   imports: [
+    FinancialStatementsModule,
     FinanceOtpModule,
     AccountLifecycleModule,
     StoreManagementModule,
@@ -74,7 +76,15 @@ import { ManualKycRepository } from './manual-kyc/manual-kyc.repository';
     VehiclesModule,
     PaymentsModule,
   ],
-  controllers: [AdminController, AdminAnalyticsController, AdminVehiclesController, AdminPaymentsController, AdminDirectPayoutController, AdminFinanceOtpController, ManualKycController],
+  controllers: [
+    AdminController,
+    AdminAnalyticsController,
+    AdminVehiclesController,
+    AdminPaymentsController,
+    AdminDirectPayoutController,
+    AdminFinanceOtpController,
+    ManualKycController,
+  ],
   providers: [
     ManualKycService,
     ManualKycRepository,

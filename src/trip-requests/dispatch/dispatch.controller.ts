@@ -1,9 +1,10 @@
-import { Body, Controller, Get, Header, Param, ParseUUIDPipe, Post, Put, Request } from '@nestjs/common';
+import { Body, Controller, Get, Header, Param, ParseUUIDPipe, Post, Put, Query, Request } from '@nestjs/common';
 import { Auth } from '../../auth/decorators/auth.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { SensitiveThrottle } from '../../common/decorators/sensitive-throttle.decorator';
 import { UserRole } from '../../users/entities/user.entity';
 import { DriverDispatchService } from './dispatch.service';
+import { DemandZonesQueryDto } from './demand-zones.dto';
 import { RequestDispatchEventDto, DispatchResponseDto, DriverPositionDto, DriverPresenceDto, NotificationCapabilityDto, NotificationReceiptDto } from './dispatch.dto';
 
 @Controller('driver-dispatch')
@@ -43,6 +44,15 @@ export class DriverDispatchController {
   @SensitiveThrottle(6, 60000)
   position(@Request() req: { user: { userId: string } }, @Body() body: DriverPositionDto) {
     return this.dispatch.recordPosition(req.user.userId, body);
+  }
+
+  /** Aggregated zones where passengers are ordering; approaching one brings its orders within reach. */
+  @Get('demand-zones')
+  @Roles(UserRole.DRIVER)
+  @SensitiveThrottle(12, 60000)
+  @Header('Cache-Control', 'private, no-store')
+  demandZones(@Request() req: { user: { userId: string } }, @Query() query: DemandZonesQueryDto) {
+    return this.dispatch.demandZones(req.user.userId, query);
   }
 
   @Get('offers/:id')

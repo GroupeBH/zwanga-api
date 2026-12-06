@@ -1,4 +1,6 @@
 import { SequentialDispatchService } from './sequential-dispatch.service';
+import { driverDemandZones } from './demand-zones';
+import { claimApproachSearch } from './approach-dispatch';
 import { REQUEST_DISPATCH_PRIORITY_SQL } from './dispatch-scheduling-policy';
 import { requestVehicleTypes } from '../request-vehicle-types';
 import { REQUEST_RESPONSE_MS } from './sequential-policy';
@@ -47,6 +49,7 @@ interface DispatchOffer {
 export class DriverDispatchService {
   private readonly logger = new Logger(DriverDispatchService.name);
   private ticking = false;
+  private approachWarnedUntil = 0;
   constructor(private readonly db: DataSource, private readonly config: ConfigService,
     private readonly notifications: NotificationService,
     @Optional() private readonly rideChanges?: RideAlertChanges,
@@ -147,9 +150,31 @@ export class DriverDispatchService {
       return previous?.discoveryEnabled !== false && recordedAt.getTime() >= freshSince &&
         (!previous || new Date(previous.updatedAt).getTime() < freshSince);
     });
-    // Ordinary GPS updates never trigger another geographic matching search.
-    if (newlyLocated) await this.sequential?.driverAvailable(driverId);
+    // Ordinary GPS updates never trigger another geographic matching search;
+    // only a newly located driver or one who moved to another area does.
+    const approached = await this.approached(driverId);
+    if (newlyLocated || approached) await this.sequential?.driverAvailable(driverId);
     return this.status(driverId);
+  }
+
+  /** Hint only. A failure (including a not yet migrated column during a rolling
+   * deployment) must never reject the position update; the dispatch cron remains. */
+  private async approached(driverId: string): Promise<boolean> {
+    if (!this.sequential) return false;
+    try { return await claimApproachSearch(this.db, driverId); }
+    catch (error) {
+      if (Date.now() >= this.approachWarnedUntil) {
+        this.approachWarnedUntil = Date.now() + 60_000;
+        this.logger.warn(`Approach search skipped: ${error instanceof Error ? error.message : 'unknown error'}`);
+      }
+      return false;
+    }
+  }
+
+  demandZones(driverId: string, query: { latitude?: number; longitude?: number }) {
+    return driverDemandZones(this.db.manager, driverId,
+      query.latitude === undefined || query.longitude === undefined ? undefined
+        : { latitude: query.latitude, longitude: query.longitude });
   }
 
   async registerNotifications(userId: string, version = 1) {
@@ -196,7 +221,8 @@ export class DriverDispatchService {
         [driverId, vehicle.id, body.seats, body.longitude, body.latitude, this.presenceSeconds, randomUUID()]);
       return true;
     });
-    if (newlyAvailable) await this.sequential?.driverAvailable(driverId);
+    const approached = await this.approached(driverId);
+    if (newlyAvailable || approached) await this.sequential?.driverAvailable(driverId);
     return this.status(driverId);
   }
 

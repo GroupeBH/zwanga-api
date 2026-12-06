@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
 import { IsolatedPostgres } from '../../test/isolated-postgres';
+import { bookingCreationFixture } from '../../test/booking-creation-fixture';
 import { typeOrmEntities } from '../database/entities';
 import { AddDriverDispatch1780000048000 } from '../database/migrations/1780000048000-AddDriverDispatch';
 import { BroadcastDriverRequests1780000074000 } from '../database/migrations/1780000074000-BroadcastDriverRequests';
@@ -67,6 +68,7 @@ const bin = process.env.DISPATCH_TEST_POSTGRES_BIN;
         await runner.release();
       }
       bookings = Object.assign(Object.create(BookingsService.prototype), {
+        ...bookingCreationFixture(db),
         bookingRepository: db.getRepository(Booking),
         tripRepository: db.getRepository(Trip),
         userRepository: db.getRepository(User),

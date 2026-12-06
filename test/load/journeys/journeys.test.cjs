@@ -95,15 +95,26 @@ test('250 comparison CLI is plan-only without explicit local execution', () => {
   }
 });
 
-test('500 mixed changes only driver behavior, never workload or safety gates', () => {
-  const baseline = profile('stage-500'), mixed = profile('stage-500-mixed');
+for (const trips of [100, 500, 1000]) test(`${trips} mixed changes only driver behavior, never workload or safety gates`, () => {
+  const baseline = profile(`stage-${trips}`), mixed = profile(`stage-${trips}-mixed`);
   const { name: a, behavior: b, ...original } = baseline;
   const { name: c, behavior: d, ...comparison } = mixed;
   assert.deepEqual(comparison, original);
   assert.equal(d, 'mixed');
-  const plan = JSON.parse(execFileSync(process.execPath, [join(__dirname, 'run.cjs'), 'stage-500-mixed'], { encoding: 'utf8' }));
-  assert.equal(plan.totalSockets, 3000); assert.equal(plan.gpsUpdatesPerSecond, 200);
+  const plan = JSON.parse(execFileSync(process.execPath, [join(__dirname, 'run.cjs'), `stage-${trips}-mixed`], { encoding: 'utf8' }));
+  assert.equal(plan.totalSockets, trips * 6); assert.equal(plan.gpsUpdatesPerSecond, trips * .4);
   assert.equal(plan.targetPolicy, 'fresh-local-resources-only'); assert.equal(plan.capacityValidated, false);
+});
+
+test('1000 mixed requires four replicas and six GiB of free host memory', () => {
+  const p = profile('stage-1000-mixed');
+  const { requiredFreeGiB, evaluatePreflight } = require('./local-preflight.cjs');
+  assert.equal(p.replicas, 4);
+  assert.equal(requiredFreeGiB(p), 6);
+  const facts = { freeGiB: 5.99, node: '24.22.1', requiredNode: '24.22.1',
+    buildPresent: true, dependenciesPresent: true, postgresBinariesPresent: true, redisAvailable: true };
+  assert.deepEqual(evaluatePreflight(p, facts).blockers, ['insufficient_free_memory']);
+  assert.equal(evaluatePreflight(p, { ...facts, freeGiB: 6 }).passed, true);
 });
 test('explicit 500 three-API comparison changes topology only, never offered load or safety gates', () => {
   const { name: a, replicas: baselineReplicas, ...baseline } = profile('stage-500-mixed');

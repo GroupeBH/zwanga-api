@@ -1,4 +1,7 @@
 import { BookingsService } from './bookings.service';
+import { CreateBookingService } from './commands/create-booking.service';
+import { BookingCreationLocationService } from './booking-creation-location.service';
+import { TypeOrmBookingCreationRepository } from './repositories/typeorm-booking-creation.repository';
 import { Trip, TripStatus } from '../trips/entities/trip.entity';
 import { User } from '../users/entities/user.entity';
 import { TripPaymentMode } from '../payments/enums/trip-payment-mode.enum';
@@ -44,6 +47,7 @@ function fixture() {
     tripRequestId: null,
   } as unknown as Trip;
   const manager = {
+    save: jest.fn(async (booking: Booking) => ({ ...booking, id: 'booking' })),
     query: jest.fn(),
     findOne: jest.fn((entity: unknown) =>
       Promise.resolve(
@@ -70,21 +74,9 @@ function fixture() {
       findOne: jest.fn().mockResolvedValue(null),
       create: jest.fn((v: Partial<Booking>) => v),
     },
-    ensurePassengerKycForExtraSeats: jest.fn(),
-    ensurePassengerKycApprovedForTrip: jest.fn(),
-    calculateAvailableSeatsFromAcceptedBookings: jest.fn(() => 3),
-    calculateBookingPaymentAmount: jest.fn(() => 3000),
-    getTripPaymentCurrency: jest.fn(() => 'CDF'),
-    applyFirstTripSubsidyPolicy: jest.fn(),
-    saveBookingWithFirstTripSubsidyRaceFallback: jest.fn((b: Booking) =>
-      Promise.resolve({
-        ...b,
-        id: 'booking',
-      }),
-    ),
     cacheService: { del: jest.fn() },
-    geocodeAddressToPoint: jest.fn().mockResolvedValue(point(0.01, 15.05)),
     googleMapsService: {
+      geocode: jest.fn().mockResolvedValue({ lat: 0.01, lng: 15.05, formattedAddress: 'Synthetic', locationType: 'ROOFTOP' }),
       getDirections: jest.fn().mockResolvedValue({
         status: 'OK',
         routes: [
@@ -107,7 +99,12 @@ function fixture() {
     },
   };
   const instance = Object.create(BookingsService.prototype) as BookingsService;
-  Object.assign(instance, mocks);
+  const creationRepository = new TypeOrmBookingCreationRepository(mocks.bookingRepository as any, repository as any, {} as any);
+  Object.assign(instance, mocks, {
+    creationRepository,
+    creation: new CreateBookingService(creationRepository,
+      new BookingCreationLocationService(mocks.googleMapsService as any), { get: () => undefined } as any, {} as any),
+  });
   const create: BookingsService['create'] = (
     passengerId,
     dto,
@@ -138,7 +135,7 @@ describe('BookingsService pickup rule before side effects', () => {
         response: { code: 'BOOKING_PICKUP_OFF_ROUTE' },
       });
       expect(f.service.bookingRepository.create).not.toHaveBeenCalled();
-      expect(f.service.applyFirstTripSubsidyPolicy).not.toHaveBeenCalled();
+      expect(f.manager.save).not.toHaveBeenCalled();
       expect(f.repository.manager.transaction).not.toHaveBeenCalled();
       expect(f.service.cacheService.del).not.toHaveBeenCalled();
       expect(f.trip.availableSeats).toBe(3);
@@ -153,7 +150,7 @@ describe('BookingsService pickup rule before side effects', () => {
         passengerOrigin: 'Point manuel de test',
       }),
     ).rejects.toMatchObject({ response: { code: 'BOOKING_PICKUP_OFF_ROUTE' } });
-    expect(f.service.geocodeAddressToPoint).toHaveBeenCalled();
+    expect(f.service.googleMapsService.geocode).toHaveBeenCalled();
     expect(f.service.bookingRepository.create).not.toHaveBeenCalled();
   });
   it('checks a shared offer before selection, seats and price agreement are written', async () => {
@@ -183,9 +180,7 @@ describe('BookingsService pickup rule before side effects', () => {
       paymentMode: 'cash',
       grossPaymentAmount: 3000,
     });
-    expect(
-      f.service.saveBookingWithFirstTripSubsidyRaceFallback,
-    ).toHaveBeenCalledTimes(1);
+    expect(f.manager.save).toHaveBeenCalledTimes(1);
     expect(
       f.service.googleMapsService.getDirections.mock.invocationCallOrder[0],
     ).toBeLessThan(
@@ -200,9 +195,7 @@ describe('BookingsService pickup rule before side effects', () => {
     await expect(f.service.create('passenger', f.dto)).rejects.toThrow(
       'L’itinéraire a changé',
     );
-    expect(
-      f.service.saveBookingWithFirstTripSubsidyRaceFallback,
-    ).not.toHaveBeenCalled();
+    expect(f.manager.save).not.toHaveBeenCalled();
   });
   it('does not silently accept a custom point when the directions provider is unavailable', async () => {
     const f = fixture();

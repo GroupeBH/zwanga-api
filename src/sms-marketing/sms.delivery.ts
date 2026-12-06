@@ -1,6 +1,4 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
-import { Cron } from '@nestjs/schedule';
-import { bullJobsEnabled } from '../background-jobs/jobs.config';
 import { EntityManager } from 'typeorm';
 import { randomUUID } from 'node:crypto';
 import { SmsRepository } from './sms.repository';
@@ -421,11 +419,6 @@ export class SmsDeliveryService implements OnModuleDestroy {
         );
       }
     });
-  }
-  @Cron('*/10 * * * * *', { waitForCompletion: true })
-  scheduledTick(): Promise<void> {
-    if (bullJobsEnabled(this.config.env)) return Promise.resolve();
-    return this.tick();
   }
   tick(): Promise<void> {
     if (

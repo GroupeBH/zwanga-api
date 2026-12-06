@@ -1,6 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Cron } from '@nestjs/schedule';
 import { DataSource, EntityManager } from 'typeorm';
 import { UPDATE_CLIENT_ELIGIBLE_SQL } from './app-update.policy';
 import type { UpdateDispatchResult } from './app-update-delivery.service';
@@ -20,7 +19,6 @@ export class AppUpdateDispatchService {
   private readonly logger = new Logger(AppUpdateDispatchService.name);
   private running = false;
   constructor(private readonly db: DataSource, private readonly config: ConfigService) {}
-  @Cron('*/30 * * * * *')
   async enqueueUpdates(releaseId?: string): Promise<UpdateDispatchResult> {
     if (this.config.get<string>('APP_UPDATES_ENABLED') !== 'true') return { state: 'disabled', queued: 0 };
     if (this.running) return { state: 'busy', queued: 0 };

@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { TripsService } from './trips.service';
+import { OngoingTripExpiryModule } from './ongoing-expiry/ongoing-trip-expiry.module';
+import { OngoingTripExpiryScheduler } from './ongoing-expiry/ongoing-trip-expiry.scheduler';
 import { TripsController } from './trips.controller';
 import { TripCoPassengersController } from './trip-co-passengers.controller';
 import { TripCoPassengersService } from './trip-co-passengers.service';
@@ -29,6 +31,7 @@ import {
 
 @Module({
   imports: [
+    OngoingTripExpiryModule,
     TypeOrmModule.forFeature([
       Trip,
       User,
@@ -53,7 +56,7 @@ import {
     WeatherModule,
   ],
   controllers: [TripsController, TripCoPassengersController],
-  providers: [TripsService, TripCoPassengersService],
+  providers: [TripsService, TripCoPassengersService, OngoingTripExpiryScheduler],
   exports: [TripsService],
 })
 export class TripsModule {}

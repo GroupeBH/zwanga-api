@@ -4,7 +4,10 @@ import { Booking, BookingPaymentStatus, BookingStatus } from '../bookings/entiti
 import { TripPaymentMode } from '../payments/enums/trip-payment-mode.enum';
 import { Trip, TripStatus } from '../trips/entities/trip.entity';
 import { BookingsService } from '../bookings/bookings.service';
-import { RideDeclarationsService } from './ride-declarations.service';
+import { AutomaticBoardingService } from '../bookings/progression/automatic-boarding.service';
+import { rideDeclarationsFixture } from '../../test/ride-declarations-fixture';
+import { User } from '../users/entities/user.entity';
+import { KycStatus } from '../users/entities/kyc-document.entity';
 import { RideDeclarationDto } from './ride-declaration.dto';
 
 function harness() {
@@ -16,13 +19,14 @@ function harness() {
     setLock: jest.fn().mockImplementation(() => { locks.push('booking'); return builder; }),
     getOne: jest.fn().mockImplementation(async () => structuredClone(booking)),
   };
-  const repository = { findOneBy: jest.fn().mockImplementation(async () => ({ ...booking })), createQueryBuilder: jest.fn(() => builder) };
+  const repository = { findOne: jest.fn().mockImplementation(async () => ({ ...booking })), createQueryBuilder: jest.fn(() => builder) };
+  const users = { findOne: jest.fn().mockResolvedValue({ kycDocuments: [{ status: KycStatus.APPROVED }] }) };
   const manager = {
     query: jest.fn().mockImplementation(async (_sql, args) => {
       booking.arrivalPrompt = JSON.parse(args[1]); return [];
     }),
     findOne: jest.fn().mockImplementation(async () => { locks.push('trip'); return { ...trip }; }),
-    getRepository: jest.fn(() => repository),
+    getRepository: jest.fn(entity => entity === User ? users : repository),
     update: jest.fn().mockImplementation(async (_entity, _id, patch) => {
       for (const [key, value] of Object.entries(patch)) {
         if (typeof value !== 'function') booking[key] = value;
@@ -32,12 +36,12 @@ function harness() {
     }),
   };
   const db = { getRepository: jest.fn(() => repository), transaction: jest.fn(async fn => fn(manager)) };
-  const bookings = { validateManualRidePassenger: jest.fn(), invalidateManualRideCaches: jest.fn().mockResolvedValue(undefined), finishManualRideEffects: jest.fn() };
+  const bookings = { invalidateManualRideCaches: jest.fn().mockResolvedValue(undefined), finishManualRideEffects: jest.fn() };
   const arrivalAssistance = { latestObservation: jest.fn() };
-  const service = new RideDeclarationsService(db as unknown as DataSource, bookings as unknown as BookingsService, arrivalAssistance as any);
+  const service = rideDeclarationsFixture(db as unknown as DataSource, bookings as unknown as BookingsService, arrivalAssistance as any);
   let sequence = 0;
   const dto = (stage: 'pickup' | 'dropoff' = 'pickup', decision: 'confirm' | 'reject' = 'confirm', actorUserId = 'passenger'): RideDeclarationDto => ({ eventId: `event-${++sequence}`, actorUserId, stage, decision, occurredAt: new Date().toISOString() });
-  return { booking, trip, locks, manager, bookings, service, dto, arrivalAssistance };
+  return { booking, trip, locks, manager, bookings, users, service, dto, arrivalAssistance };
 }
 
 describe('manual ride transaction', () => {
@@ -135,8 +139,9 @@ describe('manual ride transaction', () => {
   });
   it('validates identity before either actor can record pickup', async () => {
     for (const actor of ['passenger', 'driver']) {
-      const h = harness(); h.bookings.validateManualRidePassenger.mockRejectedValueOnce(new ForbiddenException());
-      await expect(h.service.declare('booking', actor, h.dto('pickup', 'confirm', actor))).rejects.toBeInstanceOf(ForbiddenException);
+      const h = harness(); h.trip.requiresPassengerKyc = true; h.users.findOne.mockResolvedValueOnce(null);
+      await expect(h.service.declare('booking', actor, h.dto('pickup', 'confirm', actor)))
+        .rejects.toMatchObject({ response: { code: 'PASSENGER_KYC_REQUIRED' } });
       expect(h.manager.update).not.toHaveBeenCalled();
     }
   });
@@ -255,12 +260,12 @@ describe('request-origin manual confirmations', () => {
     expect(h.manager.update).not.toHaveBeenCalled();
   });
   it('driver arrival requires boarding and unlocks payment without changing the amount', async () => {
-    const h = harness(); h.trip.tripRequestId = 'request';
+    const h = harness(); h.trip.tripRequestId = 'request'; h.trip.requiresPassengerKyc = true;
     h.booking.paymentMode = TripPaymentMode.ELECTRONIC; h.booking.paymentStatus = BookingPaymentStatus.PENDING; h.booking.paymentAmount = 5000;
     await expect(h.service.declare('booking', 'driver', h.dto('dropoff', 'confirm', 'driver')))
       .rejects.toMatchObject({ response: { code: 'RIDE_PICKUP_REQUIRED' } });
     await h.service.declare('booking', 'driver', h.dto('pickup', 'confirm', 'driver'));
-    expect(h.bookings.validateManualRidePassenger).toHaveBeenCalledTimes(1);
+    expect(h.users.findOne).toHaveBeenCalledTimes(1);
     await h.service.declare('booking', 'driver', h.dto('dropoff', 'confirm', 'driver'));
     expect(h.booking.status).toBe(BookingStatus.COMPLETED);
     const service = Object.create(BookingsService.prototype) as BookingsService;
@@ -281,8 +286,9 @@ describe('request-origin manual confirmations', () => {
     expect((await disputed.service.declare('booking', 'driver', disputed.dto('pickup', 'confirm', 'driver'))).pickup.status).toBe('disputed');
     expect(disputed.booking.pickedUp).toBe(false);
     const h = harness(); h.trip.tripRequestId = 'request';
-    h.bookings.validateManualRidePassenger.mockRejectedValueOnce(new ForbiddenException());
-    await expect(h.service.declare('booking', 'driver', h.dto('pickup', 'confirm', 'driver'))).rejects.toBeInstanceOf(ForbiddenException);
+    h.trip.requiresPassengerKyc = true; h.users.findOne.mockResolvedValueOnce(null);
+    await expect(h.service.declare('booking', 'driver', h.dto('pickup', 'confirm', 'driver')))
+      .rejects.toMatchObject({ response: { code: 'PASSENGER_KYC_REQUIRED' } });
     await expect(h.service.declare('booking', 'driver', { ...h.dto('pickup', 'confirm', 'driver'), occurredAt: new Date(Date.now() - 73 * 3600_000).toISOString() }))
       .rejects.toMatchObject({ response: { code: 'RIDE_EVENT_TIME' } });
     h.trip.status = TripStatus.CANCELLED;
@@ -297,10 +303,10 @@ describe('request-origin manual confirmations', () => {
     expect(context.bookingRepository.save).not.toHaveBeenCalled();
   });
   it('does not re-evaluate GPS pickup after driver confirmation', async () => {
-    const service = Object.create(BookingsService.prototype) as BookingsService;
+    const service = Object.create(AutomaticBoardingService.prototype) as AutomaticBoardingService;
     await expect(service['tryConfirmAutomaticPickup']({ pickedUp: true, pickedUpConfirmedByPassenger: false,
       pickupDetectionMethod: 'manual_driver_confirmation', status: BookingStatus.ACCEPTED,
-      trip: { status: TripStatus.ACTIVE, tripRequestId: 'request' } } as Booking)).resolves.toBeNull();
+      trip: { status: TripStatus.ACTIVE, tripRequestId: 'request' } } as Booking, jest.fn())).resolves.toBeNull();
   });
 });
 
@@ -395,7 +401,7 @@ describe('durable ride follow-up worker', () => {
       update: jest.fn().mockResolvedValue({ affected: 1 }),
     };
     const bookings = { finishManualRideEffects: jest.fn().mockResolvedValue(undefined) };
-    const service = new RideDeclarationsService({ getRepository: () => repository } as unknown as DataSource, bookings as unknown as BookingsService);
+    const service = rideDeclarationsFixture({ getRepository: () => repository } as unknown as DataSource, bookings as unknown as BookingsService);
     return { repository, bookings, service };
   }
   it('re-reads the queue after claiming and processes pickup before arrival', async () => {

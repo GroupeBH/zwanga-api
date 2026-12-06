@@ -17,12 +17,17 @@ export interface InterruptionFareQuote {
   travelledPercentage: number;
 }
 
-/** Money is rounded once to cents; ratios are never rounded before multiplication. */
+/** Money is rounded once to cents; ratios are never rounded before multiplication.
+ * `fixedAmount` is the part of both original amounts that does not depend on the
+ * distance (waiting fees already charged): it is set aside before the distance
+ * ratio and added back unchanged, so an interruption never discounts it.
+ */
 export function calculateInterruptionFare(
   originalAmount: number,
   originalPassengerAmount: number,
   plannedDistanceMeters: number,
   travelledDistanceMeters: number,
+  fixedAmount = 0,
 ) {
   if (
     ![
@@ -30,14 +35,33 @@ export function calculateInterruptionFare(
       originalPassengerAmount,
       plannedDistanceMeters,
       travelledDistanceMeters,
+      fixedAmount,
     ].every(Number.isFinite) ||
     originalAmount < 0 ||
     originalPassengerAmount < 0 ||
     originalPassengerAmount > originalAmount ||
     plannedDistanceMeters <= 0 ||
-    travelledDistanceMeters < 0
+    travelledDistanceMeters < 0 ||
+    fixedAmount < 0 ||
+    fixedAmount > originalPassengerAmount
   ) {
     throw new Error('Invalid interruption fare inputs');
+  }
+  if (fixedAmount > 0) {
+    const distanceFare = calculateInterruptionFare(
+      originalAmount - fixedAmount,
+      originalPassengerAmount - fixedAmount,
+      plannedDistanceMeters,
+      travelledDistanceMeters,
+    );
+    return {
+      ...distanceFare,
+      originalAmount,
+      originalPassengerAmount,
+      finalAmount: distanceFare.finalAmount + fixedAmount,
+      passengerAmount: distanceFare.passengerAmount + fixedAmount,
+      minimumAmount: distanceFare.minimumAmount + fixedAmount,
+    };
   }
   const travelled = Math.min(travelledDistanceMeters, plannedDistanceMeters);
   const ratio = travelled / plannedDistanceMeters;

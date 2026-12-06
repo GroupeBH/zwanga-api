@@ -639,7 +639,7 @@ export class TripsService {
     if (!viewerId) throw new ForbiddenException('Accès à ce trajet refusé.');
     const access = await this.tripRepository.findOne({ where: { id },
       select: { id: true, driverId: true, isPrivate: true, status: true,
-        departureDate: true, startedAt: true,
+        departureDate: true, startedAt: true, expiredAt: true, expirationReason: true,
         bookings: { id: true, passengerId: true, status: true } }, relations: ['bookings'] });
     if (!access) throw new NotFoundException('Trajet introuvable.');
     if (access.isPrivate && access.driverId !== viewerId &&
@@ -1068,6 +1068,9 @@ export class TripsService {
       );
       throw new NotFoundException('Trajet non trouvé');
     }
+    if (trip.status === TripStatus.EXPIRED || updateTripDto.status === TripStatus.EXPIRED) {
+      throw new BadRequestException('Un trajet expiré ne peut pas être modifié. L’expiration est réservée au traitement automatique.');
+    }
     const updateSnapshot = this.getTripUpdateSnapshot(trip);
     const beforeUpdate = { ...trip };
 
@@ -1406,7 +1409,7 @@ export class TripsService {
       );
     }
 
-    if (trip.status === TripStatus.COMPLETED) {
+    if ([TripStatus.COMPLETED, TripStatus.EXPIRED].includes(trip.status)) {
       throw new BadRequestException(
         'Vous ne pouvez pas annuler un trajet déjà terminé',
       );

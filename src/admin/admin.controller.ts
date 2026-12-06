@@ -672,7 +672,8 @@ export class AdminController {
   @Get('trips')
   @ApiAdminListQuery(['createdAt', 'updatedAt', 'departureDate', 'completedAt', 'status', 'pricePerSeat', 'departureLocation', 'arrivalLocation'])
   @ApiQuery({ name: 'search', required: false, type: String, description: 'Trip ID, route, driver name or phone (max 160 characters)' })
-  @ApiQuery({ name: 'status', required: false, enum: ['upcoming', 'ongoing', 'completed', 'cancelled', 'all'] })
+  @ApiQuery({ name: 'status', required: false, enum: ['upcoming', 'ongoing', 'completed', 'cancelled', 'expired', 'all'] })
+  @ApiQuery({ name: 'lifecycleStatus', required: false, enum: ['upcoming', 'ongoing', 'completed', 'cancelled', 'expired', 'all'], description: 'Admin display state, applied before pagination. Expired: persisted expiration or upcoming departure older than two hours.' })
   @Auth()
   @Roles(UserRole.ADMIN)
   @SensitiveThrottle(30, 60000) // 30 requests per minute per IP
@@ -685,8 +686,9 @@ export class AdminController {
     @Query('from') from?: string,
     @Query('to') to?: string,
     @Query('sort') sort?: string,
+    @Query('lifecycleStatus') lifecycleStatus?: string,
   ) {
-    return this.adminService.getAllTrips(page, limit, { search, status, from, to, sort });
+    return this.adminService.getAllTrips(page, limit, { search, status, from, to, sort, lifecycleStatus });
   }
 
   @Get('trips/:tripId/statement')

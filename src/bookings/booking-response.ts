@@ -126,7 +126,7 @@ export function bookingResponse(
   return {
     ...scalars(
       source,
-      'id tripId passengerId numberOfSeats passengerOrigin passengerOriginReference passengerDestination passengerDestinationReference status paymentStatus paymentAmount proposedPricePerSeat grossPaymentAmount originalPaymentAmount firstTripSubsidyApplied passengerPaymentRate zwangaSubsidyAmount plannedDistanceMeters travelledDistanceMeters pricePerKilometer fareAdjustmentAmount fareAdjustedAt interruptionFareLocked paymentCurrency paymentMode mixedTokenAmount mixedTokenQuantity mixedPaymentAt paymentReference paymentTransactionId paidAt rejectionReason acceptedAt cancelledAt noShowDetectedAt noShowReason noShowDriverDistanceMeters boardingUncertainDetectedAt boardingUncertainReason boardingUncertainDriverDistanceMeters pickupDetectionMethod pickedUp pickedUpAt pickedUpConfirmedByPassenger pickedUpConfirmedAt droppedOff droppedOffAt droppedOffConfirmedByPassenger droppedOffConfirmedAt dropoffDetectionMethod driverPickupArrivedAt passengerDestinationApproachNotifiedAt cashReceivedAt cashReceivedAmount cashReceivedByDriverId tokenCashFallbackAt createdAt updatedAt',
+      'id tripId passengerId numberOfSeats passengerOrigin passengerOriginReference passengerDestination passengerDestinationReference status paymentStatus paymentAmount proposedPricePerSeat grossPaymentAmount originalPaymentAmount firstTripSubsidyApplied passengerPaymentRate zwangaSubsidyAmount plannedDistanceMeters travelledDistanceMeters pricePerKilometer fareAdjustmentAmount fareAdjustedAt interruptionFareLocked waitingFeeAmount paymentCurrency paymentMode mixedTokenAmount mixedTokenQuantity mixedPaymentAt paymentReference paymentTransactionId paidAt rejectionReason acceptedAt cancelledAt noShowDetectedAt noShowReason noShowDriverDistanceMeters boardingUncertainDetectedAt boardingUncertainReason boardingUncertainDriverDistanceMeters pickupDetectionMethod pickedUp pickedUpAt pickedUpConfirmedByPassenger pickedUpConfirmedAt droppedOff droppedOffAt droppedOffConfirmedByPassenger droppedOffConfirmedAt dropoffDetectionMethod driverPickupArrivedAt passengerDestinationApproachNotifiedAt cashReceivedAt cashReceivedAmount cashReceivedByDriverId tokenCashFallbackAt createdAt updatedAt',
     ),
     id: access.id,
     tripId: access.tripId,
@@ -160,7 +160,7 @@ export function bookingResponse(
       ? {
           ...scalars(
             trip,
-            'id driverId vehicleId departureLocation departureReference arrivalLocation arrivalReference departureDate estimatedArrivalDate totalSeats availableSeats pricePerSeat isFree requiresPassengerKyc description status isPrivate tripRequestId startedAt completedAt createdAt updatedAt estimatedDurationSeconds previewArrivalDate arrivalEstimateSource paymentModesExplicit',
+            'id driverId vehicleId departureLocation departureReference arrivalLocation arrivalReference departureDate estimatedArrivalDate totalSeats availableSeats pricePerSeat isFree requiresPassengerKyc description status isPrivate tripRequestId startedAt completedAt expiredAt expirationReason createdAt updatedAt estimatedDurationSeconds previewArrivalDate arrivalEstimateSource paymentModesExplicit',
           ),
           id: access.tripId,
           driverId: access.driverId,

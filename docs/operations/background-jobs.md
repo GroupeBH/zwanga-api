@@ -1,4 +1,4 @@
-# BullMQ : worker SMS marketing et archivage KYC
+# BullMQ : worker SMS marketing, archivage KYC, noms de profil et annonces de mise à jour
 
 Préparation du 27 novembre 2026. **Aucun déploiement ni apply effectué.**
 BullMQ `6.7.10` et ioredis `6.1.0` sont verrouillés dans npm. Le client `redis`
@@ -6,15 +6,60 @@ historique du cache, du tracking et des OTP n'est pas remplacé.
 
 ## Périmètre livré
 
+### Expiration des trajets courts en cours (6 décembre 2026)
+
+Le module `trips/ongoing-expiry` ajoute la file `ongoing-trip-expiry-v1`, réveillée
+toutes les cinq minutes. En l'absence de BullMQ, le cron API équivalent reste
+actif ; les baux SQL protègent aussi les exécutions multi-réplicas. Aucun nouveau
+flag d'environnement n'est requis.
+
+- Seuls les trajets `ongoing`, non expirés, dont `departureDate` (départ prévu)
+  est strictement antérieur à maintenant moins 24 heures sont candidats.
+- La distance est la somme des tronçons routiers Google du départ à l'arrivée
+  actuellement enregistrés, en mode conduite, strictement inférieure à 30 000 m.
+  Ce n'est ni une distance à vol d'oiseau, ni la distance GPS réellement parcourue.
+- Vingt candidats au maximum par passage, appels séquentiels bornés à cinq secondes.
+  Les routes longues, inconnues ou en erreur sont revérifiées une heure plus tard.
+  Un bail abandonné devient récupérable après dix minutes. Une erreur fait échouer
+  le job pour le monitoring, sans empêcher le traitement des autres candidats.
+- La transaction revérifie le statut, les dates, le bail et les points du trajet.
+  Elle inscrit `expired`, `expiredAt`, `expirationReason` et la distance constatée,
+  expire les réservations non déposées et la demande associée encore sélectionnée.
+  Les notifications `trip_expired` vont dans l'outbox SQL dans la même transaction.
+- Aucune validation de dépose, aucun `completedAt`, recalcul de prix, encaissement,
+  remboursement ou règlement conducteur n'est déclenché. Les arrivées/paiements
+  déjà enregistrés restent intacts ; un paiement antérieur en attente reste un
+  dossier à régulariser, pas un remboursement automatique.
+- Les triggers SQL empêchent une ancienne sauvegarde GPS de rouvrir le trajet ou
+  les réservations expirées. L'historique et le filtre admin incluent `expired`.
+  L'activité mobile et l'autorisation lisent SQL ; les listes de lecture mises
+  en cache peuvent conserver leur ancienne projection jusqu'à leur TTL habituel.
+
+Déploiement : migration `1780000155000` d'abord, puis API et worker de la même
+version. Le worker doit recevoir le paramètre SSM existant `GOOGLE_MAPS_API_KEY` ;
+le plan Terraform ajoute cette référence et les alarmes de la nouvelle file.
+Ne pas ouvrir le service Google sans clé ou en autorisant un repli à vol d'oiseau.
+Valider le rendu `expired` sur les versions mobile/admin avant activation en
+production. Les triggers de cette migration ne sont pas créés par `synchronize`.
+Le retour arrière refuse de supprimer l'audit si des expirations existent.
+
+Coût : pas de nouveau worker ni de Redis ; appels Directions et deux alarmes
+CloudWatch supplémentaires. Surveiller le quota Google, `FailedJobs`,
+`OldestWaitingSeconds` et le journal agrégé `ongoing_trip_expiry_sweep`.
+
+### Autres traitements
+
 | Traitement | Avant | Avec `BULLMQ_ENABLED=true` sur les API |
 | --- | --- | --- |
 | Relève des campagnes SMS | Cron API toutes les 10 s | Scheduler `sms-marketing-v1`, worker séparé |
 | Archivage et purge des preuves KYC | Cron API chaque minute | Scheduler `kyc-evidence-v1`, worker séparé |
+| Vérification des noms de profil | Cron API chaque minute, actif après migration et déploiement | Scheduler `profile-name-review-v1`, lots de 100 ; aucun paramètre d'activation dédié |
+| Analyse des annonces de mises à jour | Cron API toutes les 30 s | Scheduler `app-updates-v1`, worker séparé ; conserve `APP_UPDATES_ENABLED` de l'API |
 | GPS, dispatch, progression/embarquement/dépose, alertes de trajet | Traitements actuels | Inchangés |
 | Paiements, portefeuilles, recouvrement, OTP | Traitements actuels | Inchangés |
-| Stores, campagnes push, autres maintenances | Cron actuels | Pas encore migrés |
+| Imports stores, campagnes push, autres maintenances | Cron actuels | Pas encore migrés |
 
-La première étape déplace réellement ces deux consommateurs hors des API. Elle
+La première étape déplace réellement ces consommateurs hors des API. Elle
 ne remplace pas toutes les files PostgreSQL par des jobs Redis. Une migration
 ultérieure des autres cron demande sa propre recette métier et de concurrence.
 
@@ -26,11 +71,11 @@ aucun gateway WebSocket et aucun autre cron. Le seul endpoint est
 
 - Les intentions SMS, budgets globaux, autorisations, désinscriptions et baux restent
   en PostgreSQL. KYC conserve ses révisions, baux, tentatives et purges. Aucune
-  nouvelle migration SQL pour BullMQ ; les migrations SMS/KYC existantes doivent
-  être appliquées avant démarrage.
+  nouvelle migration SQL pour le moteur BullMQ lui-même ; les migrations métier
+  SMS/KYC et `1780000151000-ProfileNameReview` doivent être appliquées avant démarrage.
 - Redis contient uniquement `{version:1}` : pas de téléphone, texte, URL signée,
-  jeton, document ou information personnelle. Deux files séparées empêchent une
-  capture KYC longue de bloquer les SMS.
+  jeton, document ou information personnelle. Les quatre files séparées empêchent une
+  capture KYC longue de bloquer les SMS, la revue des noms ou les annonces de mise à jour.
 - `upsertJobScheduler` avec identifiants stables ; concurrence locale **et globale**
   de 1 par file, y compris pendant un rolling deployment. Pool SQL limité à 3 par
   worker (jusqu'à 12 connexions pour 2 workers en rolling à 200 %).
@@ -70,8 +115,12 @@ alors aucune connexion BullMQ. Pour un environnement de recette isolé :
    Ne pas recopier les identifiants de production.
 3. `npm run build`, puis `npm run start:jobs` dans un processus séparé. Ne pas lancer
    le worker depuis PM2/API automatiquement. Vérifier sa santé locale.
-4. Redémarrer ensuite les API de recette avec `BULLMQ_ENABLED=true`. Les deux seuls
+4. Redémarrer ensuite les API de recette avec `BULLMQ_ENABLED=true`. Les quatre seuls
    cron concernés sont neutralisés. Les autres continuent.
+
+Les rappels de nom sont actifs après migration et déploiement, sans variable
+d'environnement dédiée. Leur émission reste assurée par la file de notifications PostgreSQL de
+l'API ; BullMQ ne fait que déclencher l'analyse. Voir [la procédure dédiée](profile-name-review.md).
 
 Le préfixe des schedulers est celui du worker ; il doit être identique entre ses
 réplicas et distinct entre environnements. Ne pas utiliser `keyPrefix` d'ioredis.
@@ -127,15 +176,15 @@ vérifier séparément la clôture de cet incident avant la mise en production.
    ne change jamais le dimensionnement. La CI bloque si le flag API est déjà true
    alors que le worker manque/est arrêté, ou si le déploiement worker échoue/rollback.
 4. Après épinglage, passer `background_jobs_desired_count=1` via un nouveau plan
-   complet relu, toujours flag API false. Surveiller SQL, heartbeat et les deux
-   files. Les baux SQL protègent le court chevauchement avec les cron API ; ne pas
+   complet relu, toujours flag API false. Surveiller SQL, heartbeat et les métriques
+   des files. Les baux SQL protègent le court chevauchement avec les cron API ; ne pas
    profiter de cette phase pour lancer une campagne de masse.
 5. Vérifier les permissions S3, le proxy privé, le Sender ID, les migrations et
    la recette SMS synthétique/Didit avant toute campagne réelle. Ne pas désactiver
    les contrôles métier pour obtenir une santé verte.
 6. Passer `enable_background_jobs=true` via plan revu, puis redéployer les API.
-   SSM n'est relu qu'au démarrage des conteneurs. Vérifier qu'aucun cron SMS/KYC API
-   ne consomme plus et surveiller au moins 30 minutes.
+   SSM n'est relu qu'au démarrage des conteneurs. Vérifier qu'aucun des quatre cron API
+   couverts ne consomme encore et surveiller au moins 30 minutes.
 
 Ne pas réutiliser le profil de préparation lors d'une application ultérieure après
 la bascule : il contient volontairement desired=0/enable=false. Reporter la décision
@@ -148,7 +197,7 @@ Ne pas importer les paramètres BullMQ de production dans staging.
 ## Surveillance et retour arrière
 
 Heartbeat/health mesurent l'orchestrateur, **pas** la livraison SMS ou la qualité KYC.
-Les alarmes `WaitingJobs`/`OldestWaitingSeconds` portent sur les signaux BullMQ,
+Les alarmes `OldestWaitingSeconds`/`FailedJobs` portent sur les signaux BullMQ des quatre files,
 pas le stock des campagnes et archives en PostgreSQL. Examiner aussi les compteurs
 et erreurs métier existants dans l'admin et les logs. Les erreurs métier déjà
 traitées par les services restent dans SQL/logs et ne font pas forcément échouer
@@ -296,7 +345,7 @@ jetables qu'il crée sont arrêtés/nettoyés à la fin normale de la recette.
 PowerShell, depuis le backend :
 
 ```powershell
-npm.cmd run build
+node --max-old-space-size=1536 node_modules/typescript/bin/tsc -p tsconfig.build.json --outDir tmp/jobs-e2e/backend-dist --incremental false
 node --max-old-space-size=512 test/jobs-e2e/build-admin.cjs
 $env:AUDIT_TEST_POSTGRES_BIN = 'C:\Program Files\PostgreSQL\18\bin'
 # Adapter à un Chromium installé ; ne pas utiliser le profil personnel du navigateur.
@@ -305,9 +354,11 @@ npm.cmd run test:jobs:redis
 npm.cmd run test:jobs:e2e
 ```
 
-Sans `JOBS_E2E_CHROME`, le scénario navigateur est **ignoré**, pas validé. Le port
-5201 doit être libre pour le test du processus worker ; aucun programme existant
-n'est arrêté pour le libérer. Ces tests inter-dépôts ne sont pas ajoutés à la CI
+Sans `JOBS_E2E_CHROME`, le scénario navigateur est **ignoré**, pas validé. Le worker
+de test utilise un port de santé éphémère via un préchargement réservé au banc ;
+le contrat de production `127.0.0.1:5201` est toujours vérifié, sans occuper ce
+port ni arrêter le worker local. La compilation séparée ci-dessus ne remplace
+pas le `dist` du backend en cours d'exécution. Ces tests inter-dépôts ne sont pas ajoutés à la CI
 backend seule, qui ne dispose pas nécessairement des deux autres dépôts.
 
 ### Limites explicites
@@ -319,12 +370,27 @@ backend seule, qui ne dispose pas nécessairement des deux autres dépôts.
   le serveur Next complet : login, middleware, CSS global et déploiement non certifiés.
 - Le mobile est testé au niveau JavaScript/hook/API, **pas sur téléphone ni
   émulateur Android/iOS**. Reprendre la recette native sur appareils avant livraison.
-- La fixture d'identité est réduite ; seules les migrations SMS/KYC concernées
+- La fixture d'identité est réduite ; seules les migrations SMS/KYC et de revue des noms concernées
   sont appliquées. Ce test ne remplace pas la répétition de toutes les migrations
   de production, la CI sur la version Node requise ou un test de charge.
 - Ni TLS/KMS/IAM réels, ni Multi-AZ/failover AWS, ni capacité 750/1 000 trajets ne
   sont validés par cette recette. Le fonctionnement des trajets n'est pas déplacé
   vers BullMQ dans cette intégration.
+
+### Reprise du 30 novembre : troisième file et correction du profil
+
+Le scénario interapplications exécute désormais réellement `profile-name-review-v1`,
+en plus des files SMS et KYC. Il vérifie la création d'un unique rappel malgré les
+rejeux, le routage mobile vers `/edit-profile`, le refus HTTP d'un nom fantaisiste
+ou d'un compteur injecté, puis la correction via le vrai `UsersService` et PostgreSQL.
+La correction rend le rappel déjà en attente non distribuable ; le redémarrage
+du worker ne recrée pas de rappel. Aucun push fournisseur n'est envoyé.
+
+Le processus worker compilé doit terminer une tâche sur chacune des trois files,
+exposer seulement sa santé et ses métriques, puis sortir normalement. Les
+conditions navigateur attendent maintenant la création du document HTML après
+navigation, sans masquer les exceptions JavaScript réelles. Résultat du rejeu :
+8 scénarios réussis, aucun ignoré, trois files sans tâche échouée.
 
 Références officielles : [production et noeviction](https://docs.bullmq.io/guide/going-to-production),
 [Job Schedulers](https://docs.bullmq.io/guide/job-schedulers/),

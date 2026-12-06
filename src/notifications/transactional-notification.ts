@@ -10,6 +10,7 @@ export interface TransactionalNotification {
   userId: string;
   title: string;
   body: string;
+  isAutomatic?: boolean;
   data: Record<string, string | number | boolean | null>;
 }
 
@@ -33,7 +34,7 @@ export async function enqueueTransactionalNotifications(
     // TypeORM's recursive partial does not model nullable JSON scalar values.
     data: notification.data as unknown as QueryDeepPartialEntity<Notification>['data'],
     fcmToken: '', // Resolved just before delivery, including after a device change.
-    isAutomatic: false,
+    isAutomatic: notification.isAutomatic ?? false,
     status: NotificationStatus.PENDING,
     errorMessage: null,
   }));

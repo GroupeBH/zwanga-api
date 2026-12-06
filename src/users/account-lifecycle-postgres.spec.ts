@@ -20,6 +20,8 @@ import { TripsService } from '../trips/trips.service';
 import { UsersService } from './users.service';
 import { CanonicalPhoneIdentity1780000119000 } from '../database/migrations/1780000119000-CanonicalPhoneIdentity';
 import { ReserveDeletedAccountPhones1780000144000 } from '../database/migrations/1780000144000-ReserveDeletedAccountPhones';
+import { AccountDeletionPhonePolicy1780000150000 } from '../database/migrations/1780000150000-AccountDeletionPhonePolicy';
+import { saveRegistrationWithPhone } from './registration-phone.policy';
 import { assertPhoneNotDeleted } from './deleted-phone.policy';
 import { assertRequestTarget, requestDriverVisibilitySql } from '../trip-requests/target-driver-policy';
 
@@ -41,6 +43,7 @@ const bin = process.env.ACCOUNT_LIFECYCLE_TEST_POSTGRES_BIN;
     try {
       await new CanonicalPhoneIdentity1780000119000().up(runner);
       await new ReserveDeletedAccountPhones1780000144000().up(runner);
+      await new AccountDeletionPhonePolicy1780000150000().up(runner);
     } finally { await runner.release(); }
     // Dispatch is migration-owned, not an ORM entity. These are its exercised columns.
     await db.query(`CREATE TABLE driver_dispatch_presence ("driverId" uuid PRIMARY KEY, "discoveryEnabled" boolean);
@@ -205,9 +208,14 @@ const bin = process.env.ACCOUNT_LIFECYCLE_TEST_POSTGRES_BIN;
       fileUploadService: { deleteFile: jest.fn() }, logger: { warn: jest.fn(), debug: jest.fn() } });
     await users.deactivateAccount(f.passenger.id);
     expect(await db.manager.findOneByOrFail(User, { id: f.passenger.id })).toMatchObject({ isActive: false, status: 'inactive', firstName: 'Compte', phone: null, deletedAt: expect.any(Date) });
-    await expect(assertPhoneNotDeleted(db.manager, '0890000001')).rejects.toMatchObject({
-      response: { code: 'PHONE_PREVIOUSLY_DELETED' },
-    });
+    await expect(assertPhoneNotDeleted(db.manager, '0890000001')).resolves.toBeUndefined();
+    const repository = db.getRepository(User);
+    const created = await saveRegistrationWithPhone(repository, repository.create({
+      phone: '0890000001', firstName: 'Nouveau', lastName: 'Compte',
+    }));
+    expect(created.id).not.toBe(f.passenger.id);
+    expect(created.isPhoneVerified).toBe(false);
+    expect(await db.manager.count(Booking, { where: { passengerId: created.id } })).toBe(0);
     expect((await db.manager.findOneByOrFail(TripRequest, { id: f.request.id })).status).toBe('cancelled');
     expect(await db.manager.count(Booking)).toBe(1);
   });
@@ -221,6 +229,21 @@ const bin = process.env.ACCOUNT_LIFECYCLE_TEST_POSTGRES_BIN;
       await runner.manager.update(User, f.driver.id, { isActive: false, status: UserStatus.SUSPENDED });
       await runner.commitTransaction(); await assertion;
     } finally { if (runner.isTransactionActive) await runner.rollbackTransaction(); await runner.release(); }
+  });
+  it('does not release a sanctioned phone when self deletion runs after administrative suspension', async () => {
+    const f = await fixture();
+    await db.manager.update(User, f.passenger.id, { phone: '+243890000001' });
+    await lifecycle.deactivate(f.passenger.id, UserStatus.SUSPENDED);
+    const service = Object.assign(Object.create(UsersService.prototype), {
+      accountLifecycle: lifecycle, userRepository: db.getRepository(User),
+      kycDocumentRepository: { find: async () => [] }, fileUploadService: { deleteFile: jest.fn() },
+      logger: { warn: jest.fn(), debug: jest.fn() },
+    });
+    await service.deactivateAccount(f.passenger.id);
+    expect(await db.query('SELECT "deletionSource",phone FROM users WHERE id=$1', [f.passenger.id]))
+      .toEqual([{ deletionSource: 'admin', phone: null }]);
+    await expect(assertPhoneNotDeleted(db.manager, '0890000001')).rejects.toMatchObject({ response: { code: 'PHONE_PREVIOUSLY_DELETED' } });
+    expect(await db.manager.count(Booking)).toBe(1);
   });
   it('hides old disabled owners even before their old resources are retired', async () => {
     const f = await fixture();

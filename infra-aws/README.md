@@ -1,8 +1,9 @@
 # Infrastructure AWS de Zwanga
 
-BullMQ SMS/KYC : infrastructure séparée **opt-in**, procédure et coût additionnel dans
-[le guide worker](../docs/operations/background-jobs.md). Aucun changement des tailles
-API/RDS/cache existantes ; l'activation AWS nécessite un plan revu et un accord de coût.
+BullMQ (SMS, KYC, revue des noms et annonces de mise à jour) : infrastructure séparée
+**opt-in**, procédure et coût additionnel dans le [guide worker](../docs/operations/background-jobs.md).
+Aucun changement des tailles API/RDS/cache existantes ; l'activation AWS nécessite
+un plan revu et un accord de coût.
 
 Ce dossier provisionne l'infrastructure AWS du backend NestJS en Terraform. La variante appliquee ici est la version propre economique : ECS Fargate au lieu d'App Runner, taches ECS en subnets publics sans NAT Gateway, RDS et Redis prives, monitoring AWS natif.
 
@@ -715,6 +716,15 @@ La couche d'observabilite fournit :
 - CloudTrail multi-region avec validation d'integrite, S3 chiffre/versionne et CloudWatch Logs ;
 - alertes de securite CloudTrail : `AccessDenied`, usage root et echecs de connexion console ;
 - tracing X-Ray avec echantillonnage economique.
+
+L'alarme ALB `alb-high-latency` utilise `treat_missing_data = "ignore"` : sans
+requetes, `TargetResponseTime` peut etre absent. L'alarme conserve alors son dernier
+etat, y compris `ALARM`, jusqu'a de nouvelles mesures evaluables. Cela evite les
+emails repetes `INSUFFICIENT_DATA -> OK` dus aux periodes sans trafic, sans modifier
+le seuil ni supprimer les notifications de depassement et de retablissement.
+Cette alarme n'est pas un controle de disponibilite : les alarmes targets unhealthy
+et HTTP 5xx restent distinctes et inchangees. Un etat `OK` conserve sans mesures
+ne prouve pas que l'API repond actuellement.
 
 ## Profil cout economique
 

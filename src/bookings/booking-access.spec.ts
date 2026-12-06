@@ -3,6 +3,8 @@ import type { RideDeclarationsService } from '../ride-declarations/ride-declarat
 import type { Booking } from './entities/booking.entity';
 import { BookingsController } from './bookings.controller';
 import { BookingsService } from './bookings.service';
+import { BookingReadsService } from './queries/booking-reads.service';
+import { TypeOrmBookingReadRepository } from './repositories/typeorm-booking-read.repository';
 
 describe('booking detail participant access', () => {
   const booking = {
@@ -23,6 +25,11 @@ describe('booking detail participant access', () => {
     service = Object.assign(
       Object.create(BookingsService.prototype) as BookingsService,
       {
+        reads: new BookingReadsService(new TypeOrmBookingReadRepository(
+          repository as any, {} as any,
+          { find: jest.fn().mockResolvedValue([]) } as any,
+          { find: jest.fn().mockResolvedValue([]) } as any,
+        ), cache as any),
         bookingRepository: repository,
         cacheService: cache,
         logger: { debug: jest.fn(), warn: jest.fn() },

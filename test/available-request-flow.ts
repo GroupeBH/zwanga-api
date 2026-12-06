@@ -1,4 +1,5 @@
 import { ConfigService } from '@nestjs/config';
+import { bookingCreationFixture } from './booking-creation-fixture';
 import { DataSource } from 'typeorm';
 import { TripRequestsService } from '../src/trip-requests/trip-requests.service';
 import { TripRequest } from '../src/trip-requests/entities/trip-request.entity';
@@ -38,6 +39,7 @@ function serviceFor({ db, dispatch }: Context) {
   const bookings = Object.assign(
     Object.create(BookingsService.prototype) as BookingsService,
     {
+      ...bookingCreationFixture(db),
       bookingRepository: db.getRepository(Booking),
       tripRepository: db.getRepository(Trip),
       userRepository: db.getRepository(User),

@@ -1,21 +1,42 @@
-import { BookingsService } from './bookings.service';
 import { CashReceiptsService } from './cash-receipts.service';
 import { TripsService } from '../trips/trips.service';
 import { BookingStatus } from './entities/booking.entity';
 import { TripStatus } from '../trips/entities/trip.entity';
+import { RideProgressNotificationsService } from './notifications/ride-progress-notifications.service';
 
 describe('arrival wording without changing ride completion rules', () => {
   it('keeps the automatic arrival event payload while updating its visible title and message', async () => {
-    const service: any = Object.create(BookingsService.prototype);
-    service.userRepository = { findOne: jest.fn().mockResolvedValue({ fcmToken: 'synthetic-token' }) };
-    service.notificationService = { sendNotification: jest.fn().mockResolvedValue(true) };
-    service.logger = { error: jest.fn() };
-    await service.notifyDriverAboutAutomaticDropoffConfirmation({ id: 'booking', tripId: 'trip', passengerId: 'passenger',
-      passenger: { firstName: 'Passager', lastName: 'Test' }, trip: { driverId: 'driver' } });
-    expect(service.notificationService.sendNotification).toHaveBeenCalledWith('synthetic-token',
-      'Arrivée à destination confirmée', 'L’arrivée à destination de Passager Test a été confirmée automatiquement par GPS.',
-      { type: 'dropoff_confirmed_automatically', bookingId: 'booking', tripId: 'trip', passengerId: 'passenger', role: 'driver' }, 'driver');
-    expect(service.logger.error).not.toHaveBeenCalled();
+    const notification = {
+      sendNotification: jest.fn().mockResolvedValue(true),
+    };
+    const service = new RideProgressNotificationsService(
+      {
+        findRecipient: jest
+          .fn()
+          .mockResolvedValue({ fcmToken: 'synthetic-token' }),
+      } as any,
+      notification as any,
+    );
+    await service.notifyDriverAboutAutomaticDropoffConfirmation({
+      id: 'booking',
+      tripId: 'trip',
+      passengerId: 'passenger',
+      passenger: { firstName: 'Passager', lastName: 'Test' },
+      trip: { driverId: 'driver' },
+    });
+    expect(notification.sendNotification).toHaveBeenCalledWith(
+      'synthetic-token',
+      'Arrivée à destination confirmée',
+      'L’arrivée à destination de Passager Test a été confirmée automatiquement par GPS.',
+      {
+        type: 'dropoff_confirmed_automatically',
+        bookingId: 'booking',
+        tripId: 'trip',
+        passengerId: 'passenger',
+        role: 'driver',
+      },
+      'driver',
+    );
   });
 
   it('still refuses cash receipt before confirmed arrival, with the new wording', async () => {

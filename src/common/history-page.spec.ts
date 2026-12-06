@@ -61,7 +61,7 @@ describe('bounded ride histories', () => {
     const { query, repository } = fixture();
     await selectTripHistory(repository, 'driver', {});
     expect(query.where).toHaveBeenCalledWith('trip.driverId = :driverId', { driverId: 'driver' });
-    expect(query.andWhere.mock.calls[0][1].closed).toEqual([TripStatus.COMPLETED, TripStatus.CANCELLED]);
+    expect(query.andWhere.mock.calls[0][1].closed).toEqual([TripStatus.COMPLETED, TripStatus.CANCELLED, TripStatus.EXPIRED]);
     expect(query.andWhere.mock.calls[0][1].upcoming).toBe(TripStatus.PENDING);
     expect(query.leftJoin).not.toHaveBeenCalled();
     query.andWhere.mockClear();

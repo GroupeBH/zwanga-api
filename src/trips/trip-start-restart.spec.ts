@@ -111,7 +111,7 @@ it('cannot silently resume a legacy paused ride with a passenger still onboard',
   expect(f.repo.update).not.toHaveBeenCalled();
 });
 
-for (const status of [TripStatus.CANCELLED, TripStatus.COMPLETED]) {
+for (const status of [TripStatus.CANCELLED, TripStatus.COMPLETED, TripStatus.EXPIRED]) {
   it(`never reactivates a ${status} ride`, async () => {
     const f = fixture({ status, startedAt: firstStart });
     await expect(f.start()).rejects.toThrow('Impossible de démarrer');

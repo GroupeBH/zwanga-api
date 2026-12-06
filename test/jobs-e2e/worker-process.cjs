@@ -3,21 +3,26 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const net = require('node:net');
+const { randomUUID } = require('node:crypto');
+const { Queue } = require('bullmq');
+const { Redis } = require('ioredis');
 const { minimalEnvironment } = require('../load/isolation.cjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function workerProcessSmoke(dbOptions, redisUrl, allowHealthPort) {
-  // Fixed production health port: abort if another user's process owns it.
-  await new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.once('error', reject);
-    probe.listen(5201, '127.0.0.1', () => probe.close(resolve));
-  });
+  // Separate build prevents rebuilding/restarting the developer's live API.
+  const entry = path.resolve(
+    __dirname,
+    '../../tmp/jobs-e2e/backend-dist/background-jobs/main.js',
+  );
+  if (!fs.existsSync(entry))
+    throw new Error('Build the isolated worker before the E2E run');
   const directory = fs.mkdtempSync(
     path.join(os.tmpdir(), 'zwanga-jobs-smoke-'),
   );
-  let child;
+  let child, client;
+  const queues = [];
+  const prefix = `jobs-smoke-${randomUUID()}`;
   try {
     if (
       [directory, path.dirname(directory)].some((p) =>
@@ -32,7 +37,7 @@ async function workerProcessSmoke(dbOptions, redisUrl, allowHealthPort) {
         '--max-old-space-size=256',
         '-r',
         path.join(__dirname, 'worker-preload.cjs'),
-        path.resolve(__dirname, '../../dist/background-jobs/main.js'),
+        entry,
       ],
       {
         cwd: directory,
@@ -49,7 +54,7 @@ async function workerProcessSmoke(dbOptions, redisUrl, allowHealthPort) {
           TYPEORM_SYNCHRONIZE: 'false',
           BULLMQ_ENABLED: 'true',
           BULLMQ_REDIS_URL: redisUrl,
-          BULLMQ_PREFIX: 'jobs-process-smoke',
+          BULLMQ_PREFIX: prefix,
           BULLMQ_METRICS_ENVIRONMENT: 'e2e',
           SMS_MARKETING_ENABLED: 'false',
           DIDIT_KYC_ARCHIVE_ENABLED: 'false',
@@ -65,7 +70,18 @@ async function workerProcessSmoke(dbOptions, redisUrl, allowHealthPort) {
     const exited = new Promise((resolve) =>
       child.once('exit', (code) => resolve(code)),
     );
-    allowHealthPort(5201);
+    let healthPort;
+    child.on('message', (message) => {
+      if (
+        message?.type !== 'isolated-health-ready' ||
+        !Number.isInteger(message.port) ||
+        message.port < 1 ||
+        message.port > 65535
+      )
+        return;
+      healthPort = message.port;
+      allowHealthPort(healthPort);
+    });
     let healthy = false;
     for (let i = 0; i < 100; i++) {
       if (launchError || child.exitCode !== null)
@@ -73,7 +89,11 @@ async function workerProcessSmoke(dbOptions, redisUrl, allowHealthPort) {
           'Worker process failed: ' + output.join('').slice(-2200),
         );
       try {
-        const res = await fetch('http://127.0.0.1:5201/health/live', {
+        if (!healthPort) {
+          await sleep(150);
+          continue;
+        }
+        const res = await fetch(`http://127.0.0.1:${healthPort}/health/live`, {
           signal: AbortSignal.timeout(500),
         });
         healthy = res.status === 200 && (await res.text()) === 'ok';
@@ -85,10 +105,32 @@ async function workerProcessSmoke(dbOptions, redisUrl, allowHealthPort) {
     }
     if (!healthy) throw new Error('Worker health never became ready');
     if (
-      (await fetch('http://127.0.0.1:5201/admin/sms-marketing/status'))
+      (await fetch(`http://127.0.0.1:${healthPort}/admin/sms-marketing/status`))
         .status !== 404
     )
       throw new Error('Unexpected business route on worker');
+    client = new Redis(redisUrl, { maxRetriesPerRequest: 1 });
+    const completedQueues = [];
+    for (const name of [
+      'sms-marketing-v1',
+      'kyc-evidence-v1',
+      'profile-name-review-v1',
+      'app-updates-v1',
+      'ongoing-trip-expiry-v1',
+    ]) {
+      const queue = new Queue(name, { connection: client, prefix });
+      queues.push(queue);
+      const job = await queue.add(name, { version: 1 });
+      const end = Date.now() + 10000;
+      while ((await job.getState()) !== 'completed') {
+        if ((await job.getState()) === 'failed' || Date.now() > end)
+          throw new Error('Standalone worker did not complete queue: ' + name);
+        await sleep(80);
+      }
+      if (await queue.getFailedCount())
+        throw new Error('Failed standalone worker jobs: ' + name);
+      completedQueues.push(name);
+    }
     const metrics = output
       .join('')
       .split(/\r?\n/)
@@ -101,6 +143,8 @@ async function workerProcessSmoke(dbOptions, redisUrl, allowHealthPort) {
       });
     if (!metrics.some((m) => m.Heartbeat === 1 && m.Environment === 'e2e'))
       throw new Error('Missing EMF heartbeat');
+    if (metrics.some((m) => m.Errors))
+      throw new Error('Worker emitted error metrics');
     child.send('test-sigterm');
     let deadline;
     const code = await Promise.race([
@@ -116,8 +160,11 @@ async function workerProcessSmoke(dbOptions, redisUrl, allowHealthPort) {
       businessRoute: 404,
       exitCode: code,
       emfEvents: metrics.length,
+      completedQueues,
     };
   } finally {
+    for (const queue of queues) await queue.close();
+    client?.disconnect();
     if (child && child.exitCode === null) child.kill();
     if (
       path

@@ -1,12 +1,12 @@
-import { BookingsService } from './bookings.service';
+import { RideAwarenessService } from './progression/ride-awareness.service';
 import { BookingStatus } from './entities/booking.entity';
 
 describe('destination proximity eligibility', () => {
   function fixture() {
-    const service = Object.create(BookingsService.prototype) as any;
+    const service = Object.create(RideAwarenessService.prototype) as any;
     service.calculateDistanceToDestination = jest.fn().mockResolvedValue(100);
-    service.notifyDestinationProximity = jest.fn().mockResolvedValue(undefined);
-    service.bookingRepository = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
+    service.notifications = { notifyDestinationProximity: jest.fn().mockResolvedValue(undefined) };
+    service.repository = { claimDestinationProximity: jest.fn().mockResolvedValue(true) };
     service.logger = { log: jest.fn() };
     service.DESTINATION_PROXIMITY_THRESHOLD_METERS = 500;
     const booking = {
@@ -21,11 +21,11 @@ describe('destination proximity eligibility', () => {
     const { service, booking } = fixture();
     await service.checkAndNotifyDestinationProximity(booking);
     expect(service.calculateDistanceToDestination).not.toHaveBeenCalled();
-    expect(service.bookingRepository.update).not.toHaveBeenCalled();
+    expect(service.repository.claimDestinationProximity).not.toHaveBeenCalled();
     expect(booking.destinationProximityNotified).toBe(false);
     booking.pickedUp = true;
     await service.checkAndNotifyDestinationProximity(booking);
-    expect(service.notifyDestinationProximity).toHaveBeenCalledWith(booking, 100);
+    expect(service.notifications.notifyDestinationProximity).toHaveBeenCalledWith(booking, 100);
     expect(booking.destinationProximityNotified).toBe(true);
   });
 
@@ -34,7 +34,7 @@ describe('destination proximity eligibility', () => {
     booking.pickedUp = true;
     booking.droppedOff = true;
     await service.checkAndNotifyDestinationProximity(booking);
-    expect(service.bookingRepository.update).not.toHaveBeenCalled();
-    expect(service.notifyDestinationProximity).not.toHaveBeenCalled();
+    expect(service.repository.claimDestinationProximity).not.toHaveBeenCalled();
+    expect(service.notifications.notifyDestinationProximity).not.toHaveBeenCalled();
   });
 });

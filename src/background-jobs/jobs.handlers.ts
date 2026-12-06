@@ -1,0 +1,29 @@
+import { Injectable } from '@nestjs/common';
+import { SmsDeliveryService } from '../sms-marketing/sms.delivery';
+import { KycEvidenceService } from '../users/kyc-evidence/kyc-evidence.service';
+import { ProfileNameReviewService } from '../users/profile-name/profile-name-review.service';
+import type { JobHandlers } from './jobs.catalog';
+import { AppUpdateJobsService } from '../app-updates/app-update-jobs.service';
+import { OngoingTripExpiryService } from '../trips/ongoing-expiry/ongoing-trip-expiry.service';
+
+/** Explicit composition boundary between BullMQ infrastructure and domain use cases. */
+@Injectable()
+export class BackgroundJobHandlers {
+  constructor(
+    private readonly sms: SmsDeliveryService,
+    private readonly evidence: KycEvidenceService,
+    private readonly profiles: ProfileNameReviewService,
+    private readonly updates: AppUpdateJobsService,
+    private readonly tripExpiry: OngoingTripExpiryService,
+  ) {}
+
+  handlers(): JobHandlers {
+    return {
+      'sms-marketing-v1': () => this.sms.tick(),
+      'kyc-evidence-v1': () => this.evidence.tick(),
+      'profile-name-review-v1': () => this.profiles.tick(),
+      'app-updates-v1': () => this.updates.tick(),
+      'ongoing-trip-expiry-v1': () => this.tripExpiry.tick(),
+    };
+  }
+}

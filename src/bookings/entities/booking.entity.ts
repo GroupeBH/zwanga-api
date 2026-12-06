@@ -66,6 +66,28 @@ export class Booking {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
+  // Paid waiting, written only by the waiting ledger with explicit SQL: a stale
+  // GPS/payment entity save must never erase a fee marker or re-open a settled wait.
+  // Total of waiting fees already included in grossPaymentAmount and paymentAmount.
+  @Column({ type: 'numeric', precision: 10, scale: 2, default: 0, update: false })
+  waitingFeeAmount: number;
+
+  @Column({ type: 'timestamptz', nullable: true, update: false })
+  pickupWaitSettledAt: Date | null;
+
+  @Column({ type: 'timestamptz', nullable: true, update: false })
+  pickupWaitNoticeAt: Date | null;
+
+  // Last moment the vehicle was seen at the pickup point, set once it is seen away from it.
+  @Column({ type: 'timestamptz', nullable: true, update: false })
+  pickupWaitEndedAt: Date | null;
+
+  @Column({ type: 'timestamptz', nullable: true, update: false })
+  activeStopStartedAt: Date | null;
+
+  @Column({ type: 'timestamptz', nullable: true, update: false })
+  passengerSeparatedSince: Date | null;
+
   // Readable by participants, but never overwritten by stale GPS/payment entity saves.
   // Written only by the explicit, conditional cash-receipt command.
   @Column({ type: 'timestamptz', nullable: true, update: false })

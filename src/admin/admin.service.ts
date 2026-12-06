@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { AdminUserHistoryKind } from './dto/user-history.dto';
+import { applyTripLifecycleFilter } from './trip-lifecycle-filter';
 import { userHistoryStats } from './user-history-stats';
 import { HistoryPageQuery, historyContext, loadHistoryIds, orderHistory } from '../common/history-page';
 import { AccountLifecycleService } from '../users/account-lifecycle.service';
@@ -950,6 +951,12 @@ export class AdminService {
       this.logger.warn(`User activation failed: User ${userId} not found`);
       throw new NotFoundException("Utilisateur introuvable.");
     }
+    if (user.deletedAt) {
+      throw new BadRequestException({
+        code: 'DELETED_ACCOUNT_CANNOT_BE_REACTIVATED',
+        message: 'Un compte supprimé ne peut pas être réactivé. La réutilisation du numéro dépend de l’origine de sa suppression.',
+      });
+    }
     if (isAdminRole(user.role) && !isSuperAdminRole(admin.role)) {
       throw new ForbiddenException(
         'Seul un super administrateur peut reactiver un compte administrateur',
@@ -970,7 +977,7 @@ export class AdminService {
   async getAllTrips(
     page: number = 1,
     limit: number = 10,
-    options: AdminListOptions & { search?: string; status?: string } = {},
+    options: AdminListOptions & { search?: string; status?: string; lifecycleStatus?: string } = {},
   ) {
     const { pageNumber, pageSize } = this.normalizePagination(page, limit);
     this.logger.debug(
@@ -986,6 +993,7 @@ export class AdminService {
       if (!Object.values(TripStatus).includes(options.status as TripStatus)) throw new BadRequestException('Statut de trajet invalide');
       query.andWhere('trip.status = :status', { status: options.status });
     }
+    applyTripLifecycleFilter(query, options.lifecycleStatus);
     if (options.search !== undefined) {
       if (typeof options.search !== 'string' || options.search.length > 160) throw new BadRequestException('Recherche invalide');
       const term = options.search.trim();

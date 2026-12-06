@@ -12,6 +12,7 @@ import {
 import { InstallationUpdatesService } from './installation-updates.service';
 import { InstallationUpdateDispatchService } from './installation-update-dispatch.service';
 import { installationUpdateToken } from './installation-update.policy';
+import { AppUpdateJobsService } from './app-update-jobs.service';
 
 const bin = process.env.INSTALLATION_UPDATES_TEST_POSTGRES_BIN;
 (bin ? describe : describe.skip)(
@@ -124,6 +125,21 @@ const bin = process.env.INSTALLATION_UPDATES_TEST_POSTGRES_BIN;
       expect(
         await db.query('SELECT enabled FROM app_update_installations'),
       ).toEqual([{ enabled: true }]);
+    });
+    it('shares the same idempotent outbox sweep across BullMQ workers and legacy cron during rollout', async () => {
+      await installations.register(id, secret, input);
+      await release();
+      const jobs = () => new AppUpdateJobsService(
+        new AppUpdateDispatchService(db, config),
+        new InstallationUpdateDispatchService(db, config),
+      );
+      await Promise.all([jobs().tick(), jobs().tick(), dispatch.enqueue()]);
+      expect(await records()).toHaveLength(1);
+      await jobs().tick();
+      expect(await records()).toHaveLength(1);
+      await installations.register(id, secret, { ...input, enabled: false, sequence: 2 });
+      const [row] = await records();
+      expect(await installationUpdateToken(db.manager, row.data)).toBeNull();
     });
     it('refreshes the delivery token and revokes queued and retrying pushes on opt-out', async () => {
       await installations.register(id, secret, input);

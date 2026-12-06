@@ -1,6 +1,7 @@
 import { RequestResponsePhases1780000098000 } from '../../database/migrations/1780000098000-RequestResponsePhases';
 import { ReceiptResponseWindow1780000110000 } from '../../database/migrations/1780000110000-ReceiptResponseWindow';
 import { driverSchedulePostgresTests } from '../../../test/driver-schedule-postgres';
+import { driverChoiceRecommendationTests } from '../../../test/driver-choice-recommendations-postgres';
 import { dispatchAcceptancePostgresTests } from '../../../test/dispatch-acceptance-postgres';
 import { driverScheduleConflictPostgresTests } from '../../../test/driver-schedule-conflict-postgres';
 import { driverAlertLocationPostgresTests } from '../../../test/driver-alert-location-postgres';
@@ -375,6 +376,8 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
     return edits;
   };
 
+  driverChoiceRecommendationTests(() => ({ source, driver, passenger, editor }));
+
   homeDiscoveryPostgresTests(() => ({ source, driver, request, browsing }));
   counterOfferPostgresTests(() => ({ source, driver, request, editor }));
 
@@ -521,7 +524,7 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
     const query = { latitude: -4.3, longitude: 15.31, vehicleType: VehicleType.CAR, seats: 1 };
     const nearby = await findDriverChoices(source.manager, owner.id, query);
     expect(nearby.map(d => d.id)).toEqual([near.user.id]);
-    expect(Object.keys(nearby[0]).sort()).toEqual(['distanceKm', 'id', 'name', 'vehicle', 'vehicleType']);
+    expect(Object.keys(nearby[0]).sort()).toEqual(['distanceKm', 'hasTransportedPassenger', 'id', 'name', 'sectorTripCount', 'vehicle', 'vehicleType']);
     expect(nearby[0].vehicleType).toBe(VehicleType.CAR);
     expect(await findDriverChoices(source.manager, owner.id, { ...query, search: 'Known' })).toEqual([]);
     expect(await findDriverChoices(source.manager, owner.id, { ...query, search: far.user.id })).toEqual([]);

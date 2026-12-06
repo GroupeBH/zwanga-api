@@ -5,6 +5,7 @@ import { BookingStatus } from '../bookings/entities/booking.entity';
 
 /** The expiry job stores never-started departures as completed; expose the distinction. */
 export function isExpiredDeparture(trip: Pick<SanitizedTrip, 'status' | 'startedAt' | 'departureDate'>, now = Date.now()): boolean {
+  if (trip.status === TripStatus.EXPIRED) return true;
   if (trip.status !== TripStatus.PENDING && trip.status !== TripStatus.COMPLETED) return false;
   if (trip.startedAt || (trip.status === TripStatus.COMPLETED && trip.startedAt !== null)) return false;
   return new Date(trip.departureDate).getTime() < now;
@@ -22,6 +23,7 @@ export function publicTripResponse(trip: SanitizedTrip) {
     totalSeats: trip.totalSeats, availableSeats: trip.availableSeats, pricePerSeat: trip.pricePerSeat,
     isFree: trip.isFree, requiresPassengerKyc: trip.requiresPassengerKyc,
     description: trip.description, status: trip.status, isPrivate: trip.isPrivate,
+    expiredAt: trip.expiredAt, expirationReason: trip.expirationReason,
     isExpired: isExpiredDeparture(trip),
     isFeatured: trip.isFeatured, createdAt: trip.createdAt, updatedAt: trip.updatedAt,
     estimatedDurationSeconds: trip.estimatedDurationSeconds,
@@ -40,6 +42,7 @@ export function publicTripResponse(trip: SanitizedTrip) {
 export function tripResponseForViewer(trip: SanitizedTrip, viewerId: string,
   access: { driverId: string; isPrivate: boolean; status: TripStatus;
     departureDate?: SanitizedTrip['departureDate']; startedAt?: SanitizedTrip['startedAt'];
+    expiredAt?: SanitizedTrip['expiredAt']; expirationReason?: SanitizedTrip['expirationReason'];
     bookings: { id: string; passengerId: string; status: BookingStatus }[] }) {
   const isDriver = access.driverId === viewerId;
   const ownBookings = access.bookings.filter(booking => booking.passengerId === viewerId);
@@ -47,6 +50,8 @@ export function tripResponseForViewer(trip: SanitizedTrip, viewerId: string,
     throw new ForbiddenException('Accès à ce trajet refusé.');
   }
   const currentTrip = { ...trip, status: access.status,
+    ...(access.expiredAt !== undefined ? { expiredAt: access.expiredAt } : {}),
+    ...(access.expirationReason !== undefined ? { expirationReason: access.expirationReason } : {}),
     ...(access.departureDate !== undefined ? { departureDate: access.departureDate } : {}),
     ...(access.startedAt !== undefined ? { startedAt: access.startedAt } : {}) };
   if (isDriver) return { ...currentTrip, isExpired: isExpiredDeparture(currentTrip),

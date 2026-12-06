@@ -11,6 +11,8 @@ const PROFILES = Object.freeze({
   // safety limits unchanged. More available drivers also add chat/position load.
   'stage-250-sufficient': { stages: [{ trips: 250, seconds: 300 }], requests: 250,
     availableDrivers: 1000, requestWindowSeconds: 60, soakSeconds: 0 },
+  'stage-100-mixed': { stages: [{ trips: 100, seconds: 300 }], requests: 100,
+    availableDrivers: 100, requestWindowSeconds: 60, soakSeconds: 0, behavior: 'mixed' },
   'stage-250-mixed': { stages: [{ trips: 250, seconds: 300 }], requests: 250,
     availableDrivers: 250, requestWindowSeconds: 60, soakSeconds: 0, behavior: 'mixed' },
   'stage-500-mixed': { stages: [{ trips: 500, seconds: 300 }], requests: 500,
@@ -25,6 +27,10 @@ const PROFILES = Object.freeze({
   // the hold instead of letting all requests become terminal and calling it load.
   'stage-750-mixed-soak': { stages: [{ trips: 750, seconds: 300 }], requests: 750,
     availableDrivers: 750, requestWindowSeconds: 60, soakSeconds: 900, renewSeconds: 300, behavior: 'mixed' },
+  // Keep the same response/cancellation mix at the final stage, not the default
+  // ignore-only behavior. Execute only after the smaller stages pass.
+  'stage-1000-mixed': { stages: [{ trips: 1000, seconds: 300 }], requests: 1000,
+    availableDrivers: 1000, requestWindowSeconds: 60, soakSeconds: 0, behavior: 'mixed' },
   'mixed-smoke': { stages: [{ trips: 5, seconds: 120 }], requests: 8, availableDrivers: 24,
     requestWindowSeconds: 30, soakSeconds: 0, behavior: 'mixed' },
   'mixed-smoke-3api': { stages: [{ trips: 5, seconds: 120 }], requests: 8, availableDrivers: 24,
