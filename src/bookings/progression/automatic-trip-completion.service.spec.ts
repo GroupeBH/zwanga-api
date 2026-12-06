@@ -164,4 +164,42 @@ describe('automatic trip destination completion', () => {
     expect(h.repository.findAcceptedBookings).not.toHaveBeenCalled();
     expect(h.repository.completePublishedTrip).not.toHaveBeenCalled();
   });
+
+  it.each([null, 'request'])('does not drop a passenger at the common arrival after their destination changes (request=%s)', async (tripRequestId) => {
+    const h = fixture();
+    h.trip.tripRequestId = tripRequestId;
+    const changed = {
+      id: 'changed', trip: h.trip, tripId: h.trip.id,
+      status: BookingStatus.ACCEPTED, pickedUp: true, droppedOff: false,
+      passengerDestinationPoint: { type: 'Point', coordinates: [15.01, -4] },
+    } as Booking;
+    const unchanged = {
+      id: 'unchanged', trip: h.trip, tripId: h.trip.id,
+      status: BookingStatus.ACCEPTED, pickedUp: true, droppedOff: false,
+      passengerDestinationPoint: h.trip.arrivalPoint,
+    } as Booking;
+    h.repository.findAcceptedBookings.mockResolvedValue([changed]);
+
+    expect(await h.service.tryCompleteTripAtDestination('trip', [changed, unchanged], h.steps)).toEqual([]);
+    expect(h.steps.completeDropoff).toHaveBeenCalledTimes(1);
+    expect(h.steps.completeDropoff).toHaveBeenCalledWith(unchanged, expect.any(Date), 'automatic_trip_destination');
+    expect(h.repository.completePublishedTrip).not.toHaveBeenCalled();
+    expect(h.steps.completePaidRequest).not.toHaveBeenCalled();
+    expect(changed.droppedOff).toBe(false);
+  });
+
+  it('still accepts an observed GPS passage at the individual destination before reaching the common arrival', async () => {
+    const h = fixture();
+    const passengerDestinationPoint = { type: 'Point' as const, coordinates: [15.001, -4] };
+    const booking = {
+      id: 'booking', trip: h.trip, tripId: h.trip.id,
+      status: BookingStatus.ACCEPTED, pickedUp: true, passengerDestinationPoint,
+    } as Booking;
+    const sample = (longitude: number, ageMs: number) => ({
+      longitude, latitude: -4, accuracyMeters: 5, recordedAt: new Date(Date.now() - ageMs).toISOString(),
+    });
+    h.history.getDriverLocationHistory.mockResolvedValue({ samples: [sample(15.0015, 15_000), sample(15.0005, 5_000)] });
+    await h.service.tryCompleteTripAtDestination('trip', [booking], h.steps);
+    expect(h.steps.completeDropoff).toHaveBeenCalledWith(booking, expect.any(Date), 'automatic_trip_destination');
+  });
 });

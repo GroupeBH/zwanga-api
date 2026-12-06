@@ -12,6 +12,8 @@ import {
   PassengerTripInterruptionRequest,
 } from '../trips/entities/trip-interruption.entity';
 import { Booking } from '../bookings/entities/booking.entity';
+import { BookingDestinationChange } from '../bookings/destination-changes/booking-destination-change.entity';
+import { BookingPassengerSeparation, BookingWait } from '../bookings/waiting/booking-wait.entity';
 import { Message } from '../chat/entities/message.entity';
 import { Rating } from '../ratings/entities/rating.entity';
 import { PaymentTransaction } from '../payments/entities/payment-transaction.entity';
@@ -60,6 +62,9 @@ export const typeOrmEntities = [
   DriverTripInterruptionRequest,
   DriverTripInterruptionConfirmation,
   Booking,
+  BookingDestinationChange,
+  BookingWait,
+  BookingPassengerSeparation,
   Message,
   Rating,
   PaymentTransaction,

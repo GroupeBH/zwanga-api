@@ -9,6 +9,7 @@ import { KycEvidenceServicesModule } from '../users/kyc-evidence/kyc-evidence-se
 import { ProfileNameServicesModule } from '../users/profile-name/profile-name-services.module';
 import { BackgroundJobHandlers } from './jobs.handlers';
 import { AppUpdateJobsModule } from '../app-updates/app-update-jobs.module';
+import { OngoingTripExpiryModule } from '../trips/ongoing-expiry/ongoing-trip-expiry.module';
 
 // No AppModule, ScheduleModule, HTTP business controllers, gateways or financial crons.
 @Module({
@@ -30,6 +31,7 @@ import { AppUpdateJobsModule } from '../app-updates/app-update-jobs.module';
     KycEvidenceServicesModule,
     ProfileNameServicesModule,
     AppUpdateJobsModule,
+    OngoingTripExpiryModule,
   ],
   providers: [BackgroundJobHandlers],
 })

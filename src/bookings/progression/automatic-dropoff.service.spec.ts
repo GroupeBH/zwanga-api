@@ -116,7 +116,7 @@ describe('automatic dropoff use case', () => {
       droppedOffAt: h.now,
       dropoffDetectionMethod: 'existing_evidence',
       status: BookingStatus.COMPLETED,
-    });
+    }, null);
   });
 
   it.each([

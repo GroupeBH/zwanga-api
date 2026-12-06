@@ -17,5 +17,6 @@ export abstract class AutomaticRideProgressRepository {
   abstract confirmDropoff(
     bookingId: string,
     patch: AutomaticDropoffPatch,
+    expectedDestination: Booking['passengerDestinationPoint'],
   ): Promise<boolean>;
 }

@@ -230,6 +230,24 @@ export class AutomaticTripCompletionService {
       }
 
       if (this.hasBookingBeenPickedUpForRideProgress(booking)) {
+        // The common trip arrival is not proof of arrival at an individual
+        // passenger's (possibly changed) destination on a shared ride.
+        if (booking.passengerDestinationPoint) {
+          const distance = this.calculatePointDistanceMeters(
+            trip.currentLocation,
+            booking.passengerDestinationPoint,
+          );
+          if (distance === null) continue;
+          if (
+            distance > this.AUTO_TRIP_DESTINATION_REACHED_THRESHOLD_METERS &&
+            !hasRecentDestinationPassage(
+              await this.locationHistoryService.getDriverLocationHistory(trip.id),
+              booking.passengerDestinationPoint,
+              now,
+              booking.pickedUpAt ?? booking.pickedUpConfirmedAt ?? trip.startedAt,
+            )
+          ) continue;
+        }
         const dropoffEvent = await steps.completeDropoff(
           booking,
           now,

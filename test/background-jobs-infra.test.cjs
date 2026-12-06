@@ -10,6 +10,7 @@ test('every catalog queue has backlog and failure alarms; worker receives the ex
   const catalog = readFileSync('src/background-jobs/jobs.catalog.ts', 'utf8');
   const queues = [...catalog.matchAll(/name: '([^']+)'/g)].map(match => match[1]);
   assert.ok(queues.includes('app-updates-v1'));
+  assert.ok(queues.includes('ongoing-trip-expiry-v1'));
   const alarms = readFileSync('infra-aws/background-jobs-monitoring.tf', 'utf8');
   for (const resource of ['jobs_backlog', 'jobs_failed']) {
     const block = alarms.split(`resource "aws_cloudwatch_metric_alarm" "${resource}"`)[1].split('alarm_name')[0];
@@ -17,6 +18,7 @@ test('every catalog queue has backlog and failure alarms; worker receives the ex
   }
   const secrets = hcl.split('jobs_secret_allowlist = toset([')[1].split('])')[0];
   assert.match(secrets, /"APP_UPDATES_ENABLED"/);
+  assert.match(secrets, /"GOOGLE_MAPS_API_KEY"/);
 });
 
 test('profile reviews need no dedicated flag and retain per-queue monitoring without new compute', () => {

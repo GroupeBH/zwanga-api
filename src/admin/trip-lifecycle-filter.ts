@@ -2,8 +2,8 @@ import { BadRequestException } from '@nestjs/common';
 import { SelectQueryBuilder } from 'typeorm';
 import { Trip, TripStatus } from '../trips/entities/trip.entity';
 
-// Same grace period as the admin's getTripLifecycleStatus. This is a read-only
-// classification, not a change to the persisted trip status or mobile discovery.
+// Keep the legacy read-only classification of unstarted departures, alongside
+// the explicit persisted expiration of short ongoing rides.
 export const ADMIN_TRIP_EXPIRATION_GRACE_MS = 2 * 60 * 60 * 1000;
 
 export function applyTripLifecycleFilter(
@@ -18,14 +18,20 @@ export function applyTripLifecycleFilter(
   ) {
     throw new BadRequestException('État de trajet invalide');
   }
+  if (lifecycleStatus === 'expired') {
+    query.andWhere(`(trip.status = :expiredStatus OR (trip.status = :lifecycleStoredStatus AND trip.departureDate < :lifecycleCutoff))`, {
+      expiredStatus: TripStatus.EXPIRED, lifecycleStoredStatus: TripStatus.PENDING,
+      lifecycleCutoff: new Date(now.getTime() - ADMIN_TRIP_EXPIRATION_GRACE_MS),
+    });
+    return;
+  }
   query.andWhere('trip.status = :lifecycleStoredStatus', {
-    lifecycleStoredStatus:
-      lifecycleStatus === 'expired' ? TripStatus.PENDING : lifecycleStatus,
+    lifecycleStoredStatus: lifecycleStatus,
   });
-  if (lifecycleStatus === 'expired' || lifecycleStatus === 'upcoming') {
+  if (lifecycleStatus === 'upcoming') {
     // A single cutoff is shared by the rows and COUNT query, before pagination.
     query.andWhere(
-      `trip.departureDate ${lifecycleStatus === 'expired' ? '<' : '>='} :lifecycleCutoff`,
+      'trip.departureDate >= :lifecycleCutoff',
       {
         lifecycleCutoff: new Date(
           now.getTime() - ADMIN_TRIP_EXPIRATION_GRACE_MS,

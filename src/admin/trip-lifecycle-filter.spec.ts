@@ -22,7 +22,7 @@ describe('admin trip lifecycle filter', () => {
     },
   );
 
-  it.each(['upcoming', 'expired'])(
+  it.each(['upcoming'])(
     'splits %s strictly at the same two-hour boundary',
     (value) => {
       const { query, andWhere } = fixture();
@@ -41,6 +41,15 @@ describe('admin trip lifecycle filter', () => {
       ]);
     },
   );
+
+  it('includes persisted short-trip expirations as well as unstarted expired departures', () => {
+    const { query, andWhere } = fixture();
+    applyTripLifecycleFilter(query, 'expired', now);
+    expect(andWhere).toHaveBeenCalledWith(
+      '(trip.status = :expiredStatus OR (trip.status = :lifecycleStoredStatus AND trip.departureDate < :lifecycleCutoff))',
+      { expiredStatus: 'expired', lifecycleStoredStatus: 'upcoming', lifecycleCutoff: new Date('2026-12-01T10:00:00Z') },
+    );
+  });
 
   it.each(['ongoing', 'completed', 'cancelled'])(
     'does not expire %s trips based on their departure date',

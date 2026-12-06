@@ -186,10 +186,10 @@ export class AutomaticDropoffService {
       droppedOffAt,
       dropoffDetectionMethod,
       status: BookingStatus.COMPLETED,
-    });
+    }, booking.passengerDestinationPoint ?? null);
     if (!updated) {
       this.logger.debug(
-        `Automatic dropoff already completed for booking ${booking.id}`,
+        `Automatic dropoff skipped for booking ${booking.id}: state or destination changed`,
       );
       return null;
     }

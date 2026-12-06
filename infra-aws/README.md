@@ -1,8 +1,9 @@
 # Infrastructure AWS de Zwanga
 
-BullMQ SMS/KYC : infrastructure séparée **opt-in**, procédure et coût additionnel dans
-[le guide worker](../docs/operations/background-jobs.md). Aucun changement des tailles
-API/RDS/cache existantes ; l'activation AWS nécessite un plan revu et un accord de coût.
+BullMQ (SMS, KYC, revue des noms et annonces de mise à jour) : infrastructure séparée
+**opt-in**, procédure et coût additionnel dans le [guide worker](../docs/operations/background-jobs.md).
+Aucun changement des tailles API/RDS/cache existantes ; l'activation AWS nécessite
+un plan revu et un accord de coût.
 
 Ce dossier provisionne l'infrastructure AWS du backend NestJS en Terraform. La variante appliquee ici est la version propre economique : ECS Fargate au lieu d'App Runner, taches ECS en subnets publics sans NAT Gateway, RDS et Redis prives, monitoring AWS natif.
 

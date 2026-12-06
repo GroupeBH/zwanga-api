@@ -38,6 +38,7 @@ import { KycEvidenceService } from '../users/kyc-evidence/kyc-evidence.service';
 import { ProfileNameReviewService } from '../users/profile-name/profile-name-review.service';
 import { SCHEDULE_CRON_OPTIONS } from '@nestjs/schedule/dist/schedule.constants';
 import { BackgroundJobHandlers } from './jobs.handlers';
+import { OngoingTripExpiryService } from '../trips/ongoing-expiry/ongoing-trip-expiry.service';
 import { AppUpdateJobsService } from '../app-updates/app-update-jobs.service';
 
 it('boots only background services, with no controllers/cron or schema synchronization', async () => {
@@ -56,6 +57,7 @@ it('boots only background services, with no controllers/cron or schema synchroni
     expect(module.get(KycEvidenceService)).toBeInstanceOf(KycEvidenceService);
     expect(module.get(ProfileNameReviewService)).toBeInstanceOf(ProfileNameReviewService);
     expect(module.get(BackgroundJobHandlers)).toBeInstanceOf(BackgroundJobHandlers);
+    expect(module.get(OngoingTripExpiryService)).toBeInstanceOf(OngoingTripExpiryService);
     expect(module.get(AppUpdateJobsService)).toBeInstanceOf(AppUpdateJobsService);
     expect(() => module.get(SchedulerRegistry)).toThrow();
     for (const entry of module.get(ModulesContainer).values()) {

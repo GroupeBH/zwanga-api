@@ -803,6 +803,7 @@ export class BookingsService implements OnModuleInit {
       ),
       fare.plannedDistanceMeters,
       fare.travelledDistanceMeters,
+      this.chargedWaitingFee(booking),
     );
     return {
       ...quote,
@@ -866,6 +867,7 @@ export class BookingsService implements OnModuleInit {
       ),
       planned,
       travelled,
+      this.chargedWaitingFee(booking),
     );
     return {
       ...quote,
@@ -1167,8 +1169,9 @@ export class BookingsService implements OnModuleInit {
       plannedDistanceMeters,
       Math.max(0, rawTravelledDistanceMeters),
     );
+    const waitingFee = this.chargedWaitingFee(booking);
     const pricePerKilometer = this.roundMoney(
-      originalAmount / (plannedDistanceMeters / 1000),
+      (originalAmount - waitingFee) / (plannedDistanceMeters / 1000),
     );
     const { finalAmount, passengerAmount } = calculateInterruptionFare(
       originalAmount,
@@ -1178,6 +1181,7 @@ export class BookingsService implements OnModuleInit {
       ),
       plannedDistanceMeters,
       travelledDistanceMeters,
+      waitingFee,
     );
 
     return {
@@ -1189,6 +1193,13 @@ export class BookingsService implements OnModuleInit {
       travelledDistanceMeters,
       pricePerKilometer,
     };
+  }
+
+  /** Waiting fees already included in the booking price: a fixed part, never prorated by distance. */
+  private chargedWaitingFee(booking: Booking): number {
+    const fee = Number(booking.waitingFeeAmount ?? 0);
+    const passengerAmount = Number(booking.paymentAmount ?? 0);
+    return Number.isFinite(fee) && fee > 0 && fee <= passengerAmount ? fee : 0;
   }
 
   private async calculateRouteDistanceMeters(

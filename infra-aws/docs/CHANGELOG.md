@@ -1,5 +1,155 @@
 # Journal détaillé des changements d'infrastructure AWS
 
+## INFRA-2026-12-06-001 — Expiration contrôlée des trajets courts en cours
+
+### Métadonnées et objectif
+
+- Date : 6 décembre 2026, Africa/Kinshasa ; opérateur : Codex à la demande du mainteneur.
+- Environnement : préparation locale uniquement ; type : application, données, observabilité, référence SSM.
+- Statut : préparé, aucun `terraform apply` ni déploiement AWS réalisé.
+- Demande : expirer les trajets en cours de moins de 30 km routiers, plus de 24 h après le départ prévu, sans dépose ni paiement.
+
+### État avant et justification
+
+Le catalogue comporte quatre files. Les trajets en cours ne sont pas concernés
+par le cron historique d'expiration des départs non commencés. La distance
+routière doit être vérifiée, pas déduite des coordonnées à vol d'oiseau.
+
+### Modifications
+
+- `background-jobs-monitoring.tf` : alarmes de retard et d'échec pour `ongoing-trip-expiry-v1`.
+- `background-jobs.tf` : autoriser uniquement la référence SSM existante `GOOGLE_MAPS_API_KEY` dans les secrets du worker.
+- Application : service/repository isolés, bail SQL, outbox transactionnelle,
+  contrôle toutes les cinq minutes, vingt candidats par passage, Google hors transaction.
+- Migration additive `1780000155000` : statut `expired`, audit, index partiel et
+  garde-fous contre les écritures GPS périmées. Pas de migration de données historiques vers un état final.
+
+### Impacts et déploiement
+
+Pas de changement de capacité ECS/RDS/Redis, de port entrant ou de secret JWT/paiement.
+Les permissions de lecture SSM existantes suivent la liste des références worker.
+Les coûts supplémentaires concernent les appels Directions et deux alarmes CloudWatch.
+La création d'index et de triggers nécessite des verrous courts : prévoir la
+fenêtre de migration et vérifier les verrous sur une base représentative.
+
+1. Vérifier les sauvegardes et la compatibilité mobile/admin avec le statut `expired`.
+2. Examiner le plan Terraform avec les variables opérateur habituelles, sans publier le plan ni ses secrets.
+3. Appliquer uniquement après approbation ; exécuter les migrations avant le code consommateur.
+4. Déployer API et worker de la même image/version, avec la référence Google présente.
+5. Observer le journal `ongoing_trip_expiry_sweep`, les compteurs d'échec et les premières expirations.
+
+### Validation et retour arrière
+
+Tests unitaires, PostgreSQL/PostGIS isolé, composition worker et contrôles infra
+prévus localement ; aucune validation AWS ou interface native revendiquée.
+Les montants, déposes et paiements ne sont pas modifiés par le job. Ne pas réouvrir
+automatiquement les expirations lors d'un retour arrière. Conserver la migration
+additive si elle a été utilisée ; son `down` refuse d'effacer l'audit.
+Arrêter le worker seul ne suffit pas à désactiver le secours cron : un retour
+applicatif doit traiter les API et workers ensemble, sans simplement changer `BULLMQ_ENABLED`.
+
+## INFRA-2026-12-03-001 — Files BullMQ, livraison du worker et signal d'alarme ALB
+
+### Métadonnées
+
+| Champ | Valeur |
+| --- | --- |
+| Date et heure | 2026-12-03 18:49, Africa/Kinshasa |
+| Auteur / opérateur | Codex, à la demande du mainteneur |
+| Environnement | code local / CI ; aucun environnement AWS modifié pendant cette intervention |
+| Statut | documentation et contrôles locaux partiels validés ; application AWS non vérifiée |
+| Type | Terraform, CI/CD, observabilité |
+| Référence | commit `522d191` et échec du contrôle `check-infra-documentation.sh` |
+
+### Contexte et objectif
+
+La vérification CI a signalé des changements d'infrastructure sans entrée de changelog dans la plage comparée. Cette entrée complète l'historique du 27 novembre : le catalogue applicatif contient maintenant quatre files BullMQ — `sms-marketing-v1`, `kyc-evidence-v1`, `profile-name-review-v1` et `app-updates-v1` — et l'infrastructure, son monitoring et le pipeline doivent rester cohérents avec ce catalogue.
+
+### État avant la modification
+
+Le worker et son infrastructure restent optionnels. Les cron API historiques sont le chemin de secours lorsque BullMQ n'est pas activé. Le changelog décrivait deux files ; il ne consignait pas explicitement l'alarme de latence ALB en absence de données ni la propagation contrôlée de `APP_UPDATES_ENABLED` vers une ancienne définition de tâche worker.
+
+### Cause racine ou justification
+
+Le changement de file d'annonces de mise à jour étend le catalogue BullMQ sans ajouter un nouveau worker ni déplacer les annonces elles-mêmes dans Redis : Redis sert au réveil des traitements, tandis que les états durables restent en PostgreSQL. Sans synchroniser le flag déjà présent côté API, le worker pouvait traiter différemment les annonces. Les alarmes doivent aussi couvrir chaque file connue. Enfin, `TargetResponseTime` n'émet pas nécessairement de métrique hors trafic ; les données manquantes ne doivent pas transformer artificiellement l'état mémorisé de l'alarme.
+
+### Modifications réalisées
+
+#### Code et configuration
+
+| Fichier | Modification | Raison |
+| --- | --- | --- |
+| `infra-aws/background-jobs.tf` | Autorise `APP_UPDATES_ENABLED` dans la liste contrôlée des paramètres du worker ; le provisionnement BullMQ demeure opt-in et le nombre de workers reste piloté séparément. | Le worker utilise le même réglage d'annonces que l'API sans copier tout son environnement ni ses secrets. |
+| `infra-aws/background-jobs-monitoring.tf` | Définit les alarmes d'attente et d'échec pour les quatre files, plus heartbeat worker et mémoire des deux nœuds Redis dédiés. | Détecter le retard et les échecs par file sans confondre santé du worker et charge métier. |
+| `infra-aws/scripts/deploy-jobs.cjs` | Lors de l'enregistrement de la tâche worker, copie uniquement le paramètre `APP_UPDATES_ENABLED` (ou `false` par défaut), épingle l'image commune par digest et vérifie le déploiement ECS ; refuse une configuration ambiguë et ne change pas le nombre désiré. | Éviter la dérive de configuration et ne pas basculer l'API vers un worker absent ou non prêt. |
+| `.github/workflows/deploy.yml` | Ajoute les tests d'architecture, le test d'infrastructure du worker et les tests BullMQ avec Redis jetable ; déploie/vérifie le worker avant la révision API. | Faire échouer la livraison si les contrats de modules, files, ou l'ordre de bascule régressent. |
+| `.github/workflows/deploy-staging.yml` | Ajoute le contrôle d'architecture avant déploiement staging. | Appliquer le même garde-fou architectural au staging. |
+| `infra-aws/monitoring.tf` | L'alarme ALB `alb-high-latency` ignore les périodes sans mesure au lieu de changer d'état sur données absentes. | Conserver le dernier état de latence jusqu'à de nouvelles mesures ; ce n'est pas un contrôle de disponibilité. |
+| `infra-aws/README.md` | Décrit le caractère optionnel du worker couvrant maintenant quatre usages et l'interprétation de l'alarme de latence sans trafic. | Aligner les consignes opérateur avec la configuration effective. |
+| `docs/operations/background-jobs.md` | Ajoute la quatrième file et son cron de secours, précise la synchronisation du flag d'annonces et corrige les comptes de files/cron. | Éviter qu'un guide d'exploitation reste sur l'ancien périmètre à trois files. |
+
+#### Ressources AWS
+
+| Ressource | Action | État final attendu |
+| --- | --- | --- |
+| ECS service et task definition `jobs` | Mise à jour par le workflow seulement si le service existe ; déploiement de l'image API épinglée, nombre désiré inchangé. | Même digest que l'API ; si BullMQ est activé, worker actif et déploiement vérifié avant l'API. |
+| Alarmes CloudWatch BullMQ | Définition Terraform conditionnelle. | Heartbeat, attente/échecs pour quatre files et mémoire des nœuds Redis si l'infrastructure optionnelle est activée. |
+| Alarme CloudWatch ALB haute latence | Mise à jour Terraform. | Les intervalles sans données conservent le dernier état évalué. |
+
+Cette modification documentaire/code ne prouve pas qu'un `terraform apply` ou un déploiement AWS a eu lieu. L'état AWS réel est à confirmer séparément.
+
+#### Variables et paramètres
+
+Aucune nouvelle variable d'environnement, valeur secrète ou migration SQL n'est introduite par cette extension. `APP_UPDATES_ENABLED` est un réglage existant ; le worker reçoit uniquement sa valeur ou sa référence SSM déjà utilisée par l'API. L'infrastructure BullMQ reste désactivée par défaut (`enable_background_jobs_infra = false`, `enable_background_jobs = false`, `background_jobs_desired_count = 0`).
+
+### Impacts
+
+#### Disponibilité
+
+Sans bascule BullMQ, les cron API existants restent le chemin actif. Si BullMQ est activé, le pipeline bloque si le service worker requis est absent ou sans tâche désirée. L'API n'est pas déployée avant la vérification du worker. L'alarme de latence peut conserver `ALARM` sans trafic ; les alarmes 5xx et cibles non saines restent les signaux distincts de disponibilité.
+
+#### Sécurité et IAM
+
+Le script ne copie pas les secrets JWT, paiement ou OTP : seul le flag d'annonces est propagé. Aucun droit IAM additionnel n'est introduit par ce changement de synchronisation.
+
+#### Données et migrations
+
+Aucune migration ni modification de données. PostgreSQL conserve les états métier et intentions durables ; BullMQ/Redis déclenche les traitements.
+
+#### Coûts
+
+Aucune ressource AWS n'a été créée ou redimensionnée par la présente intervention. Si l'infrastructure BullMQ existante est activée, l'alarme ajoutée pour `app-updates-v1` augmente le nombre d'alarmes CloudWatch ; vérifier le coût courant dans le plan avant application. Aucun nouveau worker ni nœud Redis n'est demandé ici.
+
+### Procédure de déploiement
+
+1. Exécuter les tests d'architecture, BullMQ/Redis et d'infrastructure CI.
+2. Si le provisionnement BullMQ est demandé, produire un nouveau plan Terraform avec le fichier opérateur privé et vérifier son périmètre, le coût et les valeurs `enable_background_jobs_infra`, `background_jobs_desired_count` et `enable_background_jobs`.
+3. Ne pas activer `BULLMQ_ENABLED` avant qu'un worker correspondant soit provisionné et vérifié ; utiliser le workflow de livraison, qui déploie le worker avant l'API.
+4. Aucun `terraform apply` ni déploiement AWS n'a été exécuté dans le cadre de cette entrée.
+
+### Validation réalisée
+
+| Contrôle | Résultat attendu | Résultat obtenu |
+| --- | --- | --- |
+| `node --test test/background-jobs-infra.test.cjs` | Contrats Terraform/monitoring/déploiement cohérents | Réussi : 9/9. |
+| `npm run test:architecture` | Règles de frontières de modules satisfaites | Réussi : 18/18. |
+| `npm run test -- --runInBand` | Suite Jest complète sans régression | 5 133 tests réussis, 1 544 ignorés ; un ancien test d'arrivée a échoué car il appelait encore la façade `BookingsService` après extraction de la notification. Test corrigé, puis fichier ciblé relancé : 3/3 réussis. La suite complète n'a pas été relancée après cette correction. |
+| `node test/run-background-jobs-redis.cjs` | Tests BullMQ sur Redis jetable réussis | Non exécuté : le runner Windows exige WSL Ubuntu, refusé par le système (`WSL/E_ACCESSDENIED`) avant les assertions. |
+| `bash infra-aws/scripts/check-infra-documentation.sh e750723^ WORKTREE` | Changements d'infrastructure documentés | Réussi : 13 fichiers d'infrastructure couverts. |
+| `git diff --check` | Aucun espace/format de patch invalide | Réussi. |
+
+### Surveillance post-déploiement
+
+Après une activation autorisée, surveiller le heartbeat worker, l'âge des tâches en attente, les échecs par file, la mémoire Redis, les alarmes ALB de latence, les 5xx et les cibles non saines. L'absence de trafic ne valide pas la disponibilité de l'API.
+
+### Retour arrière
+
+Si BullMQ n'est pas activé, conserver les cron API historiques. En cas de retour après activation, désactiver la bascule BullMQ par une livraison coordonnée et vérifier le traitement par le chemin historique avant de réduire/supprimer le worker ou Redis ; ne pas supprimer un broker contenant des travaux en attente. L'alarme de latence peut revenir à son comportement précédent uniquement par un changement Terraform relu et documenté.
+
+### Résultat final et éléments restant à faire
+
+L'écart documentaire est corrigé et le contrôle de changelog passe pour le candidat local. Un test obsolète de notification d'arrivée a été réaligné sur `RideProgressNotificationsService`. Les suites ciblées passent ; le test Redis reste à relancer sur un hôte où WSL est autorisé, et la suite Jest complète n'a pas été rerun après la correction ciblée. Aucun état de production, déploiement ou coût AWS actuel n'est revendiqué par cette entrée.
+
 ## INFRA-2026-11-27-001 — BullMQ SMS/KYC et worker isolé (préparation)
 
 - Local uniquement, aucun apply/déploiement/SMS réel. Configuration désactivée par défaut ; profil de préparation à zéro worker.

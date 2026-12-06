@@ -16,3 +16,23 @@ export function fieldPhoneVariants(canonical: string): string[] {
   const local = canonical.slice(4);
   return [canonical, `243${local}`, `00243${local}`, `0${local}`, local];
 }
+
+/** Numéro au format wa.me (indicatif pays, chiffres seuls) ; null s'il n'est pas exploitable. */
+export function whatsappNumber(
+  phone: string | null | undefined,
+): string | null {
+  const value = phone?.trim() ?? '';
+  if (!value) return null;
+  try {
+    return canonicalFieldPhone(value).slice(1);
+  } catch {
+    // Numéro hors RDC : seul un format international explicite est fiable.
+  }
+  const compact = value.replace(/[\s().-]/g, '');
+  const international = compact.startsWith('+')
+    ? compact.slice(1)
+    : compact.startsWith('00')
+      ? compact.slice(2)
+      : '';
+  return /^[1-9][0-9]{7,14}$/.test(international) ? international : null;
+}

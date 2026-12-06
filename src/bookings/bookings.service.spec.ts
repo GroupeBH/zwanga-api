@@ -2867,7 +2867,7 @@ describe('BookingsService trip payments', () => {
     );
   });
 
-  it('completes a boarded booking when the driver reaches the final trip destination', async () => {
+  it('keeps a boarded booking open when the final trip destination is not the passenger destination', async () => {
     const now = new Date();
     const unfinishedBooking = {
       ...booking,
@@ -2898,32 +2898,12 @@ describe('BookingsService trip payments', () => {
 
     const result = await service.evaluateAutomaticRideProgressForTrip('trip-1');
 
-    expect(result.events).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: 'dropoff_confirmed',
-          bookingId: 'booking-1',
-          detectionMethod: 'automatic_trip_destination',
-        }),
-        expect.objectContaining({
-          type: 'driver_arrived_destination',
-          tripId: 'trip-1',
-        }),
-      ]),
-    );
-    expect(bookingRepository.save).toHaveBeenCalledWith(
-      expect.objectContaining({
-        status: BookingStatus.COMPLETED,
-        droppedOff: true,
-        dropoffDetectionMethod: 'automatic_trip_destination',
-      }),
-    );
-    expect(tripRepository.save).toHaveBeenCalledWith(
-      expect.objectContaining({
-        status: TripStatus.COMPLETED,
-        completedAt: expect.any(Date),
-      }),
-    );
+    // The old assertion settled this passenger more than 10 km away from
+    // their destination. Arrival of the trip alone is not dropoff evidence.
+    expect(result.events).toEqual([]);
+    expect(bookingRepository.save).not.toHaveBeenCalled();
+    expect(tripRepository.save).not.toHaveBeenCalled();
+    expect(unfinishedBooking).toMatchObject({ status: BookingStatus.ACCEPTED, droppedOff: false });
   });
 
   it.each([0, 1])('keeps the automatic dropoff effect chain behind the successful write (affected=%s)', async (affected) => {

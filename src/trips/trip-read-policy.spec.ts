@@ -48,7 +48,7 @@ describe('Trip read privacy', () => {
     const access = { ...cached, bookings: [{ ...trip.bookings[0], status }] };
     expect(tripResponseForViewer(cached, 'passenger', access).driver).not.toHaveProperty('phone');
   });
-  it.each(['completed', 'cancelled'])('does not grant pending contact on a %s trip', status => {
+  it.each(['completed', 'cancelled', 'expired'])('does not grant pending contact on a %s trip', status => {
     const pending = { ...trip, status, bookings: [{ ...trip.bookings[0], status: BookingStatus.PENDING }] } as SanitizedTrip;
     expect(tripResponseForViewer(pending, 'passenger', pending).driver).not.toHaveProperty('phone');
   });

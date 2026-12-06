@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   Booking,
@@ -25,6 +25,7 @@ import { TripPaymentMode } from '../../payments/enums/trip-payment-mode.enum';
 import { AutomaticBoardingRepository } from '../repositories/automatic-boarding.repository';
 import type { AutomaticRideProgressEvent } from './automatic-ride-progress.model';
 import type { AfterAutomaticPickup } from './automatic-boarding.model';
+import { BookingWaitingService } from '../waiting/booking-waiting.service';
 import {
   calculatePointDistanceMeters,
   hasFreshGpsPair,
@@ -47,6 +48,8 @@ export class AutomaticBoardingService {
     private readonly repository: AutomaticBoardingRepository,
     private readonly locationHistoryService: LocationHistoryService,
     configService: ConfigService,
+    // Optional so boarding detection can be built without the waiting ledger (unit tests, tools).
+    @Optional() private readonly waiting?: BookingWaitingService,
   ) {
     this.boardingDetectionConfig = loadBoardingDetectionConfig(configService);
   }
@@ -111,6 +114,10 @@ export class AutomaticBoardingService {
     ) {
       booking.driverPickupArrivedAt = now;
       await this.repository.markDriverArrived(booking.id, now);
+      // The passenger learns the waiting rule when the wait starts, not when it becomes paid.
+      await this.waiting?.notifyDriverWaiting(booking).catch((error: unknown) =>
+        this.logger.warn(`Waiting notice not queued for booking ${booking.id}: ${error instanceof Error ? error.message : String(error)}`),
+      );
     }
 
     const driverId = booking.trip?.driverId;
@@ -225,6 +232,7 @@ export class AutomaticBoardingService {
         detection.candidate,
       );
     }
+    await this.settlePickupWait(booking, detection.candidate?.createdAt);
     await afterConfirmed(booking, {
       recoveredFromNoShow,
       wasPickedUp,
@@ -284,6 +292,22 @@ export class AutomaticBoardingService {
       now.getTime() - createdAt <=
         this.boardingDetectionConfig.candidateExpirationMs
     );
+  }
+
+  /** Bills the wait at the pickup point up to the moment both phones were first seen together,
+   * not up to the later confirmation by shared movement. Never blocks the boarding itself.
+   */
+  private async settlePickupWait(booking: Booking, togetherSince?: string) {
+    if (!this.waiting || booking.pickupWaitSettledAt || !booking.driverPickupArrivedAt) return;
+    try {
+      const fare = await this.waiting.settlePickupWait(booking.id, togetherSince ? new Date(togetherSince) : null);
+      // Later saves of this entity in the same evaluation must carry the new price.
+      Object.assign(booking, { pickupWaitSettledAt: new Date() }, fare);
+    } catch (error) {
+      this.logger.warn(
+        `Pickup wait not settled for booking ${booking.id}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   private canEvaluateAutomaticPickupProgress(booking: Booking): boolean {

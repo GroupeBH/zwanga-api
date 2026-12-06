@@ -93,6 +93,7 @@ integration(
           'kyc-evidence-v1': () => f.evidence.tick(),
           'profile-name-review-v1': () => f.nameReview.tick(f.reviewTime),
           'app-updates-v1': () => f.appUpdates.tick(),
+          'ongoing-trip-expiry-v1': async () => {},
         },
         (e) => events.push(e),
       );
@@ -358,6 +359,7 @@ integration(
           'kyc-evidence-v1': () => f.evidence.tick(),
           'profile-name-review-v1': () => f.nameReview.tick(f.reviewTime),
           'app-updates-v1': () => f.appUpdates.tick(),
+          'ongoing-trip-expiry-v1': async () => {},
         },
         (e) => events.push(e),
       );

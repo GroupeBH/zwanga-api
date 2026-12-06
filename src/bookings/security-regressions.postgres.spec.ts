@@ -302,6 +302,31 @@ const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
         relations: ['trip'],
       });
 
+    it.each([null, { type: 'Point' as const, coordinates: [15.32, -4.33] }])(
+      'a changed destination rejects an old GPS snapshot (%j) without settlement, but accepts fresh evidence',
+      async (previousDestination) => {
+        await pickup();
+        const bookings = db.getRepository(Booking);
+        await bookings.update(bookingId, { passengerDestinationPoint: previousDestination });
+        const stale = await snapshot();
+        await bookings.update(bookingId, {
+          passengerDestinationPoint: { type: 'Point', coordinates: [15.34, -4.35] },
+        });
+        const effects = jest.fn(async (booking: Booking) => booking);
+
+        expect(await automaticDropoff().completeAutomaticDropoff(
+          stale, new Date(), 'automatic_trip_destination', effects,
+        )).toBeNull();
+        expect(effects).not.toHaveBeenCalled();
+        expect(await snapshot()).toMatchObject({ status: BookingStatus.ACCEPTED, droppedOff: false });
+
+        expect(await automaticDropoff().completeAutomaticDropoff(
+          await snapshot(), new Date(), 'automatic_driver_destination', effects,
+        )).toMatchObject({ type: 'dropoff_confirmed' });
+        expect(effects).toHaveBeenCalledTimes(1);
+      },
+    );
+
     it('concurrent GPS replicas complete once and run the follow-up after releasing the row lock', async () => {
       await pickup();
       const first = await snapshot();

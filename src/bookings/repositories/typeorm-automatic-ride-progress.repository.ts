@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Raw, Repository } from 'typeorm';
+import { DataSource, IsNull, Raw, Repository } from 'typeorm';
 import { Booking, BookingStatus } from '../entities/booking.entity';
 import { readRideProgressBookings } from '../read-ride-progress';
 import { enqueueRideProgress } from '../../tracking/ride-progress-queue';
@@ -31,6 +31,7 @@ export class TypeOrmAutomaticRideProgressRepository extends AutomaticRideProgres
   async confirmDropoff(
     bookingId: string,
     patch: AutomaticDropoffPatch,
+    expectedDestination: Booking['passengerDestinationPoint'],
   ): Promise<boolean> {
     const result = await this.bookings.update(
       {
@@ -38,6 +39,14 @@ export class TypeOrmAutomaticRideProgressRepository extends AutomaticRideProgres
         status: BookingStatus.ACCEPTED,
         droppedOff: false,
         rideDeclarations: Raw(NO_RIDE_DISPUTE_SQL),
+        // Compare in the winning UPDATE, not in a separate read: a route
+        // change can commit while the evaluator is awaiting GPS history.
+        passengerDestinationPoint: expectedDestination
+          ? Raw(
+              (column) => `ST_Equals(CAST(${column} AS geometry), ST_SetSRID(ST_GeomFromGeoJSON(:dropoffDestination), 4326))`,
+              { dropoffDestination: JSON.stringify(expectedDestination) },
+            )
+          : IsNull(),
       },
       patch,
     );

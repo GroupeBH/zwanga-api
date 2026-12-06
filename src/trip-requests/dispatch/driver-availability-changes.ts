@@ -25,7 +25,7 @@ export class DriverAvailabilityChanges implements EntitySubscriberInterface, OnM
     const id = event.entity?.id ?? event.databaseEntity?.id;
     const status = event.entity?.status;
     if (!kind || !id || !status || event.databaseEntity?.status === status) return;
-    if (kind === 'trip' && !['completed', 'cancelled'].includes(status)) return;
+    if (kind === 'trip' && !['completed', 'cancelled', 'expired'].includes(status)) return;
     if (kind === 'request' && ['pending', 'offers_received'].includes(status)) return;
     const change: AvailabilityChange = { kind, id };
     if (!event.queryRunner.isTransactionActive) { this.enqueue(change); return; }
@@ -60,7 +60,7 @@ export class DriverAvailabilityChanges implements EntitySubscriberInterface, OnM
           if (change.kind === 'request') await this.wakeups.requestReleased(change.id);
           else {
             const [trip] = await this.db.query(`SELECT "driverId" FROM trips WHERE id=$1
-              AND status IN ('completed','cancelled')`, [change.id]);
+              AND status IN ('completed','cancelled','expired')`, [change.id]);
             if (trip) await this.wakeups.driversAvailable([trip.driverId]);
           }
         } catch { /* A hint is optional; SQL cron remains the recovery path. */ }

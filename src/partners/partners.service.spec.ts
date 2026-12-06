@@ -125,6 +125,9 @@ describe('PartnersService field access', () => {
     ];
     Object.assign(members, { find: jest.fn().mockResolvedValue(teamMembers) });
     leads.find.mockResolvedValue([{ id: 'lead-1' }, { id: 'lead-2' }]);
+    // Un filleul a fait son premier trajet ce mois : il s'ajoute au dossier démarché.
+    const query = jest.fn().mockResolvedValue([{ firstTripAt: new Date() }]);
+    Object.assign(leads, { manager: { query } });
     Object.assign(service, { targets: { findBy: jest.fn().mockResolvedValue([{ goal: 10 }, { goal: 12 }]) } });
     const today = new Date();
     const yesterday = new Date(today.getTime() - 86400000);
@@ -134,7 +137,8 @@ describe('PartnersService field access', () => {
     ]; });
 
     const result = await service.fieldTeam('22222222-2222-4222-8222-222222222222', organization.id);
-    expect(result.performance).toMatchObject({ agents: 2, contacted: 2, registered: 2, firstTrips: 1, targetGoal: 22, targetsDefined: 2 });
+    expect(result.performance).toMatchObject({ agents: 2, contacted: 2, registered: 2, firstTrips: 2, targetGoal: 22, targetsDefined: 2 });
+    expect(query).toHaveBeenCalledWith(expect.any(String), [organization.id, ['agent-1', 'agent-2']]);
     expect(result.members).toEqual([
       { userId: 'agent-1', name: 'Alice Ilunga', role: 'FIELD_AGENT', zones: [] },
       { userId: 'agent-2', name: 'Jean Mbuyi', role: 'FIELD_AGENT', zones: [] },

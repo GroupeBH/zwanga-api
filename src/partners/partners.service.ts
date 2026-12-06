@@ -46,7 +46,7 @@ export class PartnersService {
     return member;
   }
 
-  private async fieldMember(userId: string, organizationId: string, write = false): Promise<PartnerMember> {
+  async fieldMember(userId: string, organizationId: string, write = false): Promise<PartnerMember> {
     const member = await this.member(userId, organizationId);
     if ((write ? member.organization.status !== 'ACTIVE' : !['ACTIVE', 'SUSPENDED', 'CLOSED'].includes(member.organization.status)) || !member.organization.partnerTypes.some((type) => type.type === 'FIELD_MARKETING' && type.status === 'ACTIVE') || !['ORG_ADMIN', 'FIELD_SUPERVISOR', 'FIELD_AGENT'].includes(member.role)) {
       throw new ForbiddenException('Accès terrain refusé');
@@ -411,6 +411,23 @@ export class PartnersService {
     return { items: items.map(({ firstTripAt: _firstTripAt, ...lead }) => lead), total, page, limit };
   }
 
+  /**
+   * Premiers trajets du mois réalisés par les filleuls des agents. Un conducteur déjà démarché par l'équipe
+   * est compté avec son dossier : jamais deux fois.
+   */
+  private async referralFirstTrips(organizationId: string, agentIds: string[], period: string): Promise<number> {
+    if (!agentIds.length) return 0;
+    const rows: { firstTripAt: Date }[] = await this.leads.manager.query(`SELECT first.at AS "firstTripAt"
+      FROM referral_profiles p JOIN users u ON u.id=p."userId"
+      CROSS JOIN LATERAL (SELECT MIN(t."completedAt") AS at FROM trips t WHERE t."driverId"=u.id AND t.status='completed') first
+      WHERE p."referredByUserId"=ANY($2::uuid[]) AND first.at >= COALESCE(p."referredAt",p."createdAt")
+        AND first.at >= date_trunc('month', now()) - interval '2 days'
+        AND NOT EXISTS (SELECT 1 FROM partner_field_leads l WHERE l."organizationId"=$1
+          AND l.phone='+243' || right(regexp_replace(u.phone,'[^0-9]','','g'),9) AND l."createdAt" <= first.at)`, [organizationId, agentIds]);
+    const month = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kinshasa', year: 'numeric', month: '2-digit' });
+    return rows.filter((row) => month.format(new Date(row.firstTripAt)).startsWith(period)).length;
+  }
+
   async overview(userId: string, organizationId: string, view?: 'summary') {
     const member = await this.fieldMember(userId, organizationId);
     const team = member.role !== 'FIELD_AGENT';
@@ -427,15 +444,17 @@ export class PartnersService {
         return result;
       });
       const target = await this.targets.findOneBy({ organizationId, agentId: userId, period: summary.period });
-      return { target: target ? { period: summary.period, goal: target.goal, achieved: summary.achieved } : null,
-        zones: member.zones ?? [], leads: [], summary };
+      const achieved = target ? summary.achieved + await this.referralFirstTrips(organizationId, [userId], summary.period) : summary.achieved;
+      return { target: target ? { period: summary.period, goal: target.goal, achieved } : null,
+        zones: member.zones ?? [], leads: [], summary: { ...summary, achieved } };
     }
     const leads = await this.leads.find({ where: team ? { organizationId } : { organizationId, agentId: userId }, order: { createdAt: 'DESC' } });
     const progress = await this.leadProgress(leads);
     const period = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kinshasa', year: 'numeric', month: '2-digit' }).format(new Date()).slice(0, 7);
     const target = await this.targets.findOneBy({ organizationId, agentId: userId, period });
     const achieved = progress.filter((lead) => lead.agentId === userId && lead.firstTripAt && new Date(lead.firstTripAt).getTime() >= new Date(lead.createdAt).getTime() && new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kinshasa', year: 'numeric', month: '2-digit' }).format(new Date(lead.firstTripAt)).startsWith(period)).length;
-    return { target: target ? { period, goal: target.goal, achieved } : null, zones: member.zones ?? [], leads: progress.map(({ firstTripAt: _firstTripAt, ...lead }) => lead) };
+    const referred = target ? await this.referralFirstTrips(organizationId, [userId], period) : 0;
+    return { target: target ? { period, goal: target.goal, achieved: achieved + referred } : null, zones: member.zones ?? [], leads: progress.map(({ firstTripAt: _firstTripAt, ...lead }) => lead) };
   }
 
   async fieldTeam(userId: string, organizationId: string) {
@@ -469,6 +488,7 @@ export class PartnersService {
         if (lead.firstTripAt && new Date(lead.firstTripAt).getTime() >= new Date(lead.createdAt).getTime() && month.format(new Date(lead.firstTripAt)).startsWith(period)) totals.firstTrips++;
       }
     }
+    totals.firstTrips += await this.referralFirstTrips(organizationId, agentIds, period);
     return {
       organization: { id: organizationId, displayName: organization.displayName, status: organization.status },
       myRole,

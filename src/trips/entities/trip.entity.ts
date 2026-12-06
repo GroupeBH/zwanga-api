@@ -25,10 +25,12 @@ export enum TripStatus {
   ACTIVE = 'ongoing',
   COMPLETED = 'completed',
   CANCELLED = 'cancelled',
+  EXPIRED = 'expired',
 }
 
 @Entity('trips')
 @Index('IDX_trips_driver_history', ['driverId', 'departureDate', 'id'])
+@Index('IDX_trips_ongoing_expiry', { synchronize: false })
 @Index(['departureLocation'])
 @Index(['arrivalLocation'])
 @Index(['departureDate'])
@@ -38,6 +40,21 @@ export enum TripStatus {
   where: `"status" = 'ongoing'`,
 })
 export class Trip {
+  @Column({ type: 'timestamptz', nullable: true, update: false })
+  expiredAt: Date | null;
+
+  @Column({ type: 'varchar', length: 64, nullable: true, update: false })
+  expirationReason: string | null;
+
+  @Column({ type: 'double precision', nullable: true, update: false })
+  expiryRoadDistanceMeters: number | null;
+
+  @Column({ type: 'timestamptz', default: () => "'1970-01-01T00:00:00Z'", select: false, update: false })
+  ongoingExpiryNextCheckAt: Date;
+
+  @Column({ type: 'uuid', nullable: true, select: false, update: false })
+  ongoingExpiryLease: string | null;
+
   @Column({ type: 'text', array: true, default: () => "ARRAY['electronic','points','cash']" })
   acceptedPaymentModes: TripPaymentMode[];
 

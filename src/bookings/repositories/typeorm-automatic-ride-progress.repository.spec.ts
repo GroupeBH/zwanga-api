@@ -98,7 +98,7 @@ describe('automatic ride progress SQL adapter', () => {
         droppedOffAt: now,
         dropoffDetectionMethod: 'automatic_driver_destination',
       };
-      expect(await repository.confirmDropoff('booking', patch)).toBe(
+      expect(await repository.confirmDropoff('booking', patch, null)).toBe(
         affected === 1,
       );
       const [where, changes] = bookings.update.mock.calls[0];
@@ -108,10 +108,21 @@ describe('automatic ride progress SQL adapter', () => {
         droppedOff: false,
       });
       expect(where.rideDeclarations.type).toBe('raw');
+      expect(where.passengerDestinationPoint.type).toBe('isNull');
       expect(where.rideDeclarations.getSql('declarations')).toBe(
         NO_RIDE_DISPUTE_SQL('declarations'),
       );
       expect(changes).toBe(patch);
     },
   );
+
+  it('compares the observed destination in SQL without interpolating coordinates', async () => {
+    const bookings = { update: jest.fn().mockResolvedValue({ affected: 0 }) };
+    const repository = new TypeOrmAutomaticRideProgressRepository(bookings as any, {} as DataSource);
+    const destination = { type: 'Point' as const, coordinates: [15.32, -4.33] };
+    expect(await repository.confirmDropoff('booking', {} as any, destination)).toBe(false);
+    const predicate = bookings.update.mock.calls[0][0].passengerDestinationPoint;
+    expect(predicate.getSql('destination')).toBe('ST_Equals(CAST(destination AS geometry), ST_SetSRID(ST_GeomFromGeoJSON(:dropoffDestination), 4326))');
+    expect(predicate.objectLiteralParameters).toEqual({ dropoffDestination: JSON.stringify(destination) });
+  });
 });

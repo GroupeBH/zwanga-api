@@ -1,10 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { LocationHistoryService } from '../../common/services/location-history.service';
 import { isFreshLocationTimestamp } from '../../common/utils/tracking-coordinates';
 import { Booking, BookingStatus } from '../entities/booking.entity';
 import { CoalescedRideProgress } from '../coalesced-ride-progress';
 import { AutomaticRideProgressRepository } from '../repositories/automatic-ride-progress.repository';
 import { hasFreshGpsPair } from './ride-progress-geometry';
+import { BookingWaitingProgressService } from '../waiting/booking-waiting-progress.service';
 import {
   AutomaticRideProgressOptions,
   AutomaticRideProgressResult,
@@ -19,6 +20,8 @@ export class AutomaticRideProgressService {
   constructor(
     private readonly repository: AutomaticRideProgressRepository,
     private readonly locationHistoryService: LocationHistoryService,
+    // Optional so the progression can be built without the waiting ledger (unit tests, tools).
+    @Optional() private readonly waiting?: BookingWaitingProgressService,
   ) {}
 
   enqueue(tripId: string): Promise<void> {
@@ -76,6 +79,8 @@ export class AutomaticRideProgressService {
     const result: AutomaticRideProgressResult = { tripId, events: [] };
 
     for (const booking of bookings) {
+      // Before drop-off detection: a stop left behind is closed and billed while the price can still change.
+      await this.waiting?.onRideProgress(booking);
       if (
         options.checkProximity &&
         booking.status === BookingStatus.ACCEPTED &&

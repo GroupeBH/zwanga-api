@@ -58,6 +58,13 @@ import { MixedCashPaymentController } from './mixed-cash-payment.controller';
 import { TokenCashFallbackController } from './token-cash-fallback.controller';
 import { TokenCashFallbackService } from './token-cash-fallback.service';
 import { Booking } from './entities/booking.entity';
+import { BookingDestinationChange } from './destination-changes/booking-destination-change.entity';
+import { BookingDestinationChangesController } from './destination-changes/booking-destination-changes.controller';
+import { BookingDestinationChangesService } from './destination-changes/booking-destination-changes.service';
+import { BookingPassengerSeparation, BookingWait } from './waiting/booking-wait.entity';
+import { BookingWaitingController } from './waiting/booking-waiting.controller';
+import { BookingWaitingService } from './waiting/booking-waiting.service';
+import { BookingWaitingProgressService } from './waiting/booking-waiting-progress.service';
 import { Trip } from '../trips/entities/trip.entity';
 import { User } from '../users/entities/user.entity';
 import { NotificationsModule } from '../notifications/notifications.module';
@@ -78,6 +85,9 @@ import {
   imports: [
     TypeOrmModule.forFeature([
       Booking,
+      BookingDestinationChange,
+      BookingWait,
+      BookingPassengerSeparation,
       Trip,
       User,
       PassengerTripInterruptionRequest,
@@ -93,7 +103,7 @@ import {
     DriverSettlementsModule,
     ReferralsModule,
   ],
-  controllers: [BookingPaymentWebhookController, BookingsController, RideDeclarationsController, CashReceiptsController, MixedCashPaymentController, TokenCashFallbackController, PaymentRequestController],
+  controllers: [BookingPaymentWebhookController, BookingsController, BookingDestinationChangesController, BookingWaitingController, RideDeclarationsController, CashReceiptsController, MixedCashPaymentController, TokenCashFallbackController, PaymentRequestController],
   providers: [
     BookingPaymentsService,
     { provide: BookingPaymentRepository, useClass: TypeOrmBookingPaymentRepository },
@@ -140,6 +150,8 @@ import {
     },
     BookingResponseInterceptor, BookingsService, RideDeclarationsService, ArrivalAssistanceService,
     CashReceiptsService, MixedCashPaymentService, TokenCashFallbackService, PaymentRequestService,
+    BookingDestinationChangesService,
+    BookingWaitingService, BookingWaitingProgressService,
   ],
   exports: [BookingsService],
 })
