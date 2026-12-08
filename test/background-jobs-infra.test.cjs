@@ -115,13 +115,56 @@ test('CI keeps the existing API app-update configuration when rolling out the ne
     const worker = JSON.parse(registration[3]).containerDefinitions[0];
     if (config.updateSecret) {
       assert.deepEqual(worker.secrets, [{ name: 'APP_UPDATES_ENABLED', valueFrom: config.updateSecret }]);
-      assert.deepEqual(worker.environment, []);
+      assert.deepEqual(worker.environment, [{ name: 'DIDIT_ADMIN_REVIEW_ENABLED', value: 'false' }]);
     } else {
-      assert.deepEqual(worker.environment, [{ name: 'APP_UPDATES_ENABLED', value: config.updateValue ?? 'false' }]);
+      assert.deepEqual(worker.environment, [{ name: 'APP_UPDATES_ENABLED', value: config.updateValue ?? 'false' }, { name: 'DIDIT_ADMIN_REVIEW_ENABLED', value: 'false' }]);
       assert.deepEqual(worker.secrets, []);
     }
   }
   const s = scenario({ updateSecret: 'test-arn', updateValue: 'true' });
   await assert.rejects(deployJobs(s.options), /Ambiguous/);
   assert.equal(s.calls.some(args => args[1] === 'register-task-definition'), false);
+});
+
+test('worker arbitration follows API configuration, never a stale enabled worker template', async () => {
+  for (const configured of [undefined, { value: 'false' }, { value: 'true' }, { valueFrom: 'test-review-flag' }]) {
+    const s = scenario();
+    const original = s.options.aws;
+    s.options.aws = async args => {
+      const result = await original(args);
+      if (args[1] === 'describe-task-definition') {
+        const container = result.taskDefinition.containerDefinitions[0];
+        if (args[3] === 'api:2' && configured) {
+          const key = configured.valueFrom ? 'secrets' : 'environment';
+          container[key].push({ name: 'DIDIT_ADMIN_REVIEW_ENABLED', ...configured });
+        } else if (args[3] !== 'api:2') {
+          container.environment = [{ name: 'DIDIT_ADMIN_REVIEW_ENABLED', value: 'true' }];
+        }
+      }
+      return result;
+    };
+    await deployJobs(s.options);
+    const worker = JSON.parse(s.calls.find(args => args[1] === 'register-task-definition')[3]).containerDefinitions[0];
+    const flags = [...worker.secrets, ...worker.environment].filter(v => v.name === 'DIDIT_ADMIN_REVIEW_ENABLED');
+    assert.deepEqual(flags, [{ name: 'DIDIT_ADMIN_REVIEW_ENABLED', ...(configured ?? { value: 'false' }) }]);
+  }
+  assert.match(hcl, /"DIDIT_ADMIN_REVIEW_ENABLED"/);
+  assert.match(readFileSync('infra-aws/ecs.tf', 'utf8'), /DIDIT_ADMIN_REVIEW_ENABLED\s*=\s*"false"/);
+});
+
+test('new route-based queue receives only the API maps SSM reference, never payment or JWT credentials', async () => {
+  const s = scenario();
+  const original = s.options.aws;
+  s.options.aws = async args => {
+    const result = await original(args);
+    if (args[1] === 'describe-task-definition' && args[3] === 'api:2')
+      result.taskDefinition.containerDefinitions[0].secrets.push(
+        { name: 'GOOGLE_MAPS_API_KEY', valueFrom: 'test-maps-reference' },
+        { name: 'JWT_SECRET', valueFrom: 'must-not-copy' },
+      );
+    return result;
+  };
+  await deployJobs(s.options);
+  const worker = JSON.parse(s.calls.find(args => args[1] === 'register-task-definition')[3]).containerDefinitions[0];
+  assert.deepEqual(worker.secrets, [{ name: 'GOOGLE_MAPS_API_KEY', valueFrom: 'test-maps-reference' }]);
 });

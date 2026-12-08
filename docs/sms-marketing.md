@@ -156,6 +156,75 @@ après l'instant du clic et exactement-une-livraison ne peuvent être garantis.
 
 ## Configuration et préparation AWS ultérieure
 
+### Désinscription web et activation locale (7 décembre 2026)
+
+Le dépôt voisin `zwanga-web` fournit maintenant GET/POST `/s/:code`.
+Sa variable serveur `SMS_OPT_OUT_API_BASE_URL` doit inclure `/api/v1` et viser
+le même environnement que les campagnes. En local : web sur 3001, API sur 5200.
+Un GET affiche le formulaire sans désinscrire ; le POST explicite confirme.
+La route échoue en 503 si l'API ne répond pas, sans annoncer un faux succès.
+
+Le domaine choisi est `zwanga-app.com` : les paramètres backend/worker sont
+`SMS_MARKETING_OPT_OUT_BASE_URL=https://zwanga-app.com/s/` et
+`SMS_MARKETING_LINK_HOST=zwanga-app.com`. Déployer le raccordement avant de
+diffuser ces liens. Ne pas envoyer des liens vers la base de production pour
+des campagnes créées dans la base locale : leurs codes ne seraient pas reconnus.
+
+L'opérateur ayant confirmé l'autorisation des requêtes locales, le transport
+marketing accepte désormais l'accès direct **uniquement** en `development` ou
+`test`, avec `MOBISHASTRA_PROXY_REQUIRED=false` explicite et sans URL de proxy.
+En production le proxy reste obligatoire, quelle que soit cette variable.
+Un proxy invalide n'entraîne jamais de repli direct. Autorisation promotionnelle,
+TLS, contrôles du domaine HTTPS, fenêtre, plafonds et limites d'encodage restent
+obligatoires. Aucun appel réel n'est réalisé par les contrôles ci-dessous.
+
+```powershell
+node scripts/local-jobs.cjs --check --sms --didit
+```
+
+Ce contrôle réutilise les validations métier et n'affiche que les noms des
+paramètres bloquants. Il ne vérifie pas les droits AWS, la confidentialité réelle
+du bucket, la connexion fournisseur, le déploiement web ni les travaux en attente.
+
+Après revue des campagnes/archives en attente, vérification du bucket et du lien
+public, compilation, puis arrêt du worker local précédent :
+
+```powershell
+# Un seul worker local, activation explicite par fonction :
+node scripts/local-jobs.cjs --sms
+# Ou, une fois les hôtes médias et le bucket vérifiés :
+node scripts/local-jobs.cjs --didit
+```
+
+Sans ces options, les fournisseurs payants restent désactivés même si `.env`
+les active. Le lanceur refuse une base distante, le mode production et tout Redis
+jobs autre que `redis://127.0.0.1:6381`. `.env.jobs.local` complète `.env` pour
+Redis/les réglages locaux ; il ne contient plus de faux paramètres fournisseurs
+qui masqueraient ceux de `.env`. L'ancien préchargeur privé reste volontairement
+sans fournisseurs. Le nouveau lanceur nécessite les dépendances de développement
+locales (`ts-node`) pour lire les validateurs source, ainsi qu'un build récent
+pour démarrer le worker. Il ne constitue pas une commande de déploiement.
+
+Ne pas démarrer les deux commandes en parallèle sur le même port de santé.
+Les deux options peuvent être combinées après validation indépendante.
+L'API doit également être redémarrée avec les paramètres correspondants ; pour
+Didit, activer `DIDIT_KYC_ARCHIVE_ENABLED=true` sur l'API seulement après validation.
+L'arrêt de la collecte n'arrête pas les purges : le mode local sans Didit retire
+aussi le bucket de l'environnement du worker pour éviter toute suppression S3.
+
+Contrôles du 7 décembre 2026 : 121 tests backend ciblés (dont TLS simulé en accès
+direct et via proxy), 7 tests du lanceur et 16 tests web réussis. TypeScript web
+réussi ; vérification TypeScript complète du backend interrompue par la limite
+mémoire de 768 Mio, donc aucun nouveau build ni redémarrage du worker revendiqué.
+Le lanceur refuse les fichiers compilés absents ou antérieurs aux sources de ces
+fonctionnalités. L'accès HTTP local à /s/ retourne bien un 503 explicite lorsque
+l'API 5200 est arrêtée. Le domaine public redirige puis renvoie encore 404.
+Contrôles S3 en lecture seule : quatre protections Block Public Access actives,
+chiffrement AES256, aucune bucket policy ni règle lifecycle configurée. La purge
+de rétention reste applicative ; ses droits et son exécution doivent être vérifiés
+avant un archivage réel. Les hôtes DIDIT_KYC_MEDIA_HOSTS manquent encore.
+Aucun SMS réel, archivage, suppression S3 ou déploiement effectué pour ces tests.
+
 | Variable                             | Défaut / condition                                         |
 | ------------------------------------ | ---------------------------------------------------------- |
 | `SMS_MARKETING_ENABLED`              | `false`                                                    |

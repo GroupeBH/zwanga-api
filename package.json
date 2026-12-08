@@ -143,10 +143,14 @@
   "overrides": {
     "@opentelemetry/instrumentation-http": "$@opentelemetry/instrumentation-http",
     "systeminformation": "5.33.16",
-    "glob@>=9 <14.0.2": "14.0.2",
-    "minimatch@>=7 <11.0.1": "11.0.1",
+    "glob@>=9 <14.0.6": "14.0.6",
+    "minimatch@>=7 <11.0.10": "11.0.10",
+    "cross-spawn@>=7 <7.1.1": "7.1.1",
+    "terser@>=5 <5.51.3": "5.51.3",
+    "test-exclude": "8.0.0",
     "multer": "$multer",
-    "engine.io": "6.6.11",
+    "engine.io": "6.6.13",
+    "ws@>=8 <8.23.0": "8.23.0",
     "proxy-addr": "2.0.8",
     "handlebars": "4.7.10",
     "js-yaml@^4.0.0": "4.3.2",
@@ -156,7 +160,7 @@
     },
     "socket.io-parser": "4.2.7",
     "uuid@9.0.1": "11.1.1",
-    "websocket-driver": "0.7.5",
+    "websocket-driver": "0.8.3",
     "@grpc/grpc-js": "1.14.6",
     "@nestjs/swagger": {
       "js-yaml": "5.4.1"

@@ -1,4 +1,4 @@
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
+import { IsNumber, ValidateNested, ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { FIELD_STAGES } from './field-summary';
@@ -77,7 +77,13 @@ export class SetFieldTargetDto {
   @IsInt() @Min(1) @Max(100000) goal: number;
 }
 
+export class FieldCoverageDto {
+  @IsNumber() @Min(-90) @Max(90) latitude: number;
+  @IsNumber() @Min(-180) @Max(180) longitude: number;
+}
+
 export class SetFieldZonesDto {
+  @IsOptional() @ValidateNested() @Type(() => FieldCoverageDto) coverage?: FieldCoverageDto | null;
   @IsArray() @ArrayMaxSize(20) @IsString({ each: true }) @MinLength(2, { each: true }) @MaxLength(100, { each: true }) zones: string[];
 }
 

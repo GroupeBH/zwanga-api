@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException, Inject, Optional, Logger } from '@nestjs/common';
+import { Injectable, BadRequestException, ServiceUnavailableException, Inject, Optional, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { promises as fs } from 'fs';
 import { join } from 'path';
@@ -47,10 +47,14 @@ export class FileUploadService {
    */
   async saveFile(
     file: { mimetype: string; size: number; originalname: string; buffer: Buffer },
-    subfolder: 'profiles' | 'kyc' | 'vehicles',
+    subfolder: 'profiles' | 'agents-profiles' | 'kyc' | 'vehicles',
+    options: { storage?: 's3' } = {},
   ): Promise<string | null> {
     if (!file) {
       return null;
+    }
+    if ((options.storage === 's3' || subfolder === 'agents-profiles') && (!this.useS3 || !this.s3Service)) {
+      throw new ServiceUnavailableException('Le stockage S3 des photos est indisponible. La carte n’a pas été enregistrée.');
     }
 
     this.logger.debug(`Processing file upload: ${file.originalname} (${file.mimetype}, ${(file.size / 1024).toFixed(2)}KB) to ${subfolder}`);

@@ -587,7 +587,7 @@ describe('DiditKycService', () => {
   );
 
   it('versions a new Didit approval and clears attribution to an older admin rejection', async () => {
-    const previousDate = new Date(Date.now() + 1_000);
+    const previousDate = new Date(Date.now() - 1_000);
     Object.assign(kyc, { status: KycStatus.REJECTED, reviewedAt: previousDate, reviewedBy: 'admin-1' });
     (global.fetch as jest.Mock).mockResolvedValue(createFetchResponse({
       session_id: 'session-1', status: 'Approved', vendor_data: user.id,
@@ -595,6 +595,26 @@ describe('DiditKycService', () => {
     await service.syncSession(user.id, { sessionId: 'session-1' });
     expect(kyc.reviewedAt.getTime()).toBeGreaterThan(previousDate.getTime());
     expect(kyc.reviewedBy).toBeNull();
+  });
+
+  it('ignores a provider read begun before an admin decision, even when the previous decision date was preserved', async () => {
+    Object.assign(kyc, { status: KycStatus.APPROVED, reviewedBy: 'admin-1', reviewedAt: new Date('2026-12-01'), updatedAt: new Date('2026-12-07T12:01:00Z') });
+    await (service as any).applyDiditState({ userId: user.id, sessionId: 'session-1', source: 'webhook', observedAt: new Date('2026-12-07T12:00:00Z'), payload: { session_id: 'session-1', vendor_data: user.id, status: 'In Review' } });
+    expect(kyc.status).toBe(KycStatus.APPROVED);
+    expect(txKycRepository.save).not.toHaveBeenCalled();
+  });
+
+  it('does not let an unrefreshed webhook overwrite an admin decision', async () => {
+    Object.assign(kyc, { status: KycStatus.REJECTED, reviewedBy: 'admin-1', reviewedAt: new Date() });
+    await expect((service as any).applyDiditState({ userId: user.id, sessionId: 'session-1', source: 'webhook', payload: { session_id: 'session-1', vendor_data: user.id, status: 'Approved' } })).rejects.toMatchObject({ status: 503 });
+    expect(txKycRepository.save).not.toHaveBeenCalled();
+  });
+
+  it('preserves a manual refusal reason on an identical provider callback', async () => {
+    Object.assign(kyc, { status: KycStatus.REJECTED, reviewedBy: 'admin-1', rejectionReason: 'Document illisible : merci de refaire la photo.', reviewedAt: new Date() });
+    (global.fetch as jest.Mock).mockResolvedValue(createFetchResponse({ session_id: 'session-1', status: 'Declined', vendor_data: user.id }));
+    await service.syncSession(user.id, { sessionId: 'session-1' });
+    expect(kyc.rejectionReason).toBe('Document illisible : merci de refaire la photo.');
   });
 
   it('activates only an explicitly requested driver profile after approval', async () => {

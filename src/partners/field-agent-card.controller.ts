@@ -5,12 +5,39 @@ import {
   Param,
   ParseUUIDPipe,
   Request,
+  Body, Put, UploadedFile, UseInterceptors, UseGuards,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { Public } from '../common/decorators/public.decorator';
 import { SensitiveThrottle } from '../common/decorators/sensitive-throttle.decorator';
 import { FieldAgentCardService } from './field-agent-card.service';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { IMAGE_UPLOAD_OPTIONS } from '../common/image-upload-policy';
+import { Roles } from '../common/decorators/roles.decorator';
+import { RolesGuard } from '../common/guards/roles.guard';
+import { UserRole } from '../users/entities/user.entity';
+import { SaveAgentCardDto } from './field-management.dto';
+
+@ApiTags('Partners')
+@Controller('partners/admin/organizations/:id/field/agents/:agentId/card')
+@UseGuards(RolesGuard)
+@Auth()
+@Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+@SensitiveThrottle(30, 60000)
+export class AdminFieldAgentCardController {
+  constructor(private readonly cards: FieldAgentCardService) {}
+  @Get()
+  @Header('Cache-Control', 'private, no-store')
+  read(@Param('id', ParseUUIDPipe) id: string, @Param('agentId', ParseUUIDPipe) agentId: string) {
+    return this.cards.adminRead(id, agentId);
+  }
+  @Put()
+  @UseInterceptors(FileInterceptor('photo', IMAGE_UPLOAD_OPTIONS))
+  save(@Request() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Param('agentId', ParseUUIDPipe) agentId: string, @Body() dto: SaveAgentCardDto, @UploadedFile() photo?: Express.Multer.File) {
+    return this.cards.adminSave(req.user.userId, id, agentId, dto, photo);
+  }
+}
 
 interface AuthenticatedRequest {
   user: { userId: string };

@@ -189,9 +189,21 @@ describe('admin dates, sorting, batch and Store contracts', () => {
       SafetyController.prototype.reportStats,
       SafetyController.prototype.bulkReports,
       AdminController.prototype.bulkBookings,
+      AdminController.prototype.getAllBookings,
+      AdminController.prototype.exportBookings,
     ]) {
       expect(Reflect.getMetadata(ROLES_KEY, method)).toEqual([UserRole.ADMIN]);
     }
+  });
+  it('forwards the same booking search to list and export without applying pagination to the export', async () => {
+    const service = { getAllBookings: jest.fn(), exportBookingsXls: jest.fn().mockResolvedValue({ buffer: Buffer.from('xls') }) };
+    const controller = new AdminController(service as any, {} as any, {} as any);
+    const send = jest.spyOn(controller as any, 'sendSpreadsheet').mockReturnValue('download');
+    await controller.getAllBookings(2, 50, undefined, undefined, undefined, undefined, 'AuditNull');
+    expect(service.getAllBookings).toHaveBeenCalledWith(2, 50, undefined, { from: undefined, to: undefined, sort: undefined }, 'AuditNull');
+    await controller.exportBookings({} as any, undefined, 'AuditNull');
+    expect(service.exportBookingsXls).toHaveBeenCalledWith(undefined, 'AuditNull');
+    expect(send).toHaveBeenCalled();
   });
   it('allows limit=100 on stores/syncs, validates the DTO and forwards it unchanged', async () => {
     const pipe = new ValidationPipe({

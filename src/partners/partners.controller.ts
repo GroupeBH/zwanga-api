@@ -31,6 +31,10 @@ export class PartnersController {
   @SensitiveThrottle(30, 60000)
   fieldLeads(@Request() req, @Param('id', ParseUUIDPipe) id: string, @Query() query: FieldLeadPageQuery) { return this.partners.fieldLeadsPage(req.user.userId, id, query); }
 
+  @Get('organizations/:id/field/zones/live')
+  @SensitiveThrottle(30, 60000)
+  fieldZonesLive(@Request() req, @Param('id', ParseUUIDPipe) id: string) { return this.partners.fieldZonesLive(req.user.userId, id); }
+
   @Get('organizations/:id/field/team')
   fieldTeam(@Request() req, @Param('id', ParseUUIDPipe) id: string) { return this.partners.fieldTeam(req.user.userId, id); }
 

@@ -1,5 +1,591 @@
 # Journal détaillé des changements d'infrastructure AWS
 
+## INFRA-2026-12-08-009 — Contrôle après apply et préparation du déploiement CI
+
+### Résultat observé
+
+8 décembre 2026, Africa/Kinshasa. Après confirmation de l'opérateur, les lectures
+AWS dans le compte `046374119247`, région `eu-central-1`, confirment les effets
+attendus du plan examiné en entrée 008 :
+
+- La définition API `zwanga-api-production-api:49` est active et contient les
+  17 nouvelles références SSM SMS/Didit, sans référence attendue manquante.
+- La définition worker `zwanga-api-production-jobs:3` est active et contient
+  ces mêmes références, ainsi que `GOOGLE_MAPS_API_KEY`.
+- L'API utilise toujours la révision `:48` : 2 tâches souhaitées, 2 en cours,
+  aucune en attente. Le worker utilise toujours `:2` : 0/0/0.
+- L'alarme ALB de latence utilise désormais `TreatMissingData=ignore`.
+- Les contrôles SSM restent `BULLMQ_ENABLED=false`,
+  `DIDIT_ADMIN_REVIEW_ENABLED=false`, `DIDIT_KYC_ARCHIVE_ENABLED=false` et
+  `SMS_MARKETING_ENABLED=true`. Seuls ces booléens ont été affichés.
+
+Ces contrôles attestent les changements de configuration observés, pas encore
+le déploiement de l'application ni le bon fonctionnement métier en production.
+Aucun apply, démarrage de worker ou envoi externe n'a été exécuté par l'agent.
+
+### Prochaine étape : publier les correctifs, puis passer par la CI
+
+La branche locale et distante `deploy/backend-worker-20261208` pointe sur
+`4678bedd694dfa4576e39f254963a2f646af8af1`. La branche distante `release`
+pointe sur `352ab0f6fc5974da6aa5640972305861d78c6d0a` lors du contrôle.
+Les correctifs locaux de l'import SSM, de normalisation LF et leurs tests,
+les deux workflows et la documentation ne sont pas encore commités.
+Les trois rapports d'audit non suivis sont hors de ce lot ; ne pas utiliser
+`git add .`, ni inclure `.env`, les plans ou les états Terraform.
+
+Après publication de ce lot et revue de la PR vers `release`, la CI doit
+construire une image immuable, épingler son digest dans les définitions ECS,
+exécuter les migrations applicatives, mettre à jour la définition du worker
+en conservant son nombre de tâches à zéro, puis déployer l'API. Ne pas lancer
+directement les templates `:49`/`:3`, qui référencent `:latest`, et ne pas
+exécuter la tâche d'import Neon vers RDS.
+
+### Contrôle bloquant avant la fusion : campagnes SMS
+
+**Worker arrêté ne signifie pas envois SMS désactivés.**
+`src/sms-marketing/sms-delivery.scheduler.ts` appelle le traitement de secours
+toutes les 10 secondes lorsque `BULLMQ_ENABLED=false`. La livraison s'exécute
+si la fonctionnalité et le transport sont configurés, dans la fenêtre d'envoi
+et avec les autres garde-fous du module. Une campagne programmée arrivée à
+échéance ou déjà en cours peut donc être traitée par la nouvelle API.
+
+L'inventaire des campagnes de production n'a pas été réalisé. Avant la fusion
+qui déclenche le déploiement, vérifier les campagnes programmées/en cours et
+leurs destinataires dans l'admin de production. Si leur reprise n'est pas
+voulue, obtenir l'accord de l'opérateur pour les suspendre ou désactiver
+temporairement `SMS_MARKETING_ENABLED` dans SSM avant le démarrage des nouvelles
+tâches. Aucune suspension ni modification SSM n'a été effectuée ici.
+
+L'activation du worker puis de BullMQ, et celle de l'archivage Didit, restent
+des étapes contrôlées distinctes. L'arbitrage Didit reste suspendu jusqu'à la
+mise à jour compatible de l'admin.
+
+## INFRA-2026-12-08-008 — Plan SMS/Didit corrigé : revue satisfaisante, apply restant à effectuer
+
+### Candidat et preuves
+
+8 décembre 2026, Africa/Kinshasa. Le nouveau plan
+`ssm-sms-didit-20261208-lf.tfplan` a été généré avec Terraform `1.14.6` à
+`2026-12-08T13:06:51Z` (14 h 06 Africa/Kinshasa). La sortie transmise indique
+**2 ajouts, 2 modifications, 2 destructions**, sans erreur, avec sauvegarde du
+plan. La lecture locale du JSON en mémoire confirme `errored=false` et
+`applyable=true` ; aucune valeur sensible n'a été publiée.
+
+Empreinte SHA-256 du candidat examiné :
+`171a9d43b94efdd28a228efbaedfaae6cf0d1ba3462928260f52f682f17af62d`.
+Le fichier est ignoré par Git. Les sessions AWS Windows et Ubuntu WSL ciblent
+toutes deux le compte `046374119247` ; contrôles AWS en `eu-central-1`.
+
+### Résultat de la revue
+
+| Ressource | Action et contrôle |
+| --- | --- |
+| `aws_ecs_task_definition.backend` | Remplacement de la définition suivie par Terraform, avec 17 références SSM SMS/Didit ajoutées ; aucune retirée, image inchangée par rapport au state |
+| `aws_ecs_task_definition.jobs[0]` | Remplacement de la définition, avec les mêmes références et `GOOGLE_MAPS_API_KEY` ; aucune retirée, image inchangée par rapport au state |
+| `aws_cloudwatch_metric_alarm.alb_high_latency` | Seul `treat_missing_data` passe de `missing` à `ignore` |
+| `aws_ssm_parameter.ecs_environment["DIDIT_ADMIN_REVIEW_ENABLED"]` | Description et tags ajoutés, alias KMS remplacé par l'ARN ; valeur `false` inchangée ; correspondance alias/ARN confirmée par `kms describe-key` |
+
+La tâche `aws_ecs_task_definition.database_import` est désormais **sans
+changement** : commande identique à celle du state, sans retour chariot CRLF.
+Les 21 destructions du plan interrompu ont disparu. Aucune modification des
+services ECS, de RDS ou des groupes Redis n'est prévue.
+
+Les variables réellement embarquées conservent l'infrastructure BullMQ activée,
+la bascule API désactivée, le nombre de workers à zéro, la stratégie d'auth Redis
+`SET` et les destinataires d'alerte renseignés. Lecture ECS durant la revue :
+API `:48`, 2 tâches souhaitées / 2 en cours / 0 en attente ; worker `:2`, 0/0/0.
+L'apply ne doit pas être confondu avec le déploiement du backend : les services
+ignorent les changements Terraform de `task_definition`, et les nouvelles
+références ne seront consommées qu'au déploiement de nouvelles tâches.
+
+### Application proposée à l'opérateur
+
+Revue satisfaisante pour ce périmètre limité ; **aucun apply exécuté par
+l'agent**. En l'absence de déploiement concurrent et si le fichier reste le
+candidat identifié ci-dessus, depuis PowerShell, sur une seule ligne :
+
+```powershell
+wsl -d Ubuntu --cd /mnt/c/Users/hp/projects/zwanga-backend/infra-aws --exec terraform apply -lock-timeout=60s ssm-sms-didit-20261208-lf.tfplan
+```
+
+Passer un plan sauvegardé lance les opérations sans nouvelle demande `yes`.
+Ne pas ajouter `-var-file` ou `-auto-approve`, ne pas employer l'ancien plan
+CRLF. Si Terraform déclare le plan périmé, refaire puis revoir un plan avec
+`operators.tfvars` ; ne pas forcer ou désactiver le verrouillage.
+
+Après succès, transmettre seulement la ligne `Apply complete!` et les
+éventuelles erreurs masquées. Vérifier ensuite les nouvelles révisions et
+l'absence de changement des comptes de tâches, publier les correctifs locaux
+et préparer le déploiement CI de l'image compatible. Ne pas lancer la tâche
+d'import de données. Le démarrage du worker, les campagnes SMS et l'activation
+de l'archivage Didit restent des étapes distinctes ; l'arbitrage Didit reste
+suspendu jusqu'à la mise à jour de l'admin.
+
+Cette revue n'a effectué que des lectures AWS et une mise à jour documentaire.
+Aucun changement de capacité, secret, données, service ou coût AWS appliqué.
+
+## INFRA-2026-12-08-007 — Plan interrompu : paramètres opérateur non pris en compte
+
+### Constat et diagnostic
+
+8 décembre 2026, revue de la sortie fournie après la préparation du correctif LF.
+La sortie annonce `1 to add, 4 to change, 21 to destroy`, puis échoue sur les
+préconditions du budget et du topic d'alerte : `alert_email_addresses` est vide.
+Elle se termine par `-out=ssm-sms-didit-20261208-lf.tfplan: command not found`.
+Le fichier de plan corrigé n'existe pas dans le répertoire local contrôlé.
+
+Ces destructions ne sont pas les remplacements de définitions ECS attendus :
+elles incluent le Redis dédié BullMQ, ses groupes de sécurité, son rôle IAM,
+son paramètre SSM et son secret d'authentification. Le changement du Redis
+applicatif de `SET` vers `ROTATE` est également hors périmètre.
+
+Lecture locale, sans afficher de valeur sensible : `operators.tfvars` existe,
+contient des destinataires d'alerte, `enable_background_jobs_infra=true`,
+`enable_background_jobs=false`, `background_jobs_desired_count=0` et
+`redis_auth_token_update_strategy="SET"`. La sortie est donc incompatible avec
+la prise en compte normale de ce fichier.
+
+Cause probable : commande multiligne coupée ou continuation PowerShell utilisée
+dans Bash, avec perte de l'argument `-var-file`. La commande exacte n'étant pas
+dans l'extrait, ce mécanisme reste une déduction. `operators.tfvars` n'est pas un
+nom de fichier automatiquement chargé par Terraform : il faut le passer
+explicitement. Les préconditions ont bloqué la génération d'un plan réussi ;
+ne pas les supprimer et ne pas désactiver les alertes pour contourner cet échec.
+
+### Reprise proposée
+
+Ouvrir **PowerShell** (invite commençant par `PS`) et coller la commande suivante
+en **une seule ligne**, sans caractère de continuation. Elle fixe le répertoire
+WSL et transmet tous les arguments ensemble :
+
+```powershell
+wsl -d Ubuntu --cd /mnt/c/Users/hp/projects/zwanga-backend/infra-aws --exec terraform plan -input=false -lock-timeout=60s -var-file=operators.tfvars -out=ssm-sms-didit-20261208-lf.tfplan
+```
+
+Si l'opérateur choisit plutôt le terminal **Ubuntu/Bash**, utiliser ces deux
+commandes, chacune sur une seule ligne :
+
+```bash
+cd /mnt/c/Users/hp/projects/zwanga-backend/infra-aws
+terraform plan -input=false -lock-timeout=60s -var-file=operators.tfvars -out=ssm-sms-didit-20261208-lf.tfplan
+```
+
+Exiger une fin sans erreur et `Saved the plan to: ...`, puis examiner le résumé
+et les ressources avant tout apply. Refuser toute suppression du Redis BullMQ,
+de ses secrets ou de son service pour ce raccordement SMS/Didit. Ne pas réutiliser
+l'ancien plan CRLF et ne pas présumer du nombre d'actions du prochain candidat.
+
+Cette revue ne modifie ni le fichier opérateur ni les valeurs par défaut ; seul
+le journal est complété. Aucun appel AWS, nouveau plan, apply ou déploiement
+effectué par l'agent. L'extrait transmis ne montre aucune application réussie ;
+l'état réel de la production n'a pas été relu durant cette étape.
+
+## INFRA-2026-12-08-006 — Script d'import ECS : normalisation LF et régression Linux
+
+### Contexte, autorisation et périmètre
+
+8 décembre 2026, Africa/Kinshasa. Après le constat de l'entrée 005,
+l'opérateur autorise le correctif et les tests **locaux uniquement**. Statut :
+correctif local validé, non déployé ; nouveau plan production restant à générer.
+Aucun apply, lancement d'import de données, écriture SSM, démarrage de worker,
+appel Didit ou envoi SMS effectué pendant cette étape.
+
+### Modifications
+
+- `database-import.tf` normalise le heredoc avec
+  `replace(local.database_import_command, "\r\n", "\n")` au moment de construire
+  la commande ECS `sh -ec`. Le script métier, ses arguments et ses contrôles
+  restent inchangés. La correction résiste à un prochain checkout Windows CRLF,
+  sans imposer une configuration Git globale aux développeurs.
+- `test/terraform-database-import.test.cjs` vérifie le contrat de génération,
+  l'identité des commandes issues des variantes LF/CRLF, les gardes des URL et
+  les arguments de restauration, puis analyse leur syntaxe avec `sh -n`.
+  Seuls des prologues synthétiques sont exécutés ; jamais le script d'import.
+- Les workflows production et staging exécutent ce garde-fou avant leurs
+  étapes de déploiement. Sur Windows, le contrôle négatif Linux peut être rejoué
+  avec `TERRAFORM_IMPORT_TEST_WSL_DISTRO=Ubuntu` ; Git Bash seul tolère le CRLF
+  et ne remplace pas cette preuve Linux.
+
+### Validation réalisée
+
+| Contrôle local | Résultat |
+| --- | --- |
+| Régression avant correctif | Absence de normalisation détectée ; défaut CRLF reproduit sous Linux |
+| Suite ciblée avec Node `24.22.1`, PowerShell et shell Ubuntu WSL | **51 tests réussis, 0 échec, 0 ignoré**, dont 6 gardes du script d'import ; SSM simulé, pas d'AWS réel |
+| `terraform fmt -check database-import.tf` | Réussi |
+| `terraform validate -no-color` | Configuration valide avec Terraform `1.14.6` |
+| Évaluation de l'expression avec `terraform console` dans un dossier vide, sans backend ni fournisseur | Variantes LF et CRLF identiques, zéro retour chariot, interpolations shell préservées ; aucun script exécuté |
+
+La suite ciblée comprend également les gardes BullMQ/CI, les tests d'import SSM,
+les politiques KMS, le backend Terraform et les tests du dispositif de scan de
+secrets. Il ne s'agit ni d'un nouvel audit exhaustif de secrets, ni d'un test de
+restauration PostgreSQL ou de disponibilité en production.
+
+### Nouveau plan requis et suite
+
+Ne pas appliquer `ssm-sms-didit-20261208.tfplan` : ce plan sauvegardé contient
+encore la commande CRLF identifiée dans l'entrée 005. Modifier le code ne
+recalcule pas un plan déjà enregistré. Conserver un nouveau nom de candidat.
+
+Après vérification du compte attendu et sans déploiement concurrent, depuis
+PowerShell :
+
+```powershell
+wsl -d Ubuntu --cd /mnt/c/Users/hp/projects/zwanga-backend/infra-aws --exec terraform plan -input=false -lock-timeout=60s -var-file=operators.tfvars -out=ssm-sms-didit-20261208-lf.tfplan
+```
+
+Cette commande est documentée pour l'opérateur, pas exécutée par l'agent durant
+ce correctif. Examiner le nouveau plan avant tout apply ; ne pas présumer de son
+nombre d'actions ni supprimer les références SSM attendues pour obtenir un plan
+vide. Ne publier que le résumé et les noms des ressources, jamais le plan
+binaire, son JSON complet, le state ou les valeurs sensibles.
+
+Aucun changement de capacité, de coût AWS, d'IAM ou de logique de restauration
+n'est effectué par ce correctif local. La valeur des paramètres et l'état des
+services n'ont pas été relus en production pendant ces tests. Ne pas revenir à
+la commande CRLF ; en cas de problème, suspendre le déploiement et conserver les
+données. La mise en route du worker et l'activation de l'archivage restent des
+étapes séparées ; l'arbitrage Didit reste suspendu jusqu'à l'admin compatible.
+
+## INFRA-2026-12-08-005 — Revue du plan SMS/Didit : blocage sur les fins de ligne Linux
+
+### Périmètre et état réel
+
+8 décembre 2026, revue du plan transmis par l'opérateur et du fichier local
+`ssm-sms-didit-20261208.tfplan`, généré avec Terraform `1.14.6` à
+`2026-12-08T12:11:07Z` (13 h 11 Africa/Kinshasa).
+Empreinte SHA-256 du candidat examiné :
+`ef0318eb95de7723566875c4a5d863538f610aef330f30f8717a2881cbc4648e`.
+Le contenu JSON a été inspecté uniquement en mémoire, sans publier ses valeurs
+sensibles. Le fichier binaire est ignoré par Git.
+
+Statut : **plan examiné, non appliqué et déconseillé en l'état**. L'agent n'a
+effectué ni apply, ni import de données, ni démarrage de worker ou déploiement.
+Le paramètre `DIDIT_ADMIN_REVIEW_ENABLED` apparaît désormais comme une ressource
+existante à modifier, et non à créer : ne pas répéter son import dans le state.
+
+### Actions proposées par Terraform
+
+Résumé : **3 ajouts, 2 modifications, 3 destructions**. Les trois couples
+destruction/création concernent des révisions de définitions ECS, pas des
+services, instances RDS, groupes Redis ou buckets.
+
+| Ressource | Changement observé |
+| --- | --- |
+| `aws_ecs_task_definition.backend` | 17 nouvelles références SSM SMS/Didit ; aucune référence retirée ; image inchangée par rapport à la définition suivie dans le state |
+| `aws_ecs_task_definition.jobs[0]` | Les mêmes 17 références, plus `GOOGLE_MAPS_API_KEY` ; aucune référence retirée ; image inchangée par rapport au state |
+| `aws_ecs_task_definition.database_import` | Script identique après normalisation CRLF vers LF, mais 43 séquences CRLF introduites dans le candidat |
+| `aws_cloudwatch_metric_alarm.alb_high_latency` | `treat_missing_data` passe de `missing` à `ignore`, conformément au code local ; conserve l'état précédent lorsque le traitement des données manquantes s'applique, y compris un état ALARM |
+| `aws_ssm_parameter.ecs_environment["DIDIT_ADMIN_REVIEW_ENABLED"]` | Description et tags Terraform ajoutés, référence KMS alias remplacée par un ARN ; valeur `false` inchangée |
+
+Les variables du plan conservent `enable_background_jobs=false` et
+`background_jobs_desired_count=0`. Aucun changement des services ECS n'est
+prévu ; leurs `ignore_changes` laissent le choix de la révision au déploiement
+CI. L'enregistrement d'une définition n'exécute pas une tâche et ne recharge pas
+les paramètres dans les conteneurs déjà lancés. Les révisions désenregistrées
+ne doivent plus servir de cible pour un nouveau déploiement ou un retour arrière.
+
+### Défaut confirmé et validation sans accès aux données
+
+Le script intégré à la définition d'import passe de zéro à 43 fins de ligne
+Windows CRLF. Il est exécuté par `sh -ec` dans un conteneur Linux : ce n'est pas
+uniquement un écart cosmétique. Deux scripts **synthétiques**, sans connexion
+réseau ni commande PostgreSQL, ont été exécutés sous Ubuntu WSL :
+
+- avec LF : code de sortie `0` ;
+- avec CRLF : code de sortie `2`, dès `set -eu`.
+
+Le véritable script d'import n'a jamais été exécuté pendant cette revue. Il
+contient un `pg_restore --clean` et ne doit pas être lancé pour tester les
+références SMS/Didit ou le déploiement du backend.
+
+### Suite recommandée
+
+1. Après accord, normaliser les fins de ligne du script au point de génération
+   Terraform, indépendamment de la configuration Git Windows, puis ajouter une
+   régression et vérifier la configuration localement.
+2. Générer et examiner un **nouveau** plan sauvegardé. Le candidat identifié
+   ci-dessus ne contient pas ce correctif et ne doit pas être appliqué après
+   modification du code en supposant qu'il serait recalculé automatiquement.
+3. Vérifier les changements restants, notamment la référence KMS, puis appliquer
+   uniquement le nouveau plan approuvé, sans déploiement concurrent.
+4. Poursuivre ensuite le déploiement CI du backend compatible et l'activation
+   contrôlée du worker selon l'entrée précédente. L'archivage Didit était encore
+   désactivé au contrôle SSM de 11 h 26 ; sa valeur courante n'a pas été relue lors
+   de cette revue de plan. L'arbitrage manuel doit rester suspendu jusqu'à l'admin
+   compatible.
+
+La présente revue ne démarre aucune capacité facturable et ne modifie ni IAM,
+ni données métier, ni paramètres AWS. Le candidat ne propose pas de
+redimensionnement ; l'activation ultérieure du worker restera une étape séparée.
+
+## INFRA-2026-12-08-004 — SMS marketing / Didit : import SSM terminé, raccordement ECS restant
+
+### Périmètre et preuves
+
+8 décembre 2026, contrôle à 11 h 26 Africa/Kinshasa (10 h 26 UTC), complété
+par la lecture des définitions ECS et du state Terraform. L'opérateur confirme
+la reprise ciblée des quatre paramètres restants après les 14 premiers imports.
+L'agent a effectué uniquement des lectures AWS et des mises à jour documentaires
+pendant cette étape : aucun import de state, plan, apply ou déploiement réalisé.
+
+- Compte `046374119247`, région `eu-central-1` vérifiés ; 18 paramètres présents
+  sous `/zwanga-api/production/env/`, tous de type `SecureString`.
+- Comparaison des 18 valeurs avec le `.env` en mémoire : aucune différence.
+  Aucun secret ou contenu de clé copié dans cette documentation ou les sorties.
+- API `zwanga-api-production-api:48` : 2 tâches souhaitées, 2 en cours, 0 en attente,
+  déploiement `COMPLETED` ; worker `zwanga-api-production-jobs:2` : 0/0 tâche.
+- Les deux définitions utilisées ne contiennent parmi ces 18 noms que
+  `AWS_S3_PUBLIC_BUCKET`. Les 17 autres références restent à leur ajouter.
+- `operators.tfvars` conserve `enable_background_jobs_infra=true`,
+  `enable_background_jobs=false` et `background_jobs_desired_count=0`.
+
+### Paramètres et décisions conservées
+
+| Groupe | Noms importés | État contrôlé / rôle |
+| --- | --- | --- |
+| SMS, activation | `SMS_MARKETING_ENABLED`, `SMS_MARKETING_PROVIDER_CONFIRMED`, `SMS_MARKETING_SENDER_ID` | Activation et confirmation à `true` dans SSM ; Sender ID non recopié |
+| SMS, désinscription | `SMS_MARKETING_OPT_OUT_BASE_URL`, `SMS_MARKETING_LINK_HOST` | Correspondent à `https://zwanga-app.com/s/` et `zwanga-app.com` ; parcours public encore à vérifier avant envoi |
+| SMS, limites | `SMS_MARKETING_SENDING_WINDOW`, `SMS_MARKETING_FREQUENCY_CAP_DAYS`, `SMS_MARKETING_MAX_RECIPIENTS`, `SMS_MARKETING_RATE_PER_SECOND`, `SMS_MARKETING_DAILY_LIMIT`, `SMS_MARKETING_CREDITS_PER_SEGMENT`, `SMS_MARKETING_PAUSE_AFTER_FAILURES` | Tous présents et égaux aux valeurs locales ; aucun envoi de test effectué |
+| Didit, archivage | `DIDIT_KYC_ARCHIVE_ENABLED`, `DIDIT_KYC_ARCHIVE_FULL_DATA_ENABLED`, `DIDIT_KYC_ARCHIVE_RETENTION_DAYS`, `DIDIT_KYC_MEDIA_HOSTS` | Collecte encore **désactivée** ; données complètes à `true`, rétention `1095` jours, liste d'hôtes renseignée mais non recopiée |
+| S3, confidentialité | `AWS_S3_PUBLIC_BUCKET` | `false` ; ceci ne remplace pas un contrôle des politiques et ACL réelles du bucket |
+| Didit, arbitrage manuel | `DIDIT_ADMIN_REVIEW_ENABLED` | `false`, à conserver jusqu'au déploiement de l'admin compatible |
+
+Importer les paramètres n'active pas ces fonctionnalités dans les tâches ECS
+existantes. Le démarrage du worker ou un nouveau déploiement prenant les
+paramètres SMS à `true` pourra traiter les campagnes en attente : vérifier
+celles-ci avant de démarrer. Ne pas confondre les 1095 jours configurés avec
+la collecte effective, qui reste désactivée.
+
+### Prochaine étape : rattacher le verrou Didit au state et préparer le plan
+
+Terraform `1.14.6` est disponible dans Ubuntu WSL, pas dans le PATH PowerShell.
+Workspace `default`, backend S3 `tfstates-zwanga-api`, clé
+`zwanga/ecs-fargate/eu-central-1/terraform.tfstate`, région `eu-central-1`.
+Le backend est déjà initialisé ; aucun `init -reconfigure` ni nouvel état local
+n'est nécessaire. Ne pas réinitialiser ou supprimer le state.
+
+Le code `ecs.tf` gère désormais `DIDIT_ADMIN_REVIEW_ENABLED` dans
+`aws_ssm_parameter.ecs_environment`, mais cette adresse est absente du state
+alors que le paramètre existe déjà dans SSM. Avant l'apply, le rattacher à
+cette adresse plutôt que recréer ou supprimer le paramètre. Cette commande
+écrit dans le state distant ; elle ne sert pas à changer la valeur SSM.
+
+Depuis PowerShell, ouvrir WSL :
+
+```powershell
+wsl -d Ubuntu
+```
+
+Puis dans le terminal Ubuntu, après vérification du compte et sans apply concurrent :
+
+```bash
+cd /mnt/c/Users/hp/projects/zwanga-backend/infra-aws
+aws sts get-caller-identity --query Account --output text --region eu-central-1
+# Le compte doit être 046374119247. Sinon, arrêter ici.
+terraform import -input=false -lock-timeout=60s -var-file=operators.tfvars \
+  'aws_ssm_parameter.ecs_environment["DIDIT_ADMIN_REVIEW_ENABLED"]' \
+  '/zwanga-api/production/env/DIDIT_ADMIN_REVIEW_ENABLED'
+```
+
+Uniquement si l'import réussit, préparer un plan privé sans modifier le nombre de
+workers ni activer la bascule API :
+
+```bash
+terraform validate
+terraform plan -input=false -lock-timeout=60s -var-file=operators.tfvars \
+  -out=ssm-sms-didit-20261208.tfplan
+```
+
+Ne pas réimporter une adresse devenue gérée entre-temps. Conserver le plan
+privé et ignoré par Git ; il peut contenir des secrets. Partager seulement le
+résumé des actions et les adresses de ressources, jamais `show -json`, le
+state, les valeurs SSM ni le plan binaire. Cette documentation ne vaut pas
+approbation du plan. Examiner tout changement hors SMS/Didit et refuser une
+suppression inattendue avant `terraform apply`.
+
+### Étapes ultérieures et limites
+
+1. Examiner le plan complet puis, après accord, appliquer les références ECS.
+   Les services ignorent les changements de `task_definition` côté Terraform :
+   enregistrer une définition ne suffit pas à déployer cette révision.
+2. Publier les correctifs locaux d'import et leur CI, puis déployer le backend
+   compatible et ses migrations par le pipeline habituel. Vérifier que l'API
+   et le worker prennent la nouvelle configuration et la même image validée.
+3. Contrôler la désinscription publique, le proxy Mobishastra et les campagnes
+   en attente avant les SMS ; vérifier la confidentialité S3, l'accès worker et
+   les hôtes de médias avant d'activer séparément l'archivage Didit.
+4. Démarrer un worker avec l'image vérifiée, contrôler sa santé et ses files,
+   puis basculer les crons API vers BullMQ. Répercuter les choix dans les
+   variables Terraform opérateur pour éviter une désactivation future.
+5. Surveiller les tâches ECS, les échecs/retards BullMQ et les erreurs des
+   fournisseurs ; ne pas envoyer une campagne ni déclencher un archivage réel
+   comme simple vérification technique sans périmètre de recette convenu.
+
+La rotation de `STORE_APPLE_PRIVATE_KEY` exposée précédemment n'est pas confirmée.
+Ne pas consigner la nouvelle clé ; révoquer et remplacer la clé concernée puis
+mettre à jour uniquement ses consommateurs autorisés.
+
+En arrêt d'urgence après activation, conserver les données et l'audit,
+suspendre les campagnes et l'activation concernée, puis renouveler les tâches
+pour appliquer la configuration. Ne pas supprimer les paramètres ni réduire
+le worker à zéro alors que les API dépendent encore de BullMQ.
+
+## INFRA-2026-12-08-003 — Import SSM partiel : diagnostic sûr et reprise ciblée
+
+### Contexte et constat
+
+8 décembre 2026, Africa/Kinshasa ; correctif local de l'outil d'import.
+L'opérateur a importé 14 paramètres avant un échec masqué sur
+`SMS_MARKETING_DAILY_LIMIT`. Après vérification du compte AWS attendu, les
+lectures des métadonnées SSM confirment neuf paramètres SMS présents et quatre
+noms restants absents : `SMS_MARKETING_DAILY_LIMIT`,
+`SMS_MARKETING_CREDITS_PER_SEGMENT`, `SMS_MARKETING_PAUSE_AFTER_FAILURES` et
+`DIDIT_ADMIN_REVIEW_ENABLED`. Aucune valeur déchiffrée n'a été lue.
+La recherche CloudTrail n'a pas apporté d'événement utile : la cause de l'échec
+initial n'est pas établie, notamment aucun throttling n'est affirmé.
+
+### Correctif, validation et limites
+
+- L'appel CLI capture ses sorties sans les afficher et distingue le statut de
+  sortie d'un avertissement stderr, y compris sur Windows PowerShell 5.1.
+- Les diagnostics exposent uniquement un code d'erreur d'une liste explicite
+  ou une catégorie fixe ; jamais de capture arbitraire, de valeur ou d'URL.
+- Le message d'échec indique le nombre d'écritures confirmées. Aucun retry ni
+  rollback automatique : une écriture peut avoir réussi malgré une erreur réseau.
+- 39 tests ciblés locaux réussis, dont 19 régressions d'import avec AWS simulé :
+  avertissement avec succès, erreurs IAM/session/quota, codes inconnus masqués,
+  erreur réseau sans URL et arrêt après import partiel.
+
+Reprise : vérifier la présence du paramètre en échec, puis faire un dry-run et
+un import explicitement limités aux noms restants. La modification locale ne
+relance aucun import réel et ne modifie ni IAM, Terraform, ECS, quotas ou coûts.
+La rotation de la clé Apple exposée avant le correctif précédent reste une
+opération distincte, non réalisée par cette préparation. En cas de défaut,
+suspendre l'import plutôt que rétablir des diagnostics non masqués.
+
+## INFRA-2026-12-08-002 — Import SSM : ne plus afficher les valeurs dotenv invalides
+
+### Contexte, cause et périmètre
+
+8 décembre 2026, Africa/Kinshasa ; correctif local de l'outil d'import et de sa CI.
+Un dry-run filtré SMS/Didit a affiché des lignes d'une clé privée multiligne
+non sélectionnée. La validation syntaxique précédait le filtrage des noms et
+recopiait les lignes invalides dans les avertissements. Le dry-run n'a pas
+écrit de paramètre AWS. Aucun contenu de clé n'est conservé dans cette entrée.
+
+### Modifications et impacts
+
+- `scripts/import-env-to-ssm.ps1` analyse le fichier avant toute écriture,
+  masque le contenu des diagnostics et les sorties fournisseur, consomme les
+  valeurs multilignes non sélectionnées sans interpréter leur contenu comme
+  de nouvelles variables, et refuse une valeur multiligne sélectionnée ou
+  non fermée ainsi que les doublons sélectionnés avant les appels AWS.
+- Les noms explicitement demandés mais absents sont signalés sans changer SSM.
+  Le dry-run ne dépend plus de la présence de la CLI AWS et n'effectue aucun appel.
+- `test/ssm-env-import.test.cjs` exécute PowerShell avec un fournisseur AWS
+  simulé et des valeurs synthétiques ; les workflows production et staging
+  exécutent ces régressions. Le README documente les refus et les valeurs absentes.
+- Aucun changement IAM, Terraform, bucket, base, secret réel ou capacité ;
+  aucun envoi SMS, archivage Didit ni service payant démarré. Le `.env` réel
+  n'est pas réécrit. Les imports restent non transactionnels en cas d'échec AWS.
+
+### Validation, reprise et incident
+
+Exécuter `node --test test/ssm-env-import.test.cjs`, le contrôle documentaire
+infrastructure, puis le dry-run filtré avant tout import approuvé. Les tests
+vérifient notamment qu'aucune valeur synthétique ne ressort dans les diagnostics
+et qu'une erreur syntaxique bloquante empêche toute écriture partielle.
+
+Résultat local : 31 tests ciblés réussis, dont 11 régressions d'import,
+contrôle documentaire et `git diff --check` réussis. Le dry-run sur le fichier
+local sélectionne 10 paramètres et signale 8 noms absents, sans afficher la clé
+multiligne et sans appel AWS. La CI distante reste à exécuter après publication.
+
+La clé affichée avant correction doit être considérée comme exposée : la
+révoquer et la remplacer auprès du fournisseur, puis actualiser ses consommateurs
+autorisés. Le correctif ne constitue ni une rotation ni une validation en production.
+Ne pas republier de sortie non masquée. En cas de défaut du nouvel importeur,
+suspendre les imports ; ne pas revenir au journal de diagnostics divulguant les valeurs.
+
+## INFRA-2026-12-08-001 — Backend avant admin : suspension des arbitrages Didit
+
+### Contexte et périmètre
+
+8 décembre 2026, Africa/Kinshasa. Le mainteneur demande le déploiement complet
+du backend et l'activation du worker existant, sans déployer l'admin maintenant.
+Cette entrée décrit la préparation ; elle ne certifie aucun déploiement AWS.
+
+### Modifications et risques
+
+- `DIDIT_ADMIN_REVIEW_ENABLED=false` par défaut côté API ; le worker reçoit
+  uniquement cette référence SSM ou sa valeur, alignée sur l'API par le pipeline.
+  Une ancienne valeur activée dans le modèle worker ne peut pas contourner la pause.
+- Les décisions et reprises manuelles retournent un 503 explicite. Le job ne
+  réclame aucune intention pendant la pause. Les dossiers restent consultables,
+  les intentions conservées et le KYC automatique/webhook inchangé.
+- Aucun nouveau port, secret, service ou droit fournisseur. Aucun envoi SMS,
+  archivage ou changement de dimensionnement n'est activé par ce verrou.
+- Le pipeline transmet aussi au worker la référence SSM Google Maps existante
+  de l'API : le modèle ECS ancien ne la contenait pas encore, alors que la file
+  d'expiration routière en a besoin. Aucune copie de valeur ni de secret JWT/paiement.
+- Les workflows production et staging exportent `KYC_REVIEW_TEST_POSTGRES_BIN`
+  vers leur PostgreSQL jetable ; le contrôle CI interdit d'omettre cette suite.
+
+### Déploiement, contrôle et retour arrière
+
+1. Conserver le worker à zéro et la bascule API BullMQ désactivée pendant la
+   validation CI et les migrations. Le pipeline épingle la nouvelle image des deux services.
+2. Vérifier la configuration et les tâches métier en attente avant de démarrer
+   un worker avec cette image ; conserver les choix existants d'envoi et d'archivage.
+3. Vérifier santé, journaux, files et métriques avant la bascule des crons API.
+   Répercuter le nombre de workers et la bascule dans les variables Terraform opérateur.
+4. Garder l'arbitrage à `false` jusqu'à déploiement et recette de l'admin compatible.
+   L'activation ultérieure exige la même valeur sur API et worker, puis redéploiement.
+5. En retour arrière, désactiver l'arbitrage sur les deux services et conserver
+   tables/audit. Ne pas réactiver un ancien arbitrage local non synchronisé.
+
+Contrôles requis : tests de refus sans effet de bord, lecture toujours disponible,
+tests du pipeline de transmission du verrou, KYC automatique, compilation,
+audit des dépendances et CI complète. Examiner un nouveau plan privé avant tout apply.
+
+## INFRA-2026-12-07-001 — Surveillance des arbitrages KYC Didit
+
+### Métadonnées, état avant et objectif
+
+7 décembre 2026, Africa/Kinshasa ; Codex à la demande du mainteneur.
+Préparation locale, observabilité et données ; **aucun apply ni déploiement AWS**.
+L'arbitrage admin ne synchronisait pas sa décision avec Didit. Le nouveau module
+enregistre une intention durable, confirme la décision distante et permet la
+reprise ; le catalogue passe de cinq à six files.
+
+### Modifications et impacts
+
+- `background-jobs-monitoring.tf` ajoute `kyc-review-sync-v1` aux alarmes
+  `FailedJobs` et `OldestWaitingSeconds` ; seuils existants inchangés.
+- Deux alarmes CloudWatch supplémentaires si le worker est activé ; pas de nouveau
+  Redis, service ECS, port réseau ou changement de capacité.
+- Pas de nouvelle variable ou permission IAM AWS. La clé Didit déjà référencée
+  dans SSM doit autoriser `read:sessions` et `write:sessions` côté fournisseur.
+- Migration additive `1780000156000` : intentions, leases et audit. Verrous bornés
+  à 5 secondes ; aucun dossier historique n'est approuvé ou refusé par la migration.
+  Les notifications KYC du worker utilisent l'outbox SQL transactionnelle existante.
+
+### Déploiement, validation et surveillance
+
+1. Vérifier sauvegardes, droits de la clé Didit et présence du secret côté API/worker.
+2. Examiner un plan avec les variables opérateur habituelles ; deux alarmes attendues,
+   aucun redimensionnement. Ne publier aucun plan ou secret.
+3. Après approbation, appliquer la migration, déployer API/worker de même version et admin.
+4. Vérifier une décision expressément autorisée, sa trace dans Didit et Zwanga,
+   ainsi que la notification ; surveiller échecs/retard et états `blocked` du journal.
+
+Tests ciblés applicatifs et SQL isolés effectués localement ; pas de décision réelle
+ni de validation AWS revendiquée. Le plan Terraform live reste à examiner avant apply.
+En retour arrière, conserver les tables et toutes les décisions ; ne pas revenir
+à un ancien client permettant une validation locale seule. Une écriture distante
+incertaine exige une réconciliation, jamais une décision opposée automatique.
+
 ## INFRA-2026-12-06-001 — Expiration contrôlée des trajets courts en cours
 
 ### Métadonnées et objectif

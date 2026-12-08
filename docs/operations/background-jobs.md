@@ -6,6 +6,18 @@ historique du cache, du tracking et des OTP n'est pas remplacé.
 
 ## Périmètre livré
 
+### Reprise de l'arbitrage KYC Didit (7 décembre 2026)
+
+`kyc-review-sync-v1` réveille chaque minute les décisions admin non confirmées.
+Migration `1780000156000` avant API/worker ; même clé Didit serveur avec
+`read:sessions` et `write:sessions`. Trois opérations au maximum par passage,
+baux et intentions en SQL, reprise idempotente. Une panne fait échouer la relève
+pour le monitoring sans perdre la décision. Le worker enregistre le subscriber
+transactionnel des notifications pour conserver les mêmes effets KYC que l'API,
+sans charger les contrôleurs ni le dispatcher d'envois. Le dispatcher API existant
+livre l'outbox après commit. Sans worker, reprise manuelle disponible dans l'admin.
+Voir [le contrat d'arbitrage](../finance/kyc-didit-integration.md).
+
 ### Expiration des trajets courts en cours (6 décembre 2026)
 
 Le module `trips/ongoing-expiry` ajoute la file `ongoing-trip-expiry-v1`, réveillée
@@ -74,7 +86,7 @@ aucun gateway WebSocket et aucun autre cron. Le seul endpoint est
   nouvelle migration SQL pour le moteur BullMQ lui-même ; les migrations métier
   SMS/KYC et `1780000151000-ProfileNameReview` doivent être appliquées avant démarrage.
 - Redis contient uniquement `{version:1}` : pas de téléphone, texte, URL signée,
-  jeton, document ou information personnelle. Les quatre files séparées empêchent une
+  jeton, document ou information personnelle. Les files séparées empêchent une
   capture KYC longue de bloquer les SMS, la revue des noms ou les annonces de mise à jour.
 - `upsertJobScheduler` avec identifiants stables ; concurrence locale **et globale**
   de 1 par file, y compris pendant un rolling deployment. Pool SQL limité à 3 par

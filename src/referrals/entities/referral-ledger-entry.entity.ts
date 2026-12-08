@@ -13,6 +13,7 @@ import { ReferralReward } from './referral-reward.entity';
 import { ReferralWithdrawal } from './referral-withdrawal.entity';
 
 export enum ReferralLedgerEntryType {
+  FIELD_PERFORMANCE_BONUS = 'field_performance_bonus',
   ATTRIBUTION_BONUS = 'attribution_bonus',
   REWARD_PENDING = 'reward_pending',
   REWARD_RELEASED = 'reward_released',

@@ -2,6 +2,8 @@ import { Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, Primary
 import { User } from '../users/entities/user.entity';
 import { SupportTicket } from '../support/entities/support-ticket.entity';
 
+import type { FieldCoverage } from './field-zones';
+
 @Entity('partner_organizations')
 export class PartnerOrganization {
   @PrimaryGeneratedColumn('uuid') id: string;
@@ -26,6 +28,13 @@ export class PartnerMember {
   @Column({ length: 30 }) role: string;
   @Column({ length: 20, default: 'ACTIVE' }) status: string;
   @Column({ type: 'jsonb', default: () => "'[]'::jsonb" }) zones: string[];
+  @Column({ type: 'jsonb', nullable: true }) coverage: FieldCoverage | null;
+  @Column({ type: 'varchar', length: 80, nullable: true }) cardFirstName: string | null;
+  @Column({ type: 'varchar', length: 80, nullable: true }) cardLastName: string | null;
+  @Column({ type: 'text', nullable: true }) cardPhoto: string | null;
+  @Column({ type: 'varchar', length: 10, default: 'DRAFT' }) cardStatus: 'DRAFT' | 'ACTIVE' | 'REVOKED';
+  @Column({ type: 'timestamptz', nullable: true }) cardUpdatedAt: Date | null;
+  @Column({ type: 'uuid', nullable: true }) cardUpdatedBy: string | null;
   @CreateDateColumn() createdAt: Date;
 }
 

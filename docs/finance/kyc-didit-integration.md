@@ -5,6 +5,51 @@ Date : 1 septembre 2026
 Périmètre : application mobile, backend NestJS, back-office admin, retraits conducteur, retraits de parrainage  
 Statut : implémenté localement ; migration, variables d'environnement, configuration Didit et déploiements requis
 
+## 7 décembre 2026 — Arbitrage admin synchronisé avec Didit
+
+Le module `src/admin/kyc-review` sépare contrôleur, projection de lecture,
+orchestration, transport fournisseur et repository. Dans `zwanga-admin`, la page
+KYC et la fiche utilisateur partagent `DiditKycReview`, sans modification du style.
+
+- `GET /admin/kyc/:kycId/review` : identité extraite, comparaison avec le nom du
+  compte, statut actuel, contrôles, scores disponibles, anomalies, signalement de
+  doublons et historique. Les informations absentes ne sont pas inventées.
+- Pièces consultables par routes backend authentifiées et auditées ; archive S3
+  privée si disponible, sinon téléchargement Didit sous contrôle d'hôtes/DNS.
+  Une archive porte sa date et ne représente jamais un statut fournisseur frais.
+  PDF consultable lorsqu'il a été archivé. Ni clé Didit, ni URL signée, ni données
+  d'autres personnes trouvées dans des correspondances ne sont exposées.
+- `PUT /admin/kyc/:kycId/verify` exige, pour Didit, une note de 10 à 1000 caractères,
+  un booléen `approved`, `operationId` UUID et le `reviewVersion` de la lecture.
+  Les anciens clients ne peuvent plus valider seulement dans Zwanga par cette route.
+- L'intention est enregistrée avant le PATCH Didit. L'API officielle
+  [Update session status](https://docs.didit.me/sessions-api/update-status) reçoit
+  `Approved` ou `Declined`, la note et une clé d'idempotence stable. `send_email=false`
+  conserve les notifications Zwanga, sans email fournisseur supplémentaire.
+  Un GET de contrôle est obligatoire avant la mise à jour locale.
+- Un résultat `synchronization.state=pending|processing|blocked` n'est **pas** une
+  validation réussie. L'admin voit la reprise ; `POST .../review/decisions/:id/retry`
+  conserve le même objectif, la même note et la même clé. Aucune décision opposée
+  ne peut être créée tant que la première reste incertaine.
+- Le worker `kyc-review-sync-v1` reprend toutes les minutes jusqu'à 3 opérations,
+  baux SQL de 2 minutes, 8 tentatives au maximum. Aucun appel réseau sous verrou
+  SQL. Après 23 heures, une écriture encore incertaine demande une réconciliation
+  explicite, car l'idempotence Didit est limitée à 24 heures. Le journal garde la
+  décision ; Redis ne contient aucune donnée KYC. Sans worker, le premier essai
+  HTTP et la reprise admin restent disponibles, mais pas de reprise périodique.
+- Les suppressions de compte, changements de session et révocations de l'admin
+  sont revérifiés. Une lecture fournisseur commencée avant l'arbitrage ne peut
+  l'annuler ; un webhook non relu ne remplace pas une décision admin. Les mises
+  à jour fournisseur réellement postérieures restent prises en compte.
+
+Activation : appliquer **d'abord** la migration additive `1780000156000`, puis
+déployer/reprendre API, worker et admin compatibles. La clé backend Didit doit
+avoir `read:sessions` et `write:sessions`. Ne jamais copier cette clé dans Vercel
+côté client ou dans le mobile. La permission d'écriture doit être vérifiée par
+l'opérateur ; les essais automatisés utilisent un fournisseur simulé et ne
+valident/refusent pas le dossier réel. Aucun changement AWS effectué pour ce lot.
+Le `down` de la migration refuse d'effacer le journal d'arbitrage.
+
 ## 26 novembre 2026 — Collecte complète et saisie manuelle admin
 
 Cette section complète et remplace les limites de la collecte d'images décrite
@@ -785,6 +830,22 @@ Références Didit utilisées :
 - statuts : `https://docs.didit.me/integration/verification-statuses`
 
 ## Déploiement
+
+### Backend avant admin : arbitrage temporairement suspendu
+
+`DIDIT_ADMIN_REVIEW_ENABLED` est désactivé par défaut. Avec une valeur absente
+ou `false`, les décisions manuelles et leurs reprises répondent
+`503 / DIDIT_ADMIN_REVIEW_PAUSED`, sans écrire chez Didit ni changer la décision
+locale. Le worker ne réclame pas les intentions en attente ; leur historique reste
+conservé. La consultation des dossiers et le KYC automatique, sa synchronisation
+et ses webhooks restent disponibles.
+
+N'activer cette variable sur API et worker qu'après déploiement de l'admin qui
+envoie `operationId` et `reviewVersion`, validation de ses droits Didit et recette
+de l'arbitrage. L'activation de BullMQ seule n'active pas l'arbitrage. Le pipeline
+aligne cette valeur du worker sur celle de l'API, avec repli désactivé.
+
+### Parcours automatique existant
 
 1. Déployer la migration sur une copie de base ou staging.
 2. Ajouter les variables Didit dans l'environnement local/staging.

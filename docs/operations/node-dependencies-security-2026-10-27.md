@@ -2,6 +2,61 @@
 
 Perimetre : backend NestJS, execution Node, construction Docker et CI. Aucun deploiement ni migration.
 
+## Mise a jour du 6 decembre 2026
+
+Le rapport CI transmis signalait 44 vulnerabilites (20 moderees, 22 elevees,
+2 critiques). Plusieurs substitutions historiques figeaient des versions devenues
+vulnerables. Correctifs cibles dans `package.json` et `package-lock.json` :
+
+- `engine.io` 6.6.13, `ws` 8.23.0 et `websocket-driver` 0.8.3 ;
+- `glob` 14.0.6, `minimatch` 11.0.10, `cross-spawn` 7.1.1 et `terser` 5.51.3 ;
+- `test-exclude` 8.0.0 pour retirer le dernier `glob` 7, sans lui imposer une
+  API incompatible. Le plugin Istanbul conserve son API de selection des fichiers ;
+- `websocket-extensions` 0.3.0, requis par le nouveau pilote WebSocket.
+
+Firebase, Firebase Admin, NestJS, Socket.IO et le client Socket.IO gardent leurs
+versions. Aucun `npm audit fix --force`, aucune exception d'audit et aucun
+affaiblissement du seuil CI. Aucune variable d'environnement supplementaire.
+
+Le premier nouvel audit a aussi revele GHSA-3924-r96c-gp9w : `minimatch` 11.0.8
+restait affecte par un empoisonnement de cache. La version finale est 11.0.10 ;
+un test reproduit le probleme et verifie l'isolation des appels.
+
+Validation locale du verrouillage final :
+
+- `npm audit --omit=dev --audit-level=high` : 0 vulnerabilite connue, code 0 ;
+- `npm audit --include=dev --audit-level=high` : 0 vulnerabilite connue, code 0 ;
+- 17 tests de dependances reussis sous Node 24.11.0 puis Node 24.22.1 : versions verrouillees,
+  decouverte TypeORM, couverture Istanbul, sous-processus, source maps Terser,
+  Socket.IO polling/WebSocket/upgrade avec accuses de reception et donnees
+  binaires, transport WebSocket Firebase, HTTP Multer, gRPC, ADOT, Sharp,
+  bcrypt et YAML Swagger ;
+- Node 24.22.1 officiel telecharge dans `tmp/toolchains` et archive verifiee
+  par SHA-256 ; Node global inchange ;
+- 65 tests applicatifs reussis dans 6 suites ciblees : autorisations WebSocket,
+  chat, tracking, prechauffage Firebase, credentials Firebase et envois bornes ;
+- les 17 tests de dependances repassent le 7 decembre sous Node 24.22.1,
+  avec instrumentation Babel/Istanbul effective, execution du code instrumente
+  et exclusion des fichiers de test ;
+- verification TypeScript de production reussie le 7 decembre :
+  `tsc -p tsconfig.build.json --noEmit --incremental false` sous Node 24.22.1.
+
+Les transports distants sont remplaces par des echanges locaux ou simules :
+aucun SMS, push reel, paiement, migration ni appel AWS. L'installation locale
+utilise `--ignore-scripts --include=dev --legacy-peer-deps` ; une installation
+neuve `npm ci --legacy-peer-deps` et la suite complete restent a verifier en CI.
+Les audits mesurent les avis connus a cette date, pas une absence absolue de faille.
+
+Avis de reference :
+
+- https://github.com/advisories/GHSA-c8pq-854x-25q2
+- https://github.com/advisories/GHSA-37g9-w4hg-h9qr
+- https://github.com/advisories/GHSA-pgmr-8h6h-x8vv
+- https://github.com/advisories/GHSA-c6wh-w8c3-cv3g
+- https://github.com/advisories/GHSA-3924-r96c-gp9w
+- https://github.com/advisories/GHSA-w3gc-668g-rf8f
+- https://github.com/advisories/GHSA-6jpm-p5cq-9q44
+
 ## Corrections appliquees
 
 - Node 24.22.1 LTS fixe dans `.nvmrc`, `engines.node`, le Dockerfile et les workflows deploy/deploy-staging. Compose transmet maintenant `NODE_VERSION`, effectivement lu par le Dockerfile.

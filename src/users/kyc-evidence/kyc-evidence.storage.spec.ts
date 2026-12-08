@@ -63,6 +63,78 @@ describe('private KYC evidence storage', () => {
   const jsonBody = (value: unknown) => ({
     Body: Readable.from([Buffer.from(JSON.stringify(value))]),
   });
+  it('buffers fragmented provider downloads into valid S3 checksum chunks without disabling integrity checks', async () => {
+    // Exercise the real SDK middleware, not the usual mocked send: a network
+    // source may legitimately emit non-final fragments smaller than 8 KiB.
+    send.mockRestore();
+    const client = (storage as unknown as { client: S3Client }).client;
+    expect(client.config.requestStreamBufferSize).toBe(64 * 1024);
+    client.config.credentials = async () => ({
+      accessKeyId: 'offline-access-key',
+      secretAccessKey: 'offline-secret-key',
+    });
+    client.config.requestChecksumCalculation = async () => 'WHEN_SUPPORTED';
+    const encoded: Buffer[] = [];
+    const handle = jest.fn(async (request: any) => {
+      expect(request.headers['content-encoding']).toContain('aws-chunked');
+      expect(request.headers['x-amz-trailer']).toMatch(/^x-amz-checksum-/);
+      for await (const chunk of request.body) encoded.push(Buffer.from(chunk));
+      return {
+        response: { statusCode: 200, headers: {}, body: Readable.from([]) },
+      };
+    });
+    // No sockets, real credentials, provider, or AWS calls in this regression.
+    client.config.requestHandler = { handle };
+    const original = Buffer.concat([
+      Buffer.from('PK\x03\x04'),
+      Buffer.alloc(140_000, 42),
+    ]);
+    const source = Readable.from(
+      (async function* () {
+        for (let offset = 0; offset < original.length; offset += 1024) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          yield original.subarray(offset, offset + 1024);
+        }
+      })(),
+      { objectMode: false, highWaterMark: 1024 },
+    );
+    try {
+      const attachment = await storage.writeAttachment(
+        key,
+        'original_files',
+        source,
+        original.length,
+      );
+      const wire = Buffer.concat(encoded),
+        decoded: Buffer[] = [];
+      let cursor = 0;
+      while (cursor < wire.length) {
+        const end = wire.indexOf('\r\n', cursor);
+        expect(end).toBeGreaterThan(cursor);
+        const size = Number.parseInt(wire.subarray(cursor, end).toString(), 16);
+        expect(Number.isSafeInteger(size)).toBe(true);
+        cursor = end + 2;
+        if (size === 0) break;
+        decoded.push(wire.subarray(cursor, cursor + size));
+        expect(wire.subarray(cursor + size, cursor + size + 2).toString()).toBe(
+          '\r\n',
+        );
+        cursor += size + 2;
+      }
+      expect(decoded.length).toBeGreaterThan(1);
+      for (const chunk of decoded.slice(0, -1))
+        expect(chunk.length).toBeGreaterThanOrEqual(8192);
+      expect(Buffer.concat(decoded)).toEqual(original);
+      expect(wire.subarray(cursor).toString()).toContain('x-amz-checksum-');
+      expect(attachment.sha256).toBe(
+        createHash('sha256').update(original).digest('hex'),
+      );
+      expect(handle).toHaveBeenCalledTimes(1);
+    } finally {
+      source.destroy();
+      client.destroy();
+    }
+  });
   it('streams private originals and publishes attachment metadata without a provider URL', async () => {
     const body = Buffer.from('PK\x03\x04synthetic original');
     const uploaded: Buffer[] = [];

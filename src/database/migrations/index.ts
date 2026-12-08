@@ -1,3 +1,7 @@
+import { FieldCoverage1780000157000 } from './1780000157000-FieldCoverage';
+import { FieldCardsAndRequests1780000158000 } from './1780000158000-FieldCardsAndRequests';
+import { DriverProfessionalCards1780000159000 } from './1780000159000-DriverProfessionalCards';
+import { FieldPerformanceBonuses1780000160000 } from './1780000160000-FieldPerformanceBonuses';
 import { AssetCredits1780000124000 } from './1780000124000-AssetCredits';
 import { SmsMarketing1780000149000 } from './1780000149000-SmsMarketing';
 import { AccountDeletionPhonePolicy1780000150000 } from './1780000150000-AccountDeletionPhonePolicy';
@@ -5,6 +9,7 @@ import { ProfileNameReview1780000151000 } from './1780000151000-ProfileNameRevie
 import { BookingDestinationChanges1780000152000 } from './1780000152000-BookingDestinationChanges';
 import { BookingWaitingAndStops1780000154000 } from './1780000154000-BookingWaitingAndStops';
 import { OngoingTripExpiry1780000155000 } from './1780000155000-OngoingTripExpiry';
+import { DiditAdminReview1780000156000 } from './1780000156000-DiditAdminReview';
 import { DriverApproachDispatch1780000153000 } from './1780000153000-DriverApproachDispatch';
 import { ZwangaProFoundations1780000137000 } from './1780000137000-ZwangaProFoundations';
 import { ZwangaProSettlements1780000138000 } from './1780000138000-ZwangaProSettlements';
@@ -317,4 +322,9 @@ export const databaseMigrations = [
   DriverApproachDispatch1780000153000,
   BookingWaitingAndStops1780000154000,
   OngoingTripExpiry1780000155000,
+  DiditAdminReview1780000156000,
+  FieldCoverage1780000157000,
+  FieldCardsAndRequests1780000158000,
+  DriverProfessionalCards1780000159000,
+  FieldPerformanceBonuses1780000160000,
 ];

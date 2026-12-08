@@ -110,15 +110,18 @@ export class AdminController {
   @ApiOperation({ summary: 'Verify or reject KYC document' })
   async verifyKyc(
     @Request() req: AuthenticatedAdminRequest,
-    @Param('kycId') kycId: string,
+    @Param('kycId', new ParseUUIDPipe()) kycId: string,
     @Body('approved') approved: boolean,
     @Body('reason') reason?: string,
+    @Body('operationId') operationId?: string,
+    @Body('reviewVersion') reviewVersion?: string,
   ) {
     return this.adminService.verifyKyc(
       kycId,
       req.user.userId,
       approved,
       reason,
+      { operationId, reviewVersion },
     );
   }
 
@@ -743,6 +746,7 @@ export class AdminController {
   }
 
   @Get('bookings')
+  @ApiQuery({ name: 'search', required: false, description: 'Passenger name or phone (literal search)', schema: { type: 'string', maxLength: 160 } })
   @ApiAdminListQuery(['createdAt', 'updatedAt', 'status', 'totalPrice', 'numberOfSeats'])
   @Auth()
   @Roles(UserRole.ADMIN)
@@ -755,8 +759,9 @@ export class AdminController {
     @Query('from') from?: string,
     @Query('to') to?: string,
     @Query('sort') sort?: string,
+    @Query('search') search?: string,
   ) {
-    return this.adminService.getAllBookings(page, limit, status, { from, to, sort });
+    return this.adminService.getAllBookings(page, limit, status, { from, to, sort }, search);
   }
 
   @Post('bookings/bulk-status')
@@ -772,6 +777,7 @@ export class AdminController {
   }
 
   @Get('bookings/export')
+  @ApiQuery({ name: 'search', required: false, description: 'Same passenger search as the list; all matching rows are exported', schema: { type: 'string', maxLength: 160 } })
   @Auth()
   @Roles(UserRole.ADMIN)
   @SensitiveThrottle(10, 60000)
@@ -779,8 +785,9 @@ export class AdminController {
   async exportBookings(
     @Res({ passthrough: true }) res: Response,
     @Query('status') status?: BookingStatus,
+    @Query('search') search?: string,
   ) {
-    const file = await this.adminService.exportBookingsXls(status);
+    const file = await this.adminService.exportBookingsXls(status, search);
     return this.sendSpreadsheet(res, file);
   }
 

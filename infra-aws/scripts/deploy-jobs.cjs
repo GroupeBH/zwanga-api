@@ -33,16 +33,27 @@ async function deployJobs({ aws, cluster, apiService, image, apiRevision, wait =
   const template = await aws(['ecs', 'describe-task-definition', '--task-definition', family]);
   const definition = pinTaskDefinition(template, 'jobs', image);
   // Keep announcements at the API's existing enablement level, even when the
-  // previous worker task template predates this queue. Copy only this flag's
+  // previous worker task template predates this queue. Copy only these flags'
   // reference/value, never JWT, payment credentials or the full API environment.
   const jobsContainer = definition.containerDefinitions.find(c => c.name === 'jobs');
-  const updateSecret = apiContainer?.secrets?.find(s => s.name === 'APP_UPDATES_ENABLED');
-  const updateValue = apiContainer?.environment?.find(s => s.name === 'APP_UPDATES_ENABLED');
-  if (updateSecret && updateValue) throw new Error('Ambiguous app-update configuration');
-  jobsContainer.secrets = (jobsContainer.secrets || []).filter(s => s.name !== 'APP_UPDATES_ENABLED');
-  jobsContainer.environment = (jobsContainer.environment || []).filter(s => s.name !== 'APP_UPDATES_ENABLED');
-  if (updateSecret) jobsContainer.secrets.push({ ...updateSecret });
-  else jobsContainer.environment.push(updateValue ? { ...updateValue } : { name: 'APP_UPDATES_ENABLED', value: 'false' });
+  for (const name of ['APP_UPDATES_ENABLED', 'DIDIT_ADMIN_REVIEW_ENABLED']) {
+    const secret = apiContainer?.secrets?.find(s => s.name === name);
+    const value = apiContainer?.environment?.find(s => s.name === name);
+    if (secret && value) throw new Error('Ambiguous jobs business configuration');
+    if (value && !['true', 'false'].includes(value.value)) throw new Error('Invalid jobs business flag');
+    jobsContainer.secrets = (jobsContainer.secrets || []).filter(s => s.name !== name);
+    jobsContainer.environment = (jobsContainer.environment || []).filter(s => s.name !== name);
+    if (secret) jobsContainer.secrets.push({ ...secret });
+    else jobsContainer.environment.push(value ? { ...value } : { name, value: 'false' });
+  }
+  // The newly introduced trip-expiry queue needs the same route provider as
+  // the API. Older deployed worker templates predate the Terraform allowlist.
+  const routesSecret = apiContainer?.secrets?.find(s => s.name === 'GOOGLE_MAPS_API_KEY');
+  if (apiContainer?.environment?.some(s => s.name === 'GOOGLE_MAPS_API_KEY'))
+    throw new Error('Route provider credential must use an SSM reference');
+  jobsContainer.secrets = jobsContainer.secrets.filter(s => s.name !== 'GOOGLE_MAPS_API_KEY');
+  jobsContainer.environment = jobsContainer.environment.filter(s => s.name !== 'GOOGLE_MAPS_API_KEY');
+  if (routesSecret) jobsContainer.secrets.push({ ...routesSecret });
   const revision = await aws(['ecs', 'register-task-definition', '--cli-input-json', JSON.stringify(definition)]);
   const arn = revision.taskDefinition?.taskDefinitionArn;
   if (!arn) throw new Error('Jobs revision missing');

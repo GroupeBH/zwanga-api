@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { TransactionalNotificationsSubscriber } from '../notifications/transactional-notifications.subscriber';
+import { KycReviewServicesModule } from '../admin/kyc-review/kyc-review-services.module';
 import { ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConfigModule } from '../config/config.module';
@@ -29,10 +31,11 @@ import { OngoingTripExpiryModule } from '../trips/ongoing-expiry/ongoing-trip-ex
     }),
     SmsMarketingServicesModule,
     KycEvidenceServicesModule,
+    KycReviewServicesModule,
     ProfileNameServicesModule,
     AppUpdateJobsModule,
     OngoingTripExpiryModule,
   ],
-  providers: [BackgroundJobHandlers],
+  providers: [BackgroundJobHandlers, TransactionalNotificationsSubscriber],
 })
 export class WorkerModule {}

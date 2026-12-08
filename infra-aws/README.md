@@ -461,6 +461,30 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\infra-aws\scripts\impo
 
 Utilise un fichier `.env.production` separe de ton `.env` local. Les valeurs locales et production ne doivent pas etre melangees. Le script refuse d'importer `.env` vers l'environnement `production`, sauf si tu passes explicitement `-AllowLocalEnvForProduction`.
 
+Le script analyse le fichier complet avant toute ecriture AWS. Les diagnostics
+dotenv indiquent uniquement le numero de ligne ou le nom de variable, jamais
+son contenu. Une valeur multiligne non selectionnee est ignoree en entier ; si
+elle est selectionnee pour l'import, l'operation refuse toute ecriture et demande
+une seule ligne physique entre guillemets doubles avec des `\n` echappes.
+Une valeur entre guillemets non fermee ou une variable selectionnee en double
+bloque aussi l'import avant tout appel AWS. Les erreurs fournisseur sont masquees.
+
+`-DryRun` fonctionne sans AWS CLI et sans appel AWS. Les noms demandes mais
+absents du fichier sont signales : leurs valeurs SSM existantes restent
+inchangees, elles ne sont pas remplacees par les valeurs par defaut du code.
+Pour suspendre une fonctionnalite deja configuree en production, fournir
+explicitement sa variable a `false`. Les variables vides restent ignorees.
+L'import reel n'est pas transactionnel : un echec AWS peut laisser les
+parametres precedents deja ecrits. Verifier les noms importes avant de reprendre.
+En cas d'echec, le script indique le nombre d'ecritures confirmees et un code
+issu d'une liste autorisee (par exemple `AccessDeniedException`), ou une
+categorie fixe comme `ENDPOINT_UNREACHABLE`. Il ne restitue ni le message brut
+du fournisseur ni les URLs. Un message stderr avec un code de sortie zero
+n'interrompt pas l'import. Aucun retry automatique d'une ecriture incertaine :
+verifier les metadonnees du parametre en echec et reprendre avec `-IncludeNames`
+limite aux noms restants, sans relancer tout le lot ni annuler les precedents.
+Ne pas activer de trace PowerShell ou `aws --debug` lors d'un import de secrets.
+
 Le script cree les parametres `/zwanga-api/production/env/*` en `SecureString`. Au prochain `terraform apply`, Terraform decouvre automatiquement ces parametres et les injecte dans la definition ECS via le bloc `secrets`, sans lire les valeurs en clair.
 
 Le role d'execution ECS lit les parametres SSM au moyen d'une autorisation IAM

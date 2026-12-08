@@ -28,6 +28,7 @@ jest.mock('../config/config.module', () => {
   return { ConfigModule: IsolatedConfigModule };
 });
 import { Test } from '@nestjs/testing';
+import { TransactionalNotificationsSubscriber } from '../notifications/transactional-notifications.subscriber';
 import { ModulesContainer } from '@nestjs/core';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { DataSource } from 'typeorm';
@@ -43,6 +44,7 @@ import { AppUpdateJobsService } from '../app-updates/app-update-jobs.service';
 
 it('boots only background services, with no controllers/cron or schema synchronization', async () => {
   const database = {
+    subscribers: [] as unknown[],
     isInitialized: false,
     query: jest.fn(),
     transaction: jest.fn(),
@@ -57,6 +59,7 @@ it('boots only background services, with no controllers/cron or schema synchroni
     expect(module.get(KycEvidenceService)).toBeInstanceOf(KycEvidenceService);
     expect(module.get(ProfileNameReviewService)).toBeInstanceOf(ProfileNameReviewService);
     expect(module.get(BackgroundJobHandlers)).toBeInstanceOf(BackgroundJobHandlers);
+    expect(database.subscribers).toContain(module.get(TransactionalNotificationsSubscriber));
     expect(module.get(OngoingTripExpiryService)).toBeInstanceOf(OngoingTripExpiryService);
     expect(module.get(AppUpdateJobsService)).toBeInstanceOf(AppUpdateJobsService);
     expect(() => module.get(SchedulerRegistry)).toThrow();
@@ -79,5 +82,6 @@ it('boots only background services, with no controllers/cron or schema synchroni
     expect(database.transaction).not.toHaveBeenCalled();
   } finally {
     await module.close();
+    expect(database.subscribers).toEqual([]);
   }
 });

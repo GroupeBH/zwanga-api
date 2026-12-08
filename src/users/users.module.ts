@@ -21,6 +21,8 @@ import { OtpModule } from '../otp/otp.module';
 import { KycEvidenceModule } from './kyc-evidence/kyc-evidence.module';
 import { AwsKycModule } from './aws-kyc/aws-kyc.module';
 import { ProfileNameModule } from './profile-name/profile-name.module';
+import { DriverCardController, AdminDriverCardController, PublicProfessionalCardController } from './driver-card.controller';
+import { DriverCardService } from './driver-card.service';
 
 @Module({
   imports: [
@@ -42,8 +44,8 @@ import { ProfileNameModule } from './profile-name/profile-name.module';
     AwsKycModule,
     SubscriptionsModule,
   ],
-  controllers: [DiditKycWebhookController, UsersController, PublicDriverController],
-  providers: [UsersService, DiditKycService, PublicDriverService],
+  controllers: [DiditKycWebhookController, DriverCardController, AdminDriverCardController, PublicProfessionalCardController, UsersController, PublicDriverController],
+  providers: [UsersService, DiditKycService, PublicDriverService, DriverCardService],
   exports: [UsersService, DiditKycService],
 })
 export class UsersModule {}

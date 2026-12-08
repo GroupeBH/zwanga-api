@@ -93,6 +93,7 @@ import { RETIRE_COUNTEROFFER_NOTIFICATIONS_SQL } from './dispatch/retire-request
 import { claimInAppRequest } from './dispatch/claim-in-app-request';
 import { PASSENGER_DECISION_MS } from './dispatch/request-acceptance';
 import { rejectDriverOffer } from './reject-driver-offer';
+import { assertOfferPassengerIdentity, passengerIdentityOfferNotice } from './passenger-identity-offer';
 
 export interface SanitizedUser {
   id: string;
@@ -1143,7 +1144,11 @@ export class TripRequestsService {
     if (!request) throw new NotFoundException('Commande introuvable.');
     const proposed = Math.max(Date.now(), new Date(request.departureDateMin).getTime());
     return this.createDriverOffer(driverId, requestId, { vehicleId: dto.vehicleId, pricePerSeat: dto.pricePerSeat,
-      availableSeats: request.numberOfSeats, proposedDepartureDate: new Date(proposed).toISOString() }, true, dto.negotiationVersion);
+      requiresPassengerKyc: dto.requiresPassengerKyc ?? false,
+      departureReference: dto.departureReference, departureCoordinates: dto.departureCoordinates,
+      arrivalReference: dto.arrivalReference, arrivalCoordinates: dto.arrivalCoordinates,
+      availableSeats: request.numberOfSeats,
+      proposedDepartureDate: dto.departureDate ?? new Date(proposed).toISOString() }, true, dto.negotiationVersion);
   }
 
   async rejectOffer(passengerId: string, requestId: string, offerId: string) {
@@ -1401,11 +1406,13 @@ export class TripRequestsService {
       const result = await offers.save(offer);
       await startPassengerDecision(manager, current!, driverId, counterProposal ? ['accepting'] : ['driver']);
       await requests.update(tripRequestId, { id: tripRequestId, status: TripRequestStatus.OFFERS_RECEIVED });
+      const identityNotice = passengerIdentityOfferNotice(Boolean(result.requiresPassengerKyc));
       if (counterProposal) await enqueueTransactionalNotification(manager, { eventKey: `counter-offer:${result.id}`,
-        userId: current!.passengerId, title: 'Un conducteur propose un autre prix',
-        body: `${createDriverOfferDto.pricePerSeat * tripRequest.numberOfSeats} FC pour le trajet. Ouvrez Zwanga pour répondre.`,
-        data: { type: 'driver_offer', counterProposal: true, ringAlert: 'counter-offer-v1', role: 'passenger',
-          ringUntil: new Date(Math.min(Date.now() + 60000, current!.departureDateMax.getTime())).toISOString(),
+        userId: current!.passengerId, title: identityNotice?.title ?? 'Un conducteur propose un autre prix',
+        body: identityNotice?.body ?? `${createDriverOfferDto.pricePerSeat * tripRequest.numberOfSeats} FC pour le trajet. Ouvrez Zwanga pour répondre.`,
+        data: { type: 'driver_offer', counterProposal: true, role: 'passenger',
+          ...(identityNotice?.data ?? { ringAlert: 'counter-offer-v1',
+            ringUntil: new Date(Math.min(Date.now() + 60000, current!.departureDateMax.getTime())).toISOString() }),
           tripRequestId, offerId: result.id, driverId,
           passengerId: current!.passengerId, pricePerSeat: createDriverOfferDto.pricePerSeat, numberOfSeats: current!.numberOfSeats,
           alertExpiresAt: new Date(Math.min(Date.now() + PASSENGER_DECISION_MS, current!.departureDateMax.getTime())).toISOString() } });
@@ -1568,6 +1575,7 @@ export class TripRequestsService {
       assertRequestSnapshot(current, tripRequest);
       assertUnassignedRequest(current!);
       assertRequestTarget(current!, offer.driverId);
+      if (offer.requiresPassengerKyc) await assertOfferPassengerIdentity(manager, passengerId, tripRequestId, offer.id);
       if (offer.negotiationStage && current!.departureDateMax.getTime() <= Date.now()) throw new ConflictException('Le délai de réponse est terminé.');
       await assertSequentialInvitation(manager, current!, offer.driverId, ['passenger']);
       await assertRequestDriverProximity(manager, current!.id, offer.driverId);
@@ -2784,6 +2792,7 @@ export class TripRequestsService {
       code: 'PASSENGER_KYC_REQUIRED',
       message: context.message,
       action: 'complete_kyc',
+      reason: 'driver_requirement',
       tripRequestId: context.tripRequestId,
       offerId: context.offerId,
       driverId: context.driverId,

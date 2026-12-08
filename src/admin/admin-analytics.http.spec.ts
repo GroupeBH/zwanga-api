@@ -34,6 +34,7 @@ describe('admin analytics HTTP contracts (isolated synthetic authentication)', (
     getKycDocuments: jest.fn(),
     getAllPayments: jest.fn(),
     getAllBookings: jest.fn(),
+    exportBookingsXls: jest.fn(),
     getAllTripRequests: jest.fn(),
     acceptBooking: jest.fn(),
     rejectBooking: jest.fn(),
@@ -110,6 +111,8 @@ describe('admin analytics HTTP contracts (isolated synthetic authentication)', (
     });
   });
   const routes = [
+    'admin/bookings?search=Alice',
+    'admin/bookings/export?search=Alice',
     'admin/trips?lifecycleStatus=completed',
     'admin/analytics/overview',
     'admin/payments/stats',
@@ -190,6 +193,19 @@ describe('admin analytics HTTP contracts (isolated synthetic authentication)', (
         .expect(200);
       expect(result.body.total).toBe(2500);
     }
+  });
+  it('binds the booking search on HTTP list and spreadsheet routes without paginating the export', async () => {
+    admin.getAllBookings.mockResolvedValue({ bookings: [], total: 55, page: 2, limit: 50 });
+    admin.exportBookingsXls.mockResolvedValue({ buffer: Buffer.from('<Workbook />'), filename: 'bookings.xls', contentType: 'application/vnd.ms-excel' });
+    await request(app.getHttpServer()).get('/api/v1/admin/bookings')
+      .query({ page: 2, limit: 50, status: 'pending', search: 'Alice Test' })
+      .set('x-test-role', 'admin').expect(200);
+    expect(admin.getAllBookings).toHaveBeenCalledWith(2, 50, 'pending',
+      { from: undefined, to: undefined, sort: undefined }, 'Alice Test');
+    await request(app.getHttpServer()).get('/api/v1/admin/bookings/export')
+      .query({ page: 2, limit: 50, status: 'pending', search: 'Alice Test' })
+      .set('x-test-role', 'admin').expect(200);
+    expect(admin.exportBookingsXls).toHaveBeenCalledWith('pending', 'Alice Test');
   });
   it.each(['upcoming', 'ongoing', 'completed', 'cancelled', 'expired', 'all'])(
     'forwards the displayed state %s without substituting the raw status',

@@ -1,7 +1,7 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { TripsService } from './trips.service';
 import { Trip, TripStatus } from './entities/trip.entity';
-import { BookingStatus } from '../bookings/entities/booking.entity';
+import { Booking, BookingStatus } from '../bookings/entities/booking.entity';
 import { TripPaymentMode } from '../payments/enums/trip-payment-mode.enum';
 import { canReprogramTrip } from './trip-reprogram-policy';
 
@@ -38,7 +38,9 @@ describe('Reprogram an expired public trip without altering its history', () => 
     Object.assign(service, { tripRepository: repository });
     const create = jest
       .spyOn(service, 'create')
-      .mockResolvedValue({ id: 'new' } as any);
+      .mockResolvedValue({ id: 'new' } as Awaited<
+        ReturnType<TripsService['create']>
+      >);
     return { source, service, repository, create };
   }
   const dto = { departureDate: '2026-10-09T08:00:00Z', pricePerSeat: 6000 };
@@ -71,6 +73,78 @@ describe('Reprogram an expired public trip without altering its history', () => 
   });
 
   it.each([
+    { departureReference: '', arrivalReference: '' },
+    {
+      departureLocation: ' Gombe ',
+      arrivalLocation: 'Limete',
+      departureReference: ' ',
+      arrivalReference: '',
+    },
+  ])(
+    'retains mapped points when the mobile resends unchanged locations/references: %j',
+    async (updates) => {
+      const ctx = build({
+        departurePoint: { type: 'Point', coordinates: [15.2663, -4.325] },
+        arrivalPoint: { type: 'Point', coordinates: [15.2763, -4.315] },
+        departureReference: null,
+        arrivalReference: null,
+        isFree: true,
+        pricePerSeat: 0,
+        bookings: [],
+      });
+      const before = JSON.stringify(ctx.source);
+      await ctx.service.reprogram('old', 'driver', {
+        departureDate: dto.departureDate,
+        ...updates,
+      });
+      expect(ctx.create).toHaveBeenCalledWith(
+        'driver',
+        expect.objectContaining({
+          departureCoordinates: [15.2663, -4.325],
+          arrivalCoordinates: [15.2763, -4.315],
+          isFree: true,
+          pricePerSeat: 0,
+        }),
+      );
+      expect(JSON.stringify(ctx.source)).toBe(before);
+      expect(ctx.repository.save).not.toHaveBeenCalled();
+      expect(ctx.repository.update).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { departureLocation: 'Nouvelle adresse' },
+    { departureReference: 'Autre portail' },
+    { departureReference: '' },
+  ])(
+    'does not reuse old departure coordinates when its location/reference changed: %j',
+    async (updates) => {
+      const ctx = build({
+        departurePoint: { type: 'Point', coordinates: [15.2663, -4.325] },
+        arrivalPoint: { type: 'Point', coordinates: [15.2763, -4.315] },
+        departureReference: 'Ancien portail',
+      });
+      await ctx.service.reprogram('old', 'driver', { ...dto, ...updates });
+      expect(ctx.create.mock.calls[0][1].departureCoordinates).toBeUndefined();
+      expect(ctx.create.mock.calls[0][1].arrivalCoordinates).toEqual([
+        15.2763, -4.315,
+      ]);
+    },
+  );
+
+  it('honors explicit new coordinates even when references change', async () => {
+    const ctx = build();
+    await ctx.service.reprogram('old', 'driver', {
+      ...dto,
+      arrivalReference: 'Nouveau portail',
+      arrivalCoordinates: [15.28, -4.32],
+    });
+    expect(ctx.create.mock.calls[0][1].arrivalCoordinates).toEqual([
+      15.28, -4.32,
+    ]);
+  });
+
+  it.each([
     { startedAt: now },
     { isPrivate: true },
     { tripRequestId: 'request' },
@@ -97,7 +171,7 @@ describe('Reprogram an expired public trip without altering its history', () => 
   ])(
     'refuses active reservations or previously embarked passengers: %j',
     async (booking) => {
-      const ctx = build({ bookings: [booking] as any });
+      const ctx = build({ bookings: [booking as Booking] });
       await expect(
         ctx.service.reprogram('old', 'driver', dto),
       ).rejects.toBeInstanceOf(BadRequestException);

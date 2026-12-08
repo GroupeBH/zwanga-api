@@ -245,6 +245,7 @@ export class DiditKycService {
       return existingKyc ?? null;
     }
 
+    const observedAt = new Date();
     const diditSession = await this.retrieveSessionDecision(
       effectiveSessionId,
       config.apiKey,
@@ -268,6 +269,7 @@ export class DiditKycService {
       sessionId: effectiveSessionId,
       payload: diditSession,
       source: 'sync',
+      observedAt,
     });
   }
 
@@ -336,6 +338,7 @@ export class DiditKycService {
     }
 
     let diditSession = eventPayload;
+    let observedAt: Date | undefined;
     const config = this.getOptionalDiditApiConfig();
 
     // Simple signs only four envelope fields, not the identity evidence or
@@ -350,11 +353,13 @@ export class DiditKycService {
 
     if (sessionId && config) {
       try {
+        const readStartedAt = new Date();
         diditSession = await this.retrieveSessionDecision(
           sessionId,
           config.apiKey,
           config.baseUrl,
         );
+        observedAt = readStartedAt;
       } catch (error) {
         if (signatureVerification.method === 'simple') throw error;
         this.logger.warn(
@@ -371,6 +376,7 @@ export class DiditKycService {
       sessionId,
       payload: diditSession,
       source: 'webhook',
+      observedAt,
     });
 
     return {
@@ -552,6 +558,7 @@ export class DiditKycService {
     sessionId?: string | null;
     payload: DiditSessionResponse | DiditPayload;
     source: 'session_created' | 'sync' | 'webhook';
+    observedAt?: Date;
   }): Promise<KycDocument> {
     const diditPayload = this.unwrapDiditPayload(input.payload as DiditPayload);
     const sessionId = input.sessionId ?? this.extractSessionId(diditPayload);
@@ -646,6 +653,15 @@ export class DiditKycService {
         });
       }
 
+      // Do not let a read begun before an admin decision (or an unrefreshed
+      // signed event) undo that decision. Fresh provider changes, including AML
+      // re-review, remain authoritative and are not permanently pinned locally.
+      if (input.source !== 'session_created' && kycDocument.reviewedBy && kycDocument.status !== mappedStatus) {
+        if (!input.observedAt) throw new ServiceUnavailableException('La nouvelle décision Didit doit être relue avant de remplacer un arbitrage admin.');
+        const lastDecisionWrite = Math.max(kycDocument.reviewedAt?.getTime() ?? 0, kycDocument.updatedAt?.getTime() ?? 0);
+        if (input.observedAt.getTime() < lastDecisionWrite) return kycDocument;
+      }
+
       if (input.source !== 'session_created' &&
           mappedStatus === KycStatus.PENDING &&
           !['in review', 'resubmitted', 'awaiting user'].includes(statusText.trim().toLowerCase()) &&
@@ -686,7 +702,9 @@ export class DiditKycService {
       kycDocument.status = mappedStatus;
       kycDocument.rejectionReason =
         mappedStatus === KycStatus.REJECTED
-          ? this.extractRejectionReason(statusText, diditPayload)
+          ? kycDocument.reviewedBy && kycDocument.rejectionReason
+            ? kycDocument.rejectionReason
+            : this.extractRejectionReason(statusText, diditPayload)
           : null;
 
       const savedKyc = await kycRepository.save(kycDocument);

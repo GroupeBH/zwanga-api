@@ -62,7 +62,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y postgresql-16 postgresql-16-postgis-3 redis-server
-          for suite in MOBILE APP_UPDATES INSTALLATION_UPDATES DISPATCH KYC_EVIDENCE DRIVER_FINANCE WALLET PAYOUT NOTIFICATIONS PIN_RESET PHONE_REGISTRATION PAWAPAY AUDIT MIXED_CASH ACCOUNT_LIFECYCLE RESILIENCE TRIP_SEARCH PERFORMANCE NEARBY_RING PAID_SUBSIDY ZONES ASSET PRO_CREDIT SECURITY CO_PASSENGERS DRIVER_QR PAYMENT_ARRIVAL FINANCIAL_RECOVERY ARRIVAL WELCOME_BONUS TOKEN_VALUE REFERRAL; do
+          for suite in MOBILE APP_UPDATES INSTALLATION_UPDATES DISPATCH KYC_EVIDENCE KYC_REVIEW DRIVER_FINANCE WALLET PAYOUT NOTIFICATIONS PIN_RESET PHONE_REGISTRATION PAWAPAY AUDIT MIXED_CASH ACCOUNT_LIFECYCLE RESILIENCE TRIP_SEARCH PERFORMANCE NEARBY_RING PAID_SUBSIDY ZONES ASSET PRO_CREDIT SECURITY CO_PASSENGERS DRIVER_QR PAYMENT_ARRIVAL FINANCIAL_RECOVERY ARRIVAL WELCOME_BONUS TOKEN_VALUE REFERRAL; do
             echo "${suite}_TEST_POSTGRES_BIN=/usr/lib/postgresql/16/bin" >> "${GITHUB_ENV}"
           done
 
@@ -81,7 +81,7 @@ jobs:
           npm run test:architecture
           npm run test:dependencies
           npm run test:load:journeys:unit
-          node --test test/background-jobs-infra.test.cjs
+          node --test test/background-jobs-infra.test.cjs test/ssm-env-import.test.cjs test/terraform-database-import.test.cjs
           node --test test/secret-scan.test.cjs test/ci-integration-policy.test.cjs test/observability-kms.test.cjs test/capacity-budget.test.cjs test/terraform-backend.test.cjs test/load/production-readonly.test.cjs test/load/production-monitoring.test.cjs
 
       - name: Check known runtime vulnerabilities

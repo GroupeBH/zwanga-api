@@ -36,7 +36,7 @@ export class S3Service {
    */
   async uploadFile(
     file: Buffer,
-    subfolder: 'profiles' | 'kyc' | 'vehicles' | 'pro',
+    subfolder: 'profiles' | 'agents-profiles' | 'kyc' | 'vehicles' | 'pro',
     mimetype: string,
     originalName: string,
   ): Promise<string> {

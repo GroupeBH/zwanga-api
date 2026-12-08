@@ -67,6 +67,22 @@ describe('manual KYC decisions', () => {
     expect((f.service as any).evidence.enqueue).toHaveBeenCalledWith(f.manager,expect.objectContaining({id:'kyc',status:KycStatus.APPROVED}));
   });
 
+  it('routes Didit decisions through provider synchronization, never the legacy local-only transaction', async () => {
+    const f = fixture(); f.document.provider = KycProvider.DIDIT;
+    const review = { decide: jest.fn().mockResolvedValue({ synchronization: { state: 'pending' } }) };
+    (f.service as any).kycReview = review;
+    const result = await f.service.verifyKyc('kyc', 'admin', true, 'Document verified', { operationId: 'op', reviewVersion: 'version' });
+    expect(result).toMatchObject({ synchronization: { state: 'pending' } });
+    expect(review.decide).toHaveBeenCalledWith('kyc', 'admin', { approved: true, reason: 'Document verified', operationId: 'op', reviewVersion: 'version' });
+    expect(f.documents.save).not.toHaveBeenCalled();
+  });
+
+  it('fails closed if Didit arbitration is unavailable', async () => {
+    const f = fixture(); f.document.provider = KycProvider.DIDIT;
+    await expect(f.service.verifyKyc('kyc', 'admin', true)).rejects.toMatchObject({ status: 503 });
+    expect(f.documents.save).not.toHaveBeenCalled();
+  });
+
   it('does not save or create a new decision on an identical retry', async () => {
     const f = fixture();
     await f.service.verifyKyc('kyc', 'admin', true);
