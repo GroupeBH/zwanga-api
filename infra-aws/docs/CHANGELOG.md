@@ -21,6 +21,8 @@ Cette entrée décrit la préparation ; elle ne certifie aucun déploiement AWS.
 - Le pipeline transmet aussi au worker la référence SSM Google Maps existante
   de l'API : le modèle ECS ancien ne la contenait pas encore, alors que la file
   d'expiration routière en a besoin. Aucune copie de valeur ni de secret JWT/paiement.
+- Les workflows production et staging exportent `KYC_REVIEW_TEST_POSTGRES_BIN`
+  vers leur PostgreSQL jetable ; le contrôle CI interdit d'omettre cette suite.
 
 ### Déploiement, contrôle et retour arrière
 
