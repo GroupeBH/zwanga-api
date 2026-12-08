@@ -1,3 +1,7 @@
+import { FieldCoverage1780000157000 } from './1780000157000-FieldCoverage';
+import { FieldCardsAndRequests1780000158000 } from './1780000158000-FieldCardsAndRequests';
+import { DriverProfessionalCards1780000159000 } from './1780000159000-DriverProfessionalCards';
+import { FieldPerformanceBonuses1780000160000 } from './1780000160000-FieldPerformanceBonuses';
 import { AssetCredits1780000124000 } from './1780000124000-AssetCredits';
 import { SmsMarketing1780000149000 } from './1780000149000-SmsMarketing';
 import { AccountDeletionPhonePolicy1780000150000 } from './1780000150000-AccountDeletionPhonePolicy';
@@ -319,4 +323,8 @@ export const databaseMigrations = [
   BookingWaitingAndStops1780000154000,
   OngoingTripExpiry1780000155000,
   DiditAdminReview1780000156000,
+  FieldCoverage1780000157000,
+  FieldCardsAndRequests1780000158000,
+  DriverProfessionalCards1780000159000,
+  FieldPerformanceBonuses1780000160000,
 ];

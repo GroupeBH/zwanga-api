@@ -17,6 +17,8 @@ import { FieldLeadPageQuery } from './partners.dto';
 import { CacheService } from '../common/services/cache.service';
 import { ProviderSingleFlight } from '../common/provider-work';
 
+import { fieldCoverage, fieldZoneDrivers, FIELD_LOCATION_MAX_AGE_SECONDS } from './field-zones';
+
 const FIELD_PERMISSIONS = ['organization.read', 'support.tickets', 'support.tickets.read', 'leads.create', 'recruits.read_own', 'targets.read_own', 'issues.create'];
 const SUPERVISOR_PERMISSIONS = [...FIELD_PERMISSIONS, 'recruits.read_team', 'organization.members.read'];
 const ADMIN_PERMISSIONS = SUPERVISOR_PERMISSIONS;
@@ -142,7 +144,7 @@ export class PartnersService {
     const members = await this.members.find({ where: { organizationId, status: 'ACTIVE' }, relations: { user: true }, order: { createdAt: 'ASC' } });
     const targets = members.length ? await this.targets.findBy({ organizationId, period, agentId: In(members.map((member) => member.userId)) }) : [];
     const targetByAgent = new Map(targets.map((target) => [target.agentId, target.goal]));
-    return { items: members.map((member) => ({ userId: member.userId, name: [member.user?.firstName, member.user?.lastName].filter(Boolean).join(' '), phone: member.user?.phone ?? null, role: member.role, target: targetByAgent.get(member.userId) ?? null, zones: member.zones ?? [] })) };
+    return { items: members.map((member) => ({ userId: member.userId, name: [member.user?.firstName, member.user?.lastName].filter(Boolean).join(' '), phone: member.user?.phone ?? null, role: member.role, target: targetByAgent.get(member.userId) ?? null, zones: member.zones ?? [], coverage: member.coverage ?? null })) };
   }
 
   async createFieldOrganization(dto: CreateFieldOrganizationDto) {
@@ -538,14 +540,26 @@ export class PartnersService {
     return this.reportView(report);
   }
 
+  async fieldZonesLive(userId: string, organizationId: string) {
+    // Live locations require an active organization; historical read access is insufficient.
+    const member = await this.fieldMember(userId, organizationId, true);
+    const coverage = member.coverage ? fieldCoverage(member.coverage) : null;
+    const drivers = coverage ? await this.members.manager.transaction(async manager => {
+      await manager.query("SELECT set_config('statement_timeout','4000ms',true)");
+      return fieldZoneDrivers(manager, userId, coverage);
+    }) : [];
+    return { coverage, zones: member.zones ?? [], drivers, generatedAt: new Date().toISOString(), maxAgeSeconds: FIELD_LOCATION_MAX_AGE_SECONDS };
+  }
+
   async setFieldZones(organizationId: string, agentId: string, dto: SetFieldZonesDto) {
     const member = await this.members.findOne({ where: { organizationId, userId: agentId, status: 'ACTIVE' }, relations: { organization: true } });
     if (!member || !['FIELD_AGENT', 'FIELD_SUPERVISOR'].includes(member.role) || member.organization.status !== 'ACTIVE' || !member.organization.partnerTypes.some((type) => type.type === 'FIELD_MARKETING' && type.status === 'ACTIVE')) throw new NotFoundException('Agent terrain inconnu');
     const zones = dto.zones.map((zone) => zone.trim()).filter(Boolean);
     if (zones.length !== dto.zones.length || new Set(zones.map((zone) => zone.toLocaleLowerCase('fr-FR'))).size !== zones.length) throw new BadRequestException('Zones invalides ou en double');
     member.zones = zones;
+    if (dto.coverage !== undefined) member.coverage = fieldCoverage(dto.coverage);
     await this.members.save(member);
-    return { agentId, zones };
+    return { agentId, zones, ...(dto.coverage !== undefined ? { coverage: member.coverage } : {}) };
   }
 
   async createLead(userId: string, organizationId: string, dto: CreateFieldLeadDto) {

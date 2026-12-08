@@ -14,13 +14,17 @@ import { FleetPaymentsService } from './fleet-payments.service';
 import { FleetPaymentsController } from './fleet-payments.controller';
 import { FieldReferralsService } from './field-referrals.service';
 import { FieldReferralsController } from './field-referrals.controller';
-import { FieldAgentCardController, PublicFieldAgentController } from './field-agent-card.controller';
+import { AdminFieldAgentCardController, FieldAgentCardController, PublicFieldAgentController } from './field-agent-card.controller';
+import { AdminFieldRequestsController, FieldRequestsController } from './field-requests.controller';
+import { FieldRequestsService } from './field-requests.service';
 import { FieldAgentCardService } from './field-agent-card.service';
+import { FieldPerformanceService } from './field-performance.service';
+import { FieldPerformanceController, AdminFieldPerformanceController } from './field-performance.controller';
 import { PartnerFieldDailyReport, PartnerFieldLead, PartnerFieldTarget, PartnerFieldTicket, PartnerMember, PartnerOrganization } from './partner.entities';
 
 @Module({
   imports: [TypeOrmModule.forFeature([PartnerOrganization, PartnerMember, PartnerFieldLead, PartnerFieldTarget, PartnerFieldTicket, PartnerFieldDailyReport, User, Trip]), SupportModule, ReferralsModule],
-  controllers: [PartnersController,FleetRegistryController,FleetPaymentsController,FleetApplicationsController,FieldReferralsController,FieldAgentCardController,PublicFieldAgentController],
-  providers: [PartnersService,FleetRegistryService,FleetPaymentsService,FleetApplicationsService,FieldReferralsService,FieldAgentCardService],
+  controllers: [PartnersController,FleetRegistryController,FleetPaymentsController,FleetApplicationsController,FieldReferralsController,FieldAgentCardController,PublicFieldAgentController,AdminFieldAgentCardController,FieldRequestsController,AdminFieldRequestsController,FieldPerformanceController,AdminFieldPerformanceController],
+  providers: [PartnersService,FleetRegistryService,FleetPaymentsService,FleetApplicationsService,FieldReferralsService,FieldAgentCardService,FieldRequestsService,FieldPerformanceService],
 })
 export class PartnersModule {}

@@ -264,8 +264,11 @@ export class ReferralsService implements OnModuleInit {
     userId: string,
     referrerUserId: string,
     requestedReason: string,
+    transactionManager?: EntityManager,
   ) {
-    const admin = await this.userRepository.findOne({ where: { id: adminId } });
+    const admin = transactionManager
+      ? await transactionManager.findOne(User, { where: { id: adminId }, select: { id: true, role: true } })
+      : await this.userRepository.findOne({ where: { id: adminId } });
     if (!admin || !isAdminRole(admin.role)) {
       throw new ForbiddenException('Administrateur requis');
     }
@@ -275,8 +278,9 @@ export class ReferralsService implements OnModuleInit {
     }
     const result = await this.registerUserInternal(userId, {}, {
       adminId, referrerUserId, reason,
-    });
-    await this.afterReferralAssignment(userId, result);
+    }, transactionManager);
+    // A caller-owned transaction must commit before any external notification.
+    if (!transactionManager) await this.afterReferralAssignment(userId, result);
     return {
       attached: true,
       newlyAttached: result.newlyAttached,
@@ -1660,6 +1664,26 @@ export class ReferralsService implements OnModuleInit {
       withdrawalId: withdrawal.id,
       paymentTransactionId: payment.id,
       description: `Paiement FlexPay tardif confirmé pour le retrait ${withdrawal.id}`,
+    });
+  }
+
+  /** Called inside the monthly award transaction; no payout or external effect. */
+  async creditFieldPerformanceBonus(manager: EntityManager, userId: string, bonusId: string, amountTokens: number, description: string): Promise<void> {
+    if (!manager.queryRunner?.isTransactionActive) throw new Error('A bonus requires a transaction');
+    await this.lockReferralUser(manager, userId);
+    const [user] = await manager.query('SELECT "isActive",status FROM users WHERE id=$1 FOR UPDATE', [userId]);
+    if (!user?.isActive || !['active', 'pending_kyc'].includes(user.status)) {
+      throw new BadRequestException('Le compte du gagnant doit être actif.');
+    }
+    const account = await this.getOrCreateAccount(manager, userId, true);
+    // Keep the addition in PostgreSQL numeric arithmetic, including concurrent withdrawals.
+    const [updated] = await manager.query('WITH updated AS (UPDATE referral_accounts SET "availableTokens"="availableTokens"+$2::numeric,"updatedAt"=now() WHERE id=$1 RETURNING "availableTokens") SELECT "availableTokens" FROM updated', [account.id, amountTokens]);
+    await this.createLedgerEntry(manager, account, {
+      type: ReferralLedgerEntryType.FIELD_PERFORMANCE_BONUS,
+      bucket: ReferralBalanceBucket.AVAILABLE,
+      amountTokens, balanceAfter: updated.availableTokens,
+      rewardId: null, withdrawalId: null, paymentTransactionId: null,
+      sourceType: 'field_monthly_bonus', sourceEntityId: bonusId, description,
     });
   }
 
