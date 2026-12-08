@@ -263,6 +263,7 @@ const NOW = new Date('2026-11-30T10:00:00Z');
           'profile-name-review-v1': () => service.tick(NOW),
           'app-updates-v1': async () => {},
           'ongoing-trip-expiry-v1': async () => {},
+          'kyc-review-sync-v1': async () => {},
         };
         const a = new JobsRuntime(settings, handlers, () => {}),
           b = new JobsRuntime(settings, handlers, () => {});

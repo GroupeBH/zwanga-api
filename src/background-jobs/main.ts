@@ -17,7 +17,7 @@ export function reportJobEvent(event: JobEvent) {
   );
 }
 
-async function bootstrap() {
+export async function bootstrap() {
   const app = await NestFactory.createApplicationContext(WorkerModule, {
     logger: ['error', 'warn'],
     abortOnError: false,

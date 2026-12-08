@@ -18,6 +18,7 @@ import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { TripRequestsController } from '../src/trip-requests/trip-requests.controller';
 import { JwtAuthGuard } from '../src/common/guards/jwt-auth.guard';
 import supertest from 'supertest';
+import { KycDocument, KycStatus } from '../src/users/entities/kyc-document.entity';
 
 type Fixture = { source: DataSource; driver: () => Promise<{ user: User; vehicle: Vehicle }>;
   request: (immediate?: boolean, seats?: number) => Promise<TripRequest>; editor: () => TripRequestsService };
@@ -33,6 +34,111 @@ export function counterOfferPostgresTests(context: () => Fixture) {
   };
   const notification = (source: DataSource, id: string) => source.getRepository(Notification)
     .createQueryBuilder('n').where("n.data->>'offerId'=:id AND n.data->>'type'='driver_offer'", { id }).getOneOrFail();
+
+  it('KYC condition HTTP: exact passenger budget, visible requirement, no assignment and voluntary refusal', async () => {
+    const { source, d, r, edits, dto } = await prepare();
+    (edits.findOne as jest.Mock).mockRestore();
+    (edits as any).sanitizeDriverOffer.mockRestore();
+    (edits as any).fileUploadService.getPresignedUrlIfS3Key = async (value: string) => value;
+    const module = await Test.createTestingModule({ controllers: [TripRequestsController],
+      providers: [{ provide: TripRequestsService, useValue: edits }] })
+      .overrideGuard(JwtAuthGuard).useValue({ canActivate: (context: any) => {
+        const request = context.switchToHttp().getRequest();
+        const actor = request.headers['x-local-actor'];
+        if (![d.user.id, r.passengerId].includes(actor)) return false;
+        request.user = { userId: actor }; return true;
+      } }).compile();
+    const app = module.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+    try {
+      await app.init(); const http = app.getHttpServer(), path = `/trip-requests/${r.id}`;
+      const payload = { ...dto, pricePerSeat: Number(r.maxPricePerSeat), requiresPassengerKyc: true };
+      await supertest(http).post(`${path}/counter-offer`).set('x-local-actor', d.user.id)
+        .send({ ...payload, requiresPassengerKyc: 'false' }).expect(400);
+      expect(await source.getRepository(DriverOffer).countBy({ tripRequestId: r.id })).toBe(0);
+      const offer = (await supertest(http).post(`${path}/counter-offer`).set('x-local-actor', d.user.id)
+        .send(payload).expect(201)).body;
+      expect(offer).toMatchObject({ requiresPassengerKyc: true, pricePerSeat: Number(r.maxPricePerSeat) });
+      const pending = (await supertest(http).get(path).set('x-local-actor', r.passengerId).expect(200)).body;
+      expect(pending.driverOffers).toEqual(expect.arrayContaining([expect.objectContaining({ id: offer.id, requiresPassengerKyc: true })]));
+      const refusal = await supertest(http).post(`${path}/accept-offer`).set('x-local-actor', r.passengerId)
+        .send({ offerId: offer.id }).expect(400);
+      expect(refusal.body).toMatchObject({ code: 'PASSENGER_KYC_REQUIRED', reason: 'driver_requirement' });
+      await supertest(http).post(`${path}/offers/${offer.id}/reject`).set('x-local-actor', r.passengerId).send({}).expect(201);
+      const unchanged = await source.getRepository(TripRequest).findOneByOrFail({ id: r.id });
+      expect(unchanged.selectedDriverId).toBeNull(); expect(unchanged.tripId).toBeNull();
+      expect(['pending', 'offers_received']).toContain(unchanged.status);
+      expect(await isRideResponseDeliverable(source.manager, await notification(source, offer.id))).toBe(false);
+    } finally { await app.close(); }
+  });
+
+  it('KYC condition: quiet durable invitation, no assignment, rejection keeps the request available to another driver', async () => {
+    const { source, d, r, edits, dto } = await prepare();
+    const offer = await edits.proposeCounterOffer(d.user.id, r.id, { ...dto, requiresPassengerKyc: true });
+    expect(offer.requiresPassengerKyc).toBe(true);
+    await expect(edits.acceptDriverOffer(r.passengerId, r.id, { offerId: offer.id })).rejects.toMatchObject({
+      response: { code: 'PASSENGER_KYC_REQUIRED' },
+    });
+    expect(await source.getRepository(TripRequest).findOneByOrFail({ id: r.id })).toMatchObject({
+      status: 'offers_received', selectedDriverId: null, tripId: null,
+    });
+    const notice = await notification(source, offer.id);
+    expect(notice.data.requiresPassengerKyc).toBe(true);
+    expect(notice.data.ringAlert).toBeUndefined();
+    const publish = jest.fn().mockReturnValue(true);
+    const worker = new NotificationService(new ConfigService({}), source.getRepository(Notification),
+      source.getRepository(User), source.getRepository(TripRequest), { isBound: () => true, publish } as any);
+    await worker.dispatchRealtimeNotifications();
+    expect(publish).toHaveBeenCalledWith(r.passengerId, expect.objectContaining({ kind: 'changed', requestId: r.id, terminal: false }));
+    expect(publish.mock.calls.some(call => call[1].kind === 'incoming')).toBe(false);
+    await edits.rejectOffer(r.passengerId, r.id, offer.id);
+    expect(await isRideResponseDeliverable(source.manager, notice)).toBe(false);
+    const other = await context().driver();
+    const next = await edits.proposeCounterOffer(other.user.id, r.id, { ...dto, vehicleId: other.vehicle.id });
+    await edits.acceptDriverOffer(r.passengerId, r.id, { offerId: next.id });
+    expect(await source.getRepository(TripRequest).findOneByOrFail({ id: r.id })).toMatchObject({ selectedDriverId: other.user.id });
+  });
+
+  it('KYC condition: approval permits only an explicit acceptance, after negotiation the condition remains', async () => {
+    const { source, d, r, edits, dto } = await prepare();
+    const first = await edits.proposeCounterOffer(d.user.id, r.id, { ...dto, requiresPassengerKyc: true });
+    await edits.negotiatePrice(r.passengerId, r.id, first.id, 2700, 'passenger_counter');
+    const offer = await source.getRepository(DriverOffer).findOneByOrFail({ tripRequestId: r.id, status: 'pending' as any });
+    expect(offer.requiresPassengerKyc).toBe(true);
+    await expect(edits.acceptPassengerPrice(d.user.id, r.id, offer.id)).rejects.toMatchObject({ response: { code: 'PASSENGER_KYC_REQUIRED' } });
+    await source.getRepository(KycDocument).save({ userId: r.passengerId, status: KycStatus.APPROVED });
+    expect((await source.getRepository(TripRequest).findOneByOrFail({ id: r.id })).selectedDriverId).toBeNull();
+    await edits.acceptPassengerPrice(d.user.id, r.id, offer.id);
+    expect(await source.getRepository(TripRequest).findOneByOrFail({ id: r.id })).toMatchObject({
+      selectedDriverId: d.user.id, selectedDriverRequiresPassengerKyc: true,
+    });
+  });
+
+  it('KYC condition: rechecks approval after waiting for the acceptance transaction', async () => {
+    const { source, d, r, edits, dto } = await prepare();
+    await source.getRepository(KycDocument).save({ userId: r.passengerId, status: KycStatus.APPROVED });
+    const offer = await edits.proposeCounterOffer(d.user.id, r.id, { ...dto, requiresPassengerKyc: true });
+    const original = (edits as any).ensurePassengerKycApprovedForDriverRequirement.bind(edits);
+    jest.spyOn(edits as any, 'ensurePassengerKycApprovedForDriverRequirement').mockImplementationOnce(async (...args: unknown[]) => {
+      await original(...args);
+      await source.getRepository(KycDocument).update({ userId: r.passengerId }, { status: KycStatus.REJECTED });
+    });
+    await expect(edits.acceptDriverOffer(r.passengerId, r.id, { offerId: offer.id })).rejects.toMatchObject({
+      response: { code: 'PASSENGER_KYC_REQUIRED', reason: 'driver_requirement' },
+    });
+    expect((await source.getRepository(DriverOffer).findOneByOrFail({ id: offer.id })).status).toBe('pending');
+    expect((await source.getRepository(TripRequest).findOneByOrFail({ id: r.id })).selectedDriverId).toBeNull();
+  });
+
+  it('KYC condition: late approval never resurrects an expired offer or assigns a ride', async () => {
+    const { source, d, r, edits, dto } = await prepare();
+    const offer = await edits.proposeCounterOffer(d.user.id, r.id, { ...dto, requiresPassengerKyc: true });
+    await source.query('UPDATE trip_request_dispatch_offers SET "expiresAt"=now()-interval \'1 second\' WHERE "requestId"=$1', [r.id]);
+    await source.getRepository(KycDocument).save({ userId: r.passengerId, status: KycStatus.APPROVED });
+    await expect(edits.acceptDriverOffer(r.passengerId, r.id, { offerId: offer.id })).rejects.toThrow();
+    expect((await source.getRepository(TripRequest).findOneByOrFail({ id: r.id })).selectedDriverId).toBeNull();
+    expect(await isRideResponseDeliverable(source.manager, await notification(source, offer.id))).toBe(false);
+  });
 
   it('bargaining HTTP: real controller, validation, service and PostGIS preserve the same command through every round', async () => {
     const { source, d, r, edits, dto } = await prepare();

@@ -46,6 +46,8 @@ Logger.overrideLogger({
   verbose: (...x) => logs.push(x),
 });
 const sockets = new Set();
+const direct = process.argv.includes('--direct');
+let proxyConnections = 0;
 let reply = '000 - Send Successful',
   reached = 0;
 const origins = [];
@@ -64,6 +66,7 @@ const proxy = http.createServer((_req, res) => res.end('baseline'));
 for (const server of [origin, proxy])
   server.on('connection', (s) => sockets.add(s));
 proxy.on('connect', (req, downstream, head) => {
+  proxyConnections++;
   assert.equal(req.url, 'mshastra.com:443');
   const upstream = connect(origin.address().port, '127.0.0.1');
   sockets.add(upstream);
@@ -85,6 +88,12 @@ async function main() {
   const client = axios.create();
   client.interceptors.request.use((c) => {
     c.httpsAgent.options.ca = certificate;
+    if (direct) {
+      // Owned loopback TLS endpoint only; retain certificate/hostname validation.
+      assert.deepEqual(c.httpsAgent.options.proxyEnv, {});
+      c.httpsAgent.options.servername = 'mshastra.com';
+      c.url = `https://127.0.0.1:${origin.address().port}/sendurl.aspx`;
+    }
     return c;
   });
   service = new MobishastraMarketingTransport(
@@ -97,7 +106,10 @@ async function main() {
         SMS_MARKETING_OPT_OUT_BASE_URL: 'https://z.test/s/',
         MOBISHASTRA_PROFILE_ID: 'synthetic-profile',
         MOBISHASTRA_PASSWORD: 'synthetic-password',
-        MOBISHASTRA_PROXY_URL: `http://127.0.0.1:${proxy.address().port}`,
+        MOBISHASTRA_PROXY_REQUIRED: direct ? 'false' : 'true',
+        MOBISHASTRA_PROXY_URL: direct
+          ? ''
+          : `http://127.0.0.1:${proxy.address().port}`,
       }),
     ),
     new HttpService(client),
@@ -120,6 +132,8 @@ async function main() {
     code: 'PROVIDER_NOT_CONFIRMED',
   });
   assert.equal(reached, 7);
+  if (direct) assert.equal(proxyConnections, 0);
+  else assert(proxyConnections > 0);
   await provider.forceFlush();
   assert.equal(exporter.getFinishedSpans().length, 0);
   assert(
@@ -140,6 +154,7 @@ async function main() {
   console.log(
     JSON.stringify({
       simulatedSubmissions: 6,
+      mode: direct ? 'direct-local' : 'proxy',
       durationMs: Math.round(duration),
       pacedRatePerSecond: Number(
         (5 / ((origins[5] - origins[0]) / 1000)).toFixed(2),

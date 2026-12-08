@@ -1,5 +1,81 @@
 # Journal détaillé des changements d'infrastructure AWS
 
+## INFRA-2026-12-08-001 — Backend avant admin : suspension des arbitrages Didit
+
+### Contexte et périmètre
+
+8 décembre 2026, Africa/Kinshasa. Le mainteneur demande le déploiement complet
+du backend et l'activation du worker existant, sans déployer l'admin maintenant.
+Cette entrée décrit la préparation ; elle ne certifie aucun déploiement AWS.
+
+### Modifications et risques
+
+- `DIDIT_ADMIN_REVIEW_ENABLED=false` par défaut côté API ; le worker reçoit
+  uniquement cette référence SSM ou sa valeur, alignée sur l'API par le pipeline.
+  Une ancienne valeur activée dans le modèle worker ne peut pas contourner la pause.
+- Les décisions et reprises manuelles retournent un 503 explicite. Le job ne
+  réclame aucune intention pendant la pause. Les dossiers restent consultables,
+  les intentions conservées et le KYC automatique/webhook inchangé.
+- Aucun nouveau port, secret, service ou droit fournisseur. Aucun envoi SMS,
+  archivage ou changement de dimensionnement n'est activé par ce verrou.
+- Le pipeline transmet aussi au worker la référence SSM Google Maps existante
+  de l'API : le modèle ECS ancien ne la contenait pas encore, alors que la file
+  d'expiration routière en a besoin. Aucune copie de valeur ni de secret JWT/paiement.
+
+### Déploiement, contrôle et retour arrière
+
+1. Conserver le worker à zéro et la bascule API BullMQ désactivée pendant la
+   validation CI et les migrations. Le pipeline épingle la nouvelle image des deux services.
+2. Vérifier la configuration et les tâches métier en attente avant de démarrer
+   un worker avec cette image ; conserver les choix existants d'envoi et d'archivage.
+3. Vérifier santé, journaux, files et métriques avant la bascule des crons API.
+   Répercuter le nombre de workers et la bascule dans les variables Terraform opérateur.
+4. Garder l'arbitrage à `false` jusqu'à déploiement et recette de l'admin compatible.
+   L'activation ultérieure exige la même valeur sur API et worker, puis redéploiement.
+5. En retour arrière, désactiver l'arbitrage sur les deux services et conserver
+   tables/audit. Ne pas réactiver un ancien arbitrage local non synchronisé.
+
+Contrôles requis : tests de refus sans effet de bord, lecture toujours disponible,
+tests du pipeline de transmission du verrou, KYC automatique, compilation,
+audit des dépendances et CI complète. Examiner un nouveau plan privé avant tout apply.
+
+## INFRA-2026-12-07-001 — Surveillance des arbitrages KYC Didit
+
+### Métadonnées, état avant et objectif
+
+7 décembre 2026, Africa/Kinshasa ; Codex à la demande du mainteneur.
+Préparation locale, observabilité et données ; **aucun apply ni déploiement AWS**.
+L'arbitrage admin ne synchronisait pas sa décision avec Didit. Le nouveau module
+enregistre une intention durable, confirme la décision distante et permet la
+reprise ; le catalogue passe de cinq à six files.
+
+### Modifications et impacts
+
+- `background-jobs-monitoring.tf` ajoute `kyc-review-sync-v1` aux alarmes
+  `FailedJobs` et `OldestWaitingSeconds` ; seuils existants inchangés.
+- Deux alarmes CloudWatch supplémentaires si le worker est activé ; pas de nouveau
+  Redis, service ECS, port réseau ou changement de capacité.
+- Pas de nouvelle variable ou permission IAM AWS. La clé Didit déjà référencée
+  dans SSM doit autoriser `read:sessions` et `write:sessions` côté fournisseur.
+- Migration additive `1780000156000` : intentions, leases et audit. Verrous bornés
+  à 5 secondes ; aucun dossier historique n'est approuvé ou refusé par la migration.
+  Les notifications KYC du worker utilisent l'outbox SQL transactionnelle existante.
+
+### Déploiement, validation et surveillance
+
+1. Vérifier sauvegardes, droits de la clé Didit et présence du secret côté API/worker.
+2. Examiner un plan avec les variables opérateur habituelles ; deux alarmes attendues,
+   aucun redimensionnement. Ne publier aucun plan ou secret.
+3. Après approbation, appliquer la migration, déployer API/worker de même version et admin.
+4. Vérifier une décision expressément autorisée, sa trace dans Didit et Zwanga,
+   ainsi que la notification ; surveiller échecs/retard et états `blocked` du journal.
+
+Tests ciblés applicatifs et SQL isolés effectués localement ; pas de décision réelle
+ni de validation AWS revendiquée. Le plan Terraform live reste à examiner avant apply.
+En retour arrière, conserver les tables et toutes les décisions ; ne pas revenir
+à un ancien client permettant une validation locale seule. Une écriture distante
+incertaine exige une réconciliation, jamais une décision opposée automatique.
+
 ## INFRA-2026-12-06-001 — Expiration contrôlée des trajets courts en cours
 
 ### Métadonnées et objectif

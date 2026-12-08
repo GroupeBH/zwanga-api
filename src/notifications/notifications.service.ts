@@ -906,6 +906,12 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
   private async publishRealtimeInvitation(notification: Notification): Promise<void> {
     if (!notification.userId || !notification.isActive ||
         !(await this.isCriticalNotificationStillDeliverable(notification))) return;
+    if (notification.data?.type === 'driver_offer' && notification.data.requiresPassengerKyc === true &&
+        !notification.data.ringAlert) {
+      if (!this.rideAlerts?.publish(notification.userId, { kind: 'changed',
+        requestId: notification.data.tripRequestId, terminal: false })) throw new Error('Realtime transport unavailable');
+      return;
+    }
     if (notification.data?.type === 'booking_payment_requested') {
       // Informational refresh only: never use the new-ride ringtone or foreground launch.
       if (!this.rideAlerts?.publish(notification.userId, { kind: 'changed',

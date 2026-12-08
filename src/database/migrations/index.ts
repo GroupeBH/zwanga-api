@@ -5,6 +5,7 @@ import { ProfileNameReview1780000151000 } from './1780000151000-ProfileNameRevie
 import { BookingDestinationChanges1780000152000 } from './1780000152000-BookingDestinationChanges';
 import { BookingWaitingAndStops1780000154000 } from './1780000154000-BookingWaitingAndStops';
 import { OngoingTripExpiry1780000155000 } from './1780000155000-OngoingTripExpiry';
+import { DiditAdminReview1780000156000 } from './1780000156000-DiditAdminReview';
 import { DriverApproachDispatch1780000153000 } from './1780000153000-DriverApproachDispatch';
 import { ZwangaProFoundations1780000137000 } from './1780000137000-ZwangaProFoundations';
 import { ZwangaProSettlements1780000138000 } from './1780000138000-ZwangaProSettlements';
@@ -317,4 +318,5 @@ export const databaseMigrations = [
   DriverApproachDispatch1780000153000,
   BookingWaitingAndStops1780000154000,
   OngoingTripExpiry1780000155000,
+  DiditAdminReview1780000156000,
 ];

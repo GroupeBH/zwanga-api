@@ -7,8 +7,10 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { KycReviewService } from './kyc-review/kyc-review.service';
 import { AdminUserHistoryKind } from './dto/user-history.dto';
 import { applyTripLifecycleFilter } from './trip-lifecycle-filter';
 import { userHistoryStats } from './user-history-stats';
@@ -137,6 +139,7 @@ export class AdminService {
     private readonly tripRequestsService: TripRequestsService,
     private readonly walletService: WalletService,
     @Optional() private readonly evidence?: KycEvidenceRepository,
+    @Optional() private readonly kycReview?: KycReviewService,
   ) {}
 
   async verifyKyc(
@@ -144,7 +147,12 @@ export class AdminService {
     adminId: string,
     approved: boolean,
     reason?: string,
-  ): Promise<KycDocument> {
+    review?: { operationId?: string; reviewVersion?: string },
+  ): Promise<KycDocument | Awaited<ReturnType<KycReviewService['decide']>>> {
+    if (typeof approved !== 'boolean' ||
+        (reason !== undefined && (typeof reason !== 'string' || reason.length > 1000))) {
+      throw new BadRequestException('Décision KYC invalide.');
+    }
     this.logger.log(
       `Admin ${adminId} verifying KYC ${kycId} - Approved: ${approved}`,
     );
@@ -161,6 +169,16 @@ export class AdminService {
         `KYC verification failed: KYC document ${kycId} not found`,
       );
       throw new NotFoundException("Document de vérification d’identité introuvable.");
+    }
+
+    if (kycDocument.provider === KycProvider.DIDIT) {
+      if (!this.kycReview) throw new ServiceUnavailableException('Arbitrage Didit indisponible.');
+      return this.kycReview.decide(kycId, adminId, {
+        approved,
+        reason: reason!,
+        operationId: review?.operationId!,
+        reviewVersion: review?.reviewVersion!,
+      });
     }
 
     return this.userRepository.manager.transaction(async (manager) => {
@@ -1042,16 +1060,10 @@ export class AdminService {
     limit: number = 10,
     status?: BookingStatus | string,
     options: AdminListOptions = {},
+    search?: string,
   ) {
     const { pageNumber, pageSize } = this.normalizePagination(page, limit);
-    const statusFilter = this.normalizeBookingStatus(status);
-
-    const query = this.bookingRepository.createQueryBuilder('booking')
-      .leftJoinAndSelect('booking.passenger', 'passenger')
-      .leftJoinAndSelect('booking.trip', 'trip')
-      .leftJoinAndSelect('trip.driver', 'driver')
-      .leftJoinAndSelect('booking.paymentTransaction', 'payment');
-    if (statusFilter) query.andWhere('booking.status = :status', { status: statusFilter });
+    const query = this.bookingsAdminQuery(status, search);
     applyAdminList(query, 'booking', options, ['createdAt', 'updatedAt', 'status', 'totalPrice', 'numberOfSeats']);
     const [bookings, total] = await query.skip((pageNumber - 1) * pageSize).take(pageSize).getManyAndCount();
 
@@ -1063,12 +1075,28 @@ export class AdminService {
     };
   }
 
-  async exportBookingsXls(status?: BookingStatus | string): Promise<SpreadsheetDownload> {
+  private bookingsAdminQuery(status?: BookingStatus | string, search?: string) {
+    if (search !== undefined && (typeof search !== 'string' || search.length > 160 || search.includes('\0'))) {
+      throw new BadRequestException('La recherche doit être un texte de 160 caractères maximum.');
+    }
     const statusFilter = this.normalizeBookingStatus(status);
     const query = this.bookingRepository.createQueryBuilder('booking')
       .leftJoinAndSelect('booking.passenger', 'passenger').leftJoinAndSelect('booking.trip', 'trip')
       .leftJoinAndSelect('trip.driver', 'driver').leftJoinAndSelect('booking.paymentTransaction', 'payment');
     if (statusFilter) query.andWhere('booking.status = :status', { status: statusFilter });
+    if (search?.trim()) {
+      // Shared by the paginated list and full export; nullable profile fields
+      // are handled by SQL, and wildcard characters remain literal input.
+      query.andWhere(
+        "(concat_ws(' ', passenger.firstName, passenger.lastName) ILIKE :bookingSearch OR passenger.phone ILIKE :bookingSearch)",
+        { bookingSearch: literalSearch(search.trim()) },
+      );
+    }
+    return query;
+  }
+
+  async exportBookingsXls(status?: BookingStatus | string, search?: string): Promise<SpreadsheetDownload> {
+    const query = this.bookingsAdminQuery(status, search);
     return streamExport(exportCreatedPages(query, 'booking'), rows =>
       buildBookingsSpreadsheet(rows.map(booking => this.sanitizeBooking(booking))));
   }

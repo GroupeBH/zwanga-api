@@ -9,6 +9,16 @@ import { SmsMarketingConfig } from './sms.config';
 import { smsLength } from './sms.policy';
 
 export type SmsResult = { accepted: true } | { accepted: false; code: string };
+
+/** Direct local access is opt-in after operator approval; production always uses the proxy. */
+export function marketingProxy(env: SmsMarketingConfig['env']) {
+  const mode = env.get<string>('NODE_ENV');
+  const directLocal =
+    ['development', 'test'].includes(mode ?? '') &&
+    env.get('MOBISHASTRA_PROXY_REQUIRED') === 'false';
+  return mobishastraProxy(env.get('MOBISHASTRA_PROXY_URL'), !directLocal, mode);
+}
+
 export function marketingResult(status: number, body: unknown): SmsResult {
   if (status !== 200 || typeof body !== 'string')
     return { accepted: false, code: 'PROVIDER_NOT_CONFIRMED' };
@@ -76,11 +86,7 @@ export class MobishastraMarketingTransport implements OnModuleDestroy {
     const url =
       env.get<string>('MOBISHASTRA_SMS_URL') ||
       'https://mshastra.com/sendurl.aspx';
-    const proxy = mobishastraProxy(
-      env.get('MOBISHASTRA_PROXY_URL'),
-      true,
-      env.get('NODE_ENV'),
-    );
+    const proxy = marketingProxy(env);
     const [major, minor] = process.versions.node.split('.').map(Number);
     if (
       !this.config.approved ||
@@ -88,7 +94,6 @@ export class MobishastraMarketingTransport implements OnModuleDestroy {
       sender.length > 13 ||
       !user ||
       !pwd ||
-      !proxy ||
       !this.config.baseUrl ||
       url !== 'https://mshastra.com/sendurl.aspx' ||
       major < 24 ||
@@ -114,7 +119,11 @@ export class MobishastraMarketingTransport implements OnModuleDestroy {
           maxFreeSockets: 1,
           timeout: 10000,
           rejectUnauthorized: true,
-          proxyEnv: { https_proxy: `http://${s.proxy.host}:${s.proxy.port}` },
+          // Empty proxyEnv also prevents ambient HTTP(S)_PROXY from selecting
+          // an unapproved third-party proxy for the explicitly direct local mode.
+          proxyEnv: s.proxy
+            ? { https_proxy: `http://${s.proxy.host}:${s.proxy.port}` }
+            : {},
         };
         this.agent = new Agent(options);
       }

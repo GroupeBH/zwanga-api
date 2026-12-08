@@ -8,7 +8,7 @@ import { SafetyService } from '../safety/safety.service';
 import { SupportService } from '../support/support.service';
 import { User, UserRole } from '../users/entities/user.entity';
 import { Trip, TripStatus } from '../trips/entities/trip.entity';
-import { Booking } from '../bookings/entities/booking.entity';
+import { Booking, BookingStatus } from '../bookings/entities/booking.entity';
 import { TripRequest } from '../trip-requests/entities/trip-request.entity';
 import { KycDocument } from '../users/entities/kyc-document.entity';
 import {
@@ -483,6 +483,62 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       for (const file of [await admin.exportBookingsXls(), await admin.exportTripRequestsXls(), await admin.exportPaymentsXls()]) {
         expect('buffer' in file).toBe(true);
         expect(await text(file)).toContain('</Workbook>');
+      }
+    });
+    it('searches nullable passenger profiles globally and exports every filtered booking, not just the current page', async () => {
+      const users = db.getRepository(User), bookings = db.getRepository(Booking);
+      const subject = await users.save({ firstName: 'AuditNull', lastName: 'Booking' });
+      let ids: string[] = [];
+      try {
+        const rows = await bookings.save(Array.from({ length: 56 }, (_, i) => ({
+          passengerId: subject.id, tripId: trip.id, numberOfSeats: 1,
+          status: i === 55 ? BookingStatus.ACCEPTED : BookingStatus.PENDING,
+          createdAt: new Date(at.getTime() + i * 1000),
+        })));
+        ids = rows.map(row => row.id);
+        const first = await admin.getAllBookings(1, 50, 'pending', {}, '  auditnull booking  ');
+        const second = await admin.getAllBookings(2, 50, 'pending', {}, 'AUDITNULL BOOKING');
+        expect(first.total).toBe(55);
+        expect(second.total).toBe(55);
+        expect(first.bookings).toHaveLength(50);
+        expect(second.bookings).toHaveLength(5);
+        expect(new Set([...first.bookings, ...second.bookings].map(row => row.id)).size).toBe(55);
+        expect(first.bookings[0].passenger?.phone).toBeNull();
+        const file = await admin.exportBookingsXls('pending', 'auditnull booking');
+        const chunks: Buffer[] = [];
+        if ('buffer' in file) chunks.push(file.buffer);
+        else for await (const chunk of file.stream) chunks.push(Buffer.from(chunk));
+        const xml = Buffer.concat(chunks).toString('utf8');
+        expect(xml.match(/<Row>/g)).toHaveLength(56); // Header + all 55 matches.
+        for (const row of rows.slice(0, 55)) expect(xml).toContain(row.id);
+        expect(xml).not.toContain(rows[55].id);
+        expect((await admin.getAllBookings(1, 50, 'accepted', {}, 'auditnull')).total).toBe(1);
+        expect((await admin.getAllBookings(1, 50, undefined, {}, 'no-matching-passenger')).total).toBe(0);
+        expect((await admin.getAllBookings(1, 50, undefined, { from: '2020-01-01', to: '2020-01-02' }, 'auditnull')).total).toBe(0);
+      } finally {
+        if (ids.length) await bookings.delete(ids);
+        await users.delete(subject.id);
+      }
+    });
+    it('searches phones and treats wildcard/injection input literally with identical list/export validation', async () => {
+      const users = db.getRepository(User), bookings = db.getRepository(Booking);
+      const subject = await users.save({ firstName: 'Literal%_\\Name', lastName: 'Audit', phone: '+243999000991' });
+      let booking: Booking | undefined;
+      try {
+        booking = await bookings.save({ passengerId: subject.id, tripId: trip.id, numberOfSeats: 1 });
+        for (const search of ['999000991', '%', '_', '\\', 'literal%_\\name']) {
+          expect((await admin.getAllBookings(1, 10, undefined, {}, search)).bookings.map(row => row.id)).toEqual([booking.id]);
+        }
+        expect((await admin.getAllBookings(1, 10, undefined, {}, "%' OR 1=1 --")).total).toBe(0);
+        expect((await admin.getAllBookings(1, 10, undefined, {}, '   ')).total)
+          .toBe((await admin.getAllBookings(1, 10)).total);
+        for (const invalid of [['audit'], { value: 'audit' }, 'a'.repeat(161), 'a\0b', null]) {
+          await expect(admin.getAllBookings(1, 10, undefined, {}, invalid as any)).rejects.toMatchObject({ status: 400 });
+          await expect(admin.exportBookingsXls(undefined, invalid as any)).rejects.toMatchObject({ status: 400 });
+        }
+      } finally {
+        if (booking) await bookings.delete(booking.id);
+        await users.delete(subject.id);
       }
     });
     it('keeps microsecond cursor precision even after its boundary row is deleted', async () => {

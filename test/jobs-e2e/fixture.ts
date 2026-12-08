@@ -38,6 +38,14 @@ import { ProfileNameReviewService } from '../../src/users/profile-name/profile-n
 import { AppUpdateJobsService } from '../../src/app-updates/app-update-jobs.service';
 import { AppUpdateDispatchService } from '../../src/app-updates/app-update-dispatch.service';
 import { InstallationUpdateDispatchService } from '../../src/app-updates/installation-update-dispatch.service';
+import { OngoingTripExpiry1780000155000 } from '../../src/database/migrations/1780000155000-OngoingTripExpiry';
+import { OngoingTripExpiryService } from '../../src/trips/ongoing-expiry/ongoing-trip-expiry.service';
+import { TypeOrmOngoingTripExpiryRepository } from '../../src/trips/ongoing-expiry/typeorm-ongoing-trip-expiry.repository';
+import { DiditAdminReview1780000156000 } from '../../src/database/migrations/1780000156000-DiditAdminReview';
+import { KycReviewRepository } from '../../src/admin/kyc-review/kyc-review.repository';
+import { KycReviewService } from '../../src/admin/kyc-review/kyc-review.service';
+import { DiditReviewTransport } from '../../src/admin/kyc-review/didit-review.transport';
+import { DiditArchiveTransport } from '../../src/users/kyc-evidence/didit-archive.transport';
 
 /** Small identity fixture, not a replacement for running every production migration.
  * Real repositories/transactions; relationships outside the exercised flow are omitted.
@@ -65,6 +73,7 @@ const entities = [
       deletedAt: nullable('timestamptz'),
       lastLoginAt: nullable('timestamp'),
       driverOnboardingRequestedAt: nullable('timestamp'),
+      driverActivatedAt: nullable('timestamp'),
       createdAt: { type: 'timestamp', createDate: true },
     },
     relations: {
@@ -87,6 +96,8 @@ const entities = [
     columns: {
       id: { type: 'uuid', primary: true, generated: 'uuid' },
       userId: { type: 'uuid' },
+      ownerId: nullable('uuid'),
+      isActive: { type: 'boolean', default: true },
     },
     relations: {
       owner: {
@@ -156,6 +167,7 @@ export class JobsE2eFixture {
     SMS_MARKETING_RATE_PER_SECOND: '20',
     SMS_MARKETING_SENDING_WINDOW: '00:00-23:59',
     DIDIT_KYC_ENABLED: 'true',
+    DIDIT_ADMIN_REVIEW_ENABLED: 'true',
     DIDIT_API_KEY: 'synthetic-key',
     DIDIT_WORKFLOW_ID: 'synthetic-workflow',
     DIDIT_KYC_ARCHIVE_ENABLED: 'true',
@@ -175,6 +187,18 @@ export class JobsE2eFixture {
   users!: UsersService;
   nameReview!: ProfileNameReviewService;
   appUpdates!: AppUpdateJobsService;
+  expiry!: OngoingTripExpiryService;
+  review!: KycReviewService;
+  reviewRepository!: KycReviewRepository;
+  reviewResponseLost = false;
+  reviewPermissionDenied = false;
+  readonly reviewWrites: { operationId: string; status: string }[] = [];
+  // Only the routing provider is simulated; claims, expiry and notifications are SQL.
+  readonly maps = {
+    getDirections: jest.fn(async () => ({
+      routes: [{ legs: [{ distance: 29999 }] }],
+    })),
+  };
   readonly reviewTime = new Date('2030-01-15T10:00:00Z');
   actor!: string;
   passenger!: string;
@@ -209,8 +233,17 @@ export class JobsE2eFixture {
     await this.db.initialize();
     await this.db.synchronize();
     await this.db.query(`CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-      CREATE TABLE trips(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"driverId" uuid,status text);
-      CREATE TABLE bookings(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"passengerId" uuid,"tripId" uuid,status text);
+      CREATE EXTENSION postgis;
+      CREATE TYPE trips_status_enum AS ENUM ('upcoming','ongoing','completed','cancelled');
+      CREATE TABLE trips(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"driverId" uuid,
+        status trips_status_enum,"tripRequestId" varchar,"departureDate" timestamp,"startedAt" timestamp,
+        "completedAt" timestamp,"departurePoint" geography(Point,4326),"arrivalPoint" geography(Point,4326),
+        "updatedAt" timestamp DEFAULT now());
+      CREATE TABLE bookings(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"passengerId" uuid,"tripId" uuid,status text,
+        "pickedUp" boolean DEFAULT false,"droppedOff" boolean DEFAULT false,"droppedOffAt" timestamp,
+        "droppedOffConfirmedByPassenger" boolean DEFAULT false,"droppedOffConfirmedAt" timestamp,
+        "arrivalPrompt" jsonb,"updatedAt" timestamp DEFAULT now(),"paymentStatus" text DEFAULT 'pending',
+        "paymentAmount" numeric DEFAULT 5000,"cashReceivedAt" timestamp);
       CREATE TABLE subscriptions(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"userId" uuid,status text,"startDate" timestamptz,"endDate" timestamptz);`);
     for (const migration of [
       new CanonicalPhoneIdentity1780000119000(),
@@ -220,6 +253,8 @@ export class JobsE2eFixture {
       new DiditFullEvidence1780000146000(),
       new ManualKycEvidence1780000147000(),
       new ProfileNameReview1780000151000(),
+      new OngoingTripExpiry1780000155000(),
+      new DiditAdminReview1780000156000(),
     ]) {
       await this.db.transaction((m) => migration.up(m.queryRunner!));
     }
@@ -227,6 +262,10 @@ export class JobsE2eFixture {
     this.passenger = await this.user('passenger', '+243900000001');
     this.driver = await this.user('driver', '+243900000002');
     this.nameReview = new ProfileNameReviewService(this.db);
+    this.expiry = new OngoingTripExpiryService(
+      new TypeOrmOngoingTripExpiryRepository(this.db),
+      this.maps as any,
+    );
     // This fixture does not enable announcements. The real handler must be a
     // safe no-op without touching tables not included in this small database.
     this.appUpdates = new AppUpdateJobsService(
@@ -352,6 +391,14 @@ export class JobsE2eFixture {
       storage,
       collector,
     );
+    this.reviewRepository = new KycReviewRepository(this.db, this.evidenceRepo);
+    this.review = new KycReviewService(
+      this.reviewRepository,
+      new DiditReviewTransport(this.config, new DiditArchiveTransport()),
+      this.evidence,
+      media as any,
+      this.config,
+    );
     const nativeFetch = global.fetch;
     jest
       .spyOn(global, 'fetch')
@@ -360,6 +407,24 @@ export class JobsE2eFixture {
           typeof input === 'string' ? input : (input.url ?? String(input)),
         );
         if (url.origin === 'https://verification.didit.me') {
+          if (
+            options?.method === 'PATCH' &&
+            url.pathname === `/v3/session/${this.sessionId}/update-status/`
+          ) {
+            if (this.reviewPermissionDenied)
+              return new Response('{}', { status: 403 });
+            const body = JSON.parse(options.body);
+            this.reviewWrites.push({
+              operationId: new Headers(options.headers).get('Idempotency-Key')!,
+              status: body.new_status,
+            });
+            this.providerStatus = body.new_status;
+            if (this.reviewResponseLost) {
+              this.reviewResponseLost = false;
+              throw new Error('Synthetic response lost after provider commit');
+            }
+            return new Response(JSON.stringify({ session_id: this.sessionId }));
+          }
           if (options?.method === 'POST' && url.pathname === '/v3/session/')
             return new Response(
               JSON.stringify({

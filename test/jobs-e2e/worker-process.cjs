@@ -20,7 +20,7 @@ async function workerProcessSmoke(dbOptions, redisUrl, allowHealthPort) {
   const directory = fs.mkdtempSync(
     path.join(os.tmpdir(), 'zwanga-jobs-smoke-'),
   );
-  let child, client;
+  let child, client, closed;
   const queues = [];
   const prefix = `jobs-smoke-${randomUUID()}`;
   try {
@@ -67,8 +67,10 @@ async function workerProcessSmoke(dbOptions, redisUrl, allowHealthPort) {
     child.once('error', (error) => {
       launchError = error;
     });
-    const exited = new Promise((resolve) =>
-      child.once('exit', (code) => resolve(code)),
+    // Windows can still hold the child's cwd after `exit`, until stdio closes.
+    // Wait for `close` before removing that directory, including failure paths.
+    closed = new Promise((resolve) =>
+      child.once('close', (code) => resolve(code)),
     );
     let healthPort;
     child.on('message', (message) => {
@@ -117,6 +119,7 @@ async function workerProcessSmoke(dbOptions, redisUrl, allowHealthPort) {
       'profile-name-review-v1',
       'app-updates-v1',
       'ongoing-trip-expiry-v1',
+      'kyc-review-sync-v1',
     ]) {
       const queue = new Queue(name, { connection: client, prefix });
       queues.push(queue);
@@ -148,7 +151,7 @@ async function workerProcessSmoke(dbOptions, redisUrl, allowHealthPort) {
     child.send('test-sigterm');
     let deadline;
     const code = await Promise.race([
-      exited,
+      closed,
       new Promise((resolve) => {
         deadline = setTimeout(() => resolve('timeout'), 15000);
       }),
@@ -166,12 +169,39 @@ async function workerProcessSmoke(dbOptions, redisUrl, allowHealthPort) {
     for (const queue of queues) await queue.close();
     client?.disconnect();
     if (child && child.exitCode === null) child.kill();
+    if (closed) {
+      let cleanupDeadline;
+      try {
+        await Promise.race([
+          closed,
+          new Promise((_, reject) => {
+            cleanupDeadline = setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    'Isolated worker did not close; temporary directory retained',
+                  ),
+                ),
+              5000,
+            );
+          }),
+        ]);
+      } finally {
+        clearTimeout(cleanupDeadline);
+      }
+    }
     if (
       path
         .resolve(directory)
         .startsWith(path.resolve(os.tmpdir()) + path.sep + 'zwanga-jobs-smoke-')
     ) {
-      fs.rmSync(directory, { recursive: true, force: true });
+      // Transient EPERM/EBUSY locks (e.g. antivirus) are retried, never ignored.
+      await fs.promises.rm(directory, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 200,
+      });
     }
   }
 }

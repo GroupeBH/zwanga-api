@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { KycReviewService } from '../admin/kyc-review/kyc-review.service';
 import { SmsDeliveryService } from '../sms-marketing/sms.delivery';
 import { KycEvidenceService } from '../users/kyc-evidence/kyc-evidence.service';
 import { ProfileNameReviewService } from '../users/profile-name/profile-name-review.service';
@@ -15,6 +16,7 @@ export class BackgroundJobHandlers {
     private readonly profiles: ProfileNameReviewService,
     private readonly updates: AppUpdateJobsService,
     private readonly tripExpiry: OngoingTripExpiryService,
+    private readonly kycReview: KycReviewService,
   ) {}
 
   handlers(): JobHandlers {
@@ -24,6 +26,7 @@ export class BackgroundJobHandlers {
       'profile-name-review-v1': () => this.profiles.tick(),
       'app-updates-v1': () => this.updates.tick(),
       'ongoing-trip-expiry-v1': () => this.tripExpiry.tick(),
+      'kyc-review-sync-v1': () => this.kycReview.tick(),
     };
   }
 }

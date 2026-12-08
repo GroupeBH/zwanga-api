@@ -12,6 +12,7 @@ locals {
       LOG_LEVEL                        = "warn"
       GPS_LOG_SAMPLE_RATE              = "0.01"
       DIDIT_KYC_LAUNCH_MODE            = var.didit_kyc_launch_mode
+      DIDIT_ADMIN_REVIEW_ENABLED      = "false"
     },
     var.runtime_environment_variables,
     {

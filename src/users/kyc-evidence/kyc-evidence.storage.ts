@@ -39,6 +39,9 @@ export class KycEvidenceStorage {
     this.client = new S3Client({
       region: config.get<string>('AWS_REGION') || 'us-east-1',
       maxAttempts: 2,
+      // Provider downloads can emit sub-8 KiB chunks. Coalesce them for S3's
+      // checksum framing without buffering the full ZIP or disabling checksums.
+      requestStreamBufferSize: 64 * 1024,
     });
   }
   private location(key: string) {

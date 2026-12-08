@@ -36,6 +36,14 @@ import { jobsSettings } from './jobs.config';
 import { Notification } from '../notifications/entities/notification.entity';
 import { isProfileNameReviewDeliverable } from '../users/profile-name/profile-name-delivery';
 import { User } from '../users/entities/user.entity';
+import { AdminController } from '../admin/admin.controller';
+import { AdminService } from '../admin/admin.service';
+import { AdminReferralsService } from '../admin/admin-referrals.service';
+import { TripStatementService } from '../admin/trip-statement.service';
+import { KycReviewController } from '../admin/kyc-review/kyc-review.controller';
+import { KycReviewService } from '../admin/kyc-review/kyc-review.service';
+import { TransactionalNotificationsSubscriber } from '../notifications/transactional-notifications.subscriber';
+import { FinanceOtpService } from '../otp/finance-otp.service';
 
 const { clientEndpoints } = require('../../test/jobs-e2e/client-modules.cjs');
 const { restrictConnections } = require('../../test/load/isolation.cjs');
@@ -75,7 +83,9 @@ integration(
       client: Redis,
       smsQueue: Queue,
       kycQueue: Queue,
-      nameQueue: Queue;
+      nameQueue: Queue,
+      expiryQueue: Queue,
+      reviewQueue: Queue;
     let runtime: JobsRuntime | undefined;
     let network: ReturnType<typeof restrictConnections>;
     const events: JobEvent[] = [];
@@ -93,7 +103,8 @@ integration(
           'kyc-evidence-v1': () => f.evidence.tick(),
           'profile-name-review-v1': () => f.nameReview.tick(f.reviewTime),
           'app-updates-v1': () => f.appUpdates.tick(),
-          'ongoing-trip-expiry-v1': async () => {},
+          'ongoing-trip-expiry-v1': () => f.expiry.tick(f.reviewTime),
+          'kyc-review-sync-v1': () => f.review.tick(),
         },
         (e) => events.push(e),
       );
@@ -208,6 +219,17 @@ integration(
         }),
       );
       await f.start();
+      // Real verifyKyc method/repositories. Other AdminService domains are not
+      // constructed or invoked by this focused HTTP recipe.
+      const adminService = Object.assign(
+        Object.create(AdminService.prototype),
+        {
+          logger: { log() {}, warn() {} },
+          userRepository: f.db.getRepository(User),
+          kycDocumentRepository: f.db.getRepository(KycDocument),
+          kycReview: f.review,
+        },
+      );
       const module = await Test.createTestingModule({
         imports: [PassportModule],
         controllers: [
@@ -216,6 +238,8 @@ integration(
           UsersController,
           DiditKycWebhookController,
           KycEvidenceController,
+          KycReviewController,
+          AdminController,
         ],
         providers: [
           E2eStrategy,
@@ -225,6 +249,19 @@ integration(
           { provide: SmsDeliveryService, useValue: f.delivery },
           { provide: SmsOptOutsService, useValue: f.optOuts },
           { provide: KycEvidenceService, useValue: f.evidence },
+          { provide: KycReviewService, useValue: f.review },
+          { provide: AdminService, useValue: adminService },
+          { provide: AdminReferralsService, useValue: {} },
+          { provide: TripStatementService, useValue: {} },
+          // Unrelated financial routes remain fail-closed in this KYC fixture.
+          {
+            provide: FinanceOtpService,
+            useValue: {
+              verify: async () => {
+                throw new Error('FINANCE_OUTSIDE_TEST_SCOPE');
+              },
+            },
+          },
           { provide: DiditKycService, useValue: f.didit },
           {
             provide: UsersService,
@@ -288,6 +325,14 @@ integration(
         connection: client,
         prefix: settings.prefix,
       });
+      expiryQueue = new Queue('ongoing-trip-expiry-v1', {
+        connection: client,
+        prefix: settings.prefix,
+      });
+      reviewQueue = new Queue('kyc-review-sync-v1', {
+        connection: client,
+        prefix: settings.prefix,
+      });
       admin = clientEndpoints(
         resolve('..', 'zwanga-admin'),
         'lib/features/smsMarketing/smsMarketingApi.ts',
@@ -320,6 +365,8 @@ integration(
         smsQueue?.close(),
         kycQueue?.close(),
         nameQueue?.close(),
+        expiryQueue?.close(),
+        reviewQueue?.close(),
       ]);
       client?.disconnect();
       await app?.close();
@@ -339,7 +386,10 @@ integration(
       ]);
       const args = await launch(c, 2);
       const before = f.sent.length;
-      await new SmsDeliveryScheduler((f.delivery as any).config, f.delivery).scheduledTick();
+      await new SmsDeliveryScheduler(
+        (f.delivery as any).config,
+        f.delivery,
+      ).scheduledTick();
       expect(f.sent).toHaveLength(before);
       expect((await invoke(admin, 'getSmsCampaign', c.id)).stats.queued).toBe(
         2,
@@ -359,7 +409,8 @@ integration(
           'kyc-evidence-v1': () => f.evidence.tick(),
           'profile-name-review-v1': () => f.nameReview.tick(f.reviewTime),
           'app-updates-v1': () => f.appUpdates.tick(),
-          'ongoing-trip-expiry-v1': async () => {},
+          'ongoing-trip-expiry-v1': () => f.expiry.tick(f.reviewTime),
+          'kyc-review-sync-v1': async () => {},
         },
         (e) => events.push(e),
       );
@@ -769,7 +820,10 @@ integration(
       const before = await f.db
         .getRepository(Notification)
         .count({ where: { userId: id } });
-      await new ProfileNameReviewScheduler(f.config, f.nameReview).scheduledTick();
+      await new ProfileNameReviewScheduler(
+        f.config,
+        f.nameReview,
+      ).scheduledTick();
       expect(
         await f.db.getRepository(Notification).count({ where: { userId: id } }),
       ).toBe(before);
@@ -870,6 +924,224 @@ integration(
         profileNameReminderFingerprint: null,
       });
     });
+    it('expires an old short road trip through BullMQ and durable SQL without dropoff, payment or duplicate notifications', async () => {
+      const tripId = randomUUID(),
+        bookingId = randomUUID(),
+        boundaryId = randomUUID();
+      const age = 24 * 60 * 60 * 1000;
+      for (const [id, departure] of [
+        [tripId, new Date(f.reviewTime.getTime() - age - 1)],
+        [boundaryId, new Date(f.reviewTime.getTime() - age)],
+      ]) {
+        await f.db.query(
+          `INSERT INTO trips(id,"driverId",status,"departureDate","startedAt","departurePoint","arrivalPoint")
+          VALUES($1,$2,'ongoing',$3,$3,ST_GeogFromText('POINT(15.30 -4.30)'),ST_GeogFromText('POINT(15.31 -4.31)'))`,
+          [id, f.driver, departure],
+        );
+      }
+      await f.db.query(
+        `INSERT INTO bookings(id,"tripId","passengerId",status,"pickedUp","arrivalPrompt")
+        VALUES($1,$2,$3,'accepted',true,'{"state":"pending"}')`,
+        [bookingId, tripId, f.passenger],
+      );
+      try {
+        f.maps.getDirections.mockClear();
+        await startWorker();
+        const job = await expiryQueue.add(expiryQueue.name, { version: 1 });
+        await until(async () => (await job.getState()) === 'completed');
+        const [trip] = await f.db.query(
+          'SELECT status,"expiredAt","completedAt","expiryRoadDistanceMeters" FROM trips WHERE id=$1',
+          [tripId],
+        );
+        expect(trip).toMatchObject({
+          status: 'expired',
+          expiredAt: f.reviewTime,
+          completedAt: null,
+          expiryRoadDistanceMeters: 29999,
+        });
+        const [booking] = await f.db.query(
+          'SELECT * FROM bookings WHERE id=$1',
+          [bookingId],
+        );
+        expect(booking).toMatchObject({
+          status: 'expired',
+          pickedUp: true,
+          droppedOff: false,
+          droppedOffAt: null,
+          droppedOffConfirmedByPassenger: false,
+          droppedOffConfirmedAt: null,
+          arrivalPrompt: null,
+          paymentStatus: 'pending',
+          paymentAmount: '5000',
+          cashReceivedAt: null,
+        });
+        expect(
+          (
+            await f.db.query('SELECT status FROM trips WHERE id=$1', [
+              boundaryId,
+            ])
+          )[0].status,
+        ).toBe('ongoing');
+        const replay = await expiryQueue.add(expiryQueue.name, { version: 1 });
+        await until(async () => (await replay.getState()) === 'completed');
+        expect(f.maps.getDirections).toHaveBeenCalledTimes(1);
+        const notices = await f.db.query(
+          'SELECT "userId",status FROM notifications WHERE "eventKey" LIKE $1',
+          [`trip-expiry:v1:${tripId}:%`],
+        );
+        expect(notices).toHaveLength(2);
+        expect(notices.map((n: any) => n.userId).sort()).toEqual(
+          [f.driver, f.passenger].sort(),
+        );
+        expect(notices.every((n: any) => n.status === 'pending')).toBe(true);
+      } finally {
+        await stopWorker();
+        // Own disposable fixture IDs only; leave no candidates for the standalone smoke worker.
+        await f.db.query('DELETE FROM bookings WHERE id=$1', [bookingId]);
+        await f.db.query('DELETE FROM trips WHERE id IN ($1,$2)', [
+          tripId,
+          boundaryId,
+        ]);
+      }
+    });
+    it('admin decision survives a lost Didit response, reconciles in BullMQ and exposes confirmed mobile status with one queued notification', async () => {
+      f.providerStatus = 'In Review';
+      const kyc = await f.db.transaction((manager) =>
+        manager.getRepository(KycDocument).save({
+          userId: f.passenger,
+          provider: 'didit' as any,
+          status: 'pending' as any,
+          diditSessionId: f.sessionId,
+          diditSessionStatus: 'In Review',
+        }),
+      );
+      const subscriber = new TransactionalNotificationsSubscriber(f.db);
+      const definitions = clientEndpoints(
+        resolve('..', 'zwanga-admin'),
+        'lib/features/kyc/kycReviewApi.ts',
+      );
+      const passengerAuth = token('passenger', f.passenger);
+      const notices = () =>
+        f.db.query(
+          'SELECT status,data FROM notifications WHERE "eventKey" LIKE $1',
+          [`kyc:${kyc.id}:%`],
+        );
+      const writeCount = f.reviewWrites.length;
+      try {
+        await expect(
+          invoke(definitions, 'getDiditReview', kyc.id, passengerAuth),
+        ).rejects.toMatchObject({ status: 403 });
+        const anonymous = await fetch(base + `/admin/kyc/${kyc.id}/review`);
+        expect(anonymous.status).toBe(401);
+        await anonymous.body?.cancel();
+        const dossier = await invoke(definitions, 'getDiditReview', kyc.id);
+        expect(dossier).toMatchObject({
+          fresh: true,
+          canDecide: true,
+          localStatus: 'pending',
+        });
+        expect(JSON.stringify(dossier)).not.toContain('media.didit.test');
+        const input = {
+          kycId: kyc.id,
+          approved: true,
+          reason: 'Synthetic evidence reviewed for integration test',
+          operationId: randomUUID(),
+          reviewVersion: dossier.reviewVersion,
+        };
+        f.reviewPermissionDenied = true;
+        const denied = await invoke(definitions, 'decideDiditReview', input);
+        expect(denied).toMatchObject({
+          status: 'pending',
+          synchronization: {
+            state: 'blocked',
+            errorCode: 'DIDIT_WRITE_PERMISSION_REQUIRED',
+          },
+        });
+        expect(f.reviewWrites.length).toBe(writeCount);
+        expect(await notices()).toHaveLength(0);
+        f.reviewPermissionDenied = false;
+        f.reviewResponseLost = true;
+        const uncertain = await invoke(definitions, 'retryDiditReview', {
+          kycId: kyc.id,
+          operationId: input.operationId,
+        });
+        expect(uncertain).toMatchObject({
+          status: 'pending',
+          synchronization: { state: 'pending' },
+        });
+        expect(f.providerStatus).toBe('Approved');
+        expect(
+          (await invoke(mobile, 'getKycStatus', undefined, passengerAuth))
+            .status,
+        ).toBe('pending');
+        await expect(
+          invoke(definitions, 'decideDiditReview', {
+            ...input,
+            approved: false,
+          }),
+        ).rejects.toMatchObject({ status: 409 });
+        expect(await notices()).toHaveLength(0);
+        await f.db.query(
+          'UPDATE kyc_admin_decisions SET "nextAttemptAt"=now() WHERE id=$1',
+          [input.operationId],
+        );
+        // Backend-first rollout: neither HTTP retries nor BullMQ may apply an
+        // existing uncertain arbitration while the compatible admin is absent.
+        f.config.set('DIDIT_ADMIN_REVIEW_ENABLED', 'false');
+        await expect(invoke(definitions, 'retryDiditReview', {
+          kycId: kyc.id,
+          operationId: input.operationId,
+        })).rejects.toMatchObject({ status: 503 });
+        await startWorker();
+        const pausedWakeup = await reviewQueue.add(reviewQueue.name, { version: 1 });
+        await until(async () => (await pausedWakeup.getState()) === 'completed');
+        expect((await f.reviewRepository.operation(input.operationId))?.state).toBe('pending');
+        expect(f.reviewWrites.length).toBe(writeCount + 1);
+        expect(await notices()).toHaveLength(0);
+        f.config.set('DIDIT_ADMIN_REVIEW_ENABLED', 'true');
+        const wakeup = await reviewQueue.add(reviewQueue.name, { version: 1 });
+        await until(async () => (await wakeup.getState()) === 'completed');
+        expect(
+          (await f.reviewRepository.operation(input.operationId))?.state,
+        ).toBe('synced');
+        expect(
+          (await invoke(mobile, 'getKycStatus', undefined, passengerAuth))
+            .status,
+        ).toBe('approved');
+        expect(f.reviewWrites.slice(writeCount)).toEqual([
+          { operationId: input.operationId, status: 'Approved' },
+        ]);
+        expect(await notices()).toEqual([
+          expect.objectContaining({
+            status: 'pending',
+            data: expect.objectContaining({
+              type: 'kyc_approved',
+              kycId: kyc.id,
+            }),
+          }),
+        ]);
+        await invoke(definitions, 'retryDiditReview', {
+          kycId: kyc.id,
+          operationId: input.operationId,
+        });
+        const replay = await reviewQueue.add(reviewQueue.name, { version: 1 });
+        await until(async () => (await replay.getState()) === 'completed');
+        expect(f.reviewWrites.length).toBe(writeCount + 1);
+        expect(await notices()).toHaveLength(1);
+        expect(
+          await f.db.query(
+            'SELECT action FROM kyc_admin_review_access WHERE "kycId"=$1',
+            [kyc.id],
+          ),
+        ).toHaveLength(1);
+      } finally {
+        await stopWorker();
+        subscriber.onModuleDestroy();
+        f.reviewPermissionDenied = false;
+        f.reviewResponseLost = false;
+        f.config.set('DIDIT_ADMIN_REVIEW_ENABLED', 'true');
+      }
+    });
     it('exposes queue monitoring without storing identities, messages or documents in jobs', async () => {
       if (!runtime) await startWorker();
       await runtime!.maintain();
@@ -880,7 +1152,13 @@ integration(
           (e) => e.event === 'queue-metrics' && e.queue === JOBS[1].name,
         ),
       ).toBe(true);
-      for (const q of [smsQueue, kycQueue, nameQueue]) {
+      for (const q of [
+        smsQueue,
+        kycQueue,
+        nameQueue,
+        expiryQueue,
+        reviewQueue,
+      ]) {
         const jobs = await q.getJobs([
           'completed',
           'failed',

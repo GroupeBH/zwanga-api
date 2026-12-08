@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { KycReviewServicesModule } from './kyc-review/kyc-review-services.module';
+import { KycReviewController } from './kyc-review/kyc-review.controller';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AdminService } from './admin.service';
 import { AccountLifecycleModule } from '../users/account-lifecycle.module';
@@ -46,6 +48,7 @@ import { FinancialStatementsModule } from './financial-statements/financial-stat
 
 @Module({
   imports: [
+    KycReviewServicesModule,
     FinancialStatementsModule,
     FinanceOtpModule,
     AccountLifecycleModule,
@@ -77,6 +80,7 @@ import { FinancialStatementsModule } from './financial-statements/financial-stat
     PaymentsModule,
   ],
   controllers: [
+    KycReviewController,
     AdminController,
     AdminAnalyticsController,
     AdminVehiclesController,

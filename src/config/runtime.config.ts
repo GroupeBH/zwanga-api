@@ -31,6 +31,12 @@ export function validateRuntimeEnvironment(
   role: RuntimeRole,
 ) {
   if (
+    env.DIDIT_ADMIN_REVIEW_ENABLED !== undefined &&
+    env.DIDIT_ADMIN_REVIEW_ENABLED !== 'true' &&
+    env.DIDIT_ADMIN_REVIEW_ENABLED !== 'false'
+  )
+    invalidConfiguration('DIDIT_ADMIN_REVIEW_ENABLED');
+  if (
     env.BULLMQ_ENABLED !== undefined &&
     env.BULLMQ_ENABLED !== 'true' &&
     env.BULLMQ_ENABLED !== 'false'

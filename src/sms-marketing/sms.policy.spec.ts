@@ -182,19 +182,88 @@ describe('Mobishastra marketing result and confidentiality', () => {
   ])('maps documented response %s', (body, code) =>
     expect(marketingResult(200, body)).toEqual({ accepted: false, code }),
   );
-  const config = () =>
-    new SmsMarketingConfig(
-      new ConfigService({
-        SMS_MARKETING_PROVIDER_CONFIRMED: 'true',
-        SMS_MARKETING_SENDER_ID: 'ZWANGA',
-        SMS_MARKETING_LINK_HOST: 'zwanga.test',
-        SMS_MARKETING_OPT_OUT_BASE_URL: 'https://zwanga.test/s/',
-        MOBISHASTRA_PROFILE_ID: 'synthetic-profile',
-        MOBISHASTRA_PASSWORD: 'synthetic-secret',
-        MOBISHASTRA_PROXY_URL: 'http://127.0.0.1:13128',
-        NODE_ENV: 'test',
+  const config = (overrides: Record<string, unknown> = {}) => {
+    const values = {
+      SMS_MARKETING_PROVIDER_CONFIRMED: 'true',
+      SMS_MARKETING_SENDER_ID: 'ZWANGA',
+      SMS_MARKETING_LINK_HOST: 'zwanga.test',
+      SMS_MARKETING_OPT_OUT_BASE_URL: 'https://zwanga.test/s/',
+      MOBISHASTRA_PROFILE_ID: 'synthetic-profile',
+      MOBISHASTRA_PASSWORD: 'synthetic-secret',
+      MOBISHASTRA_PROXY_URL: 'http://127.0.0.1:13128',
+      NODE_ENV: 'test',
+      ...overrides,
+    };
+    // No ConfigService.set(): it also changes process.env across test cases.
+    return new SmsMarketingConfig({
+      get: (name: string) => values[name],
+    } as ConfigService);
+  };
+  it.each(['development', 'test'])(
+    'allows explicitly authorized direct traffic in %s only',
+    async (mode) => {
+      const c = config({
+        NODE_ENV: mode,
+        MOBISHASTRA_PROXY_URL: '',
+        MOBISHASTRA_PROXY_REQUIRED: 'false',
+      });
+      const http = { get: jest.fn(() => of({ status: 200, data: '000' })) };
+      const transport = new MobishastraMarketingTransport(
+        c,
+        http as unknown as HttpService,
+      );
+      try {
+        expect(transport.configured()).toBe(true);
+        expect(await transport.send('+243900000001', 'Test')).toEqual({
+          accepted: true,
+        });
+        expect(http.get).toHaveBeenCalledTimes(1);
+        expect(http.get.mock.calls[0][1]).toMatchObject({
+          proxy: false,
+          maxRedirects: 0,
+        });
+        const agent = http.get.mock.calls[0][1].httpsAgent;
+        expect(agent.options.proxyEnv).toEqual({});
+        expect(agent.options.rejectUnauthorized).toBe(true);
+      } finally {
+        transport.onModuleDestroy();
+      }
+    },
+  );
+  it.each(['production', 'staging', undefined])(
+    'never permits proxy-free marketing in %s even with the local opt-in',
+    async (mode) => {
+      const c = config({
+        NODE_ENV: mode,
+        MOBISHASTRA_PROXY_URL: '',
+        MOBISHASTRA_PROXY_REQUIRED: 'false',
+      });
+      const http = { get: jest.fn() };
+      const transport = new MobishastraMarketingTransport(
+        c,
+        http as unknown as HttpService,
+      );
+      expect(transport.configured()).toBe(false);
+      expect(await transport.send('+243900000001', 'Test')).toEqual({
+        accepted: false,
+        code: 'PROVIDER_NOT_CONFIRMED',
+      });
+      expect(http.get).not.toHaveBeenCalled();
+    },
+  );
+  it('requires explicit direct-local opt-in and never falls back from an invalid proxy', () => {
+    const c = config({ MOBISHASTRA_PROXY_URL: '' });
+    const transport = new MobishastraMarketingTransport(c, {} as HttpService);
+    expect(transport.configured()).toBe(false);
+    const invalidProxy = new MobishastraMarketingTransport(
+      config({
+        MOBISHASTRA_PROXY_REQUIRED: 'false',
+        MOBISHASTRA_PROXY_URL: 'http://public.example.test:3128',
       }),
+      {} as HttpService,
     );
+    expect(invalidProxy.configured()).toBe(false);
+  });
   it('bounds requests and does not retry or leak an ambiguous error', async () => {
     const http = {
       get: jest.fn(() =>

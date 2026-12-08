@@ -1019,33 +1019,81 @@ export class TripsService {
     return this.findOne(tripId);
   }
 
-  async reprogram(id: string, driverId: string, dto: UpdateTripDto): Promise<SanitizedTrip> {
-    const source = await this.tripRepository.findOne({ where: { id, driverId }, relations: ['bookings'] });
+  async reprogram(
+    id: string,
+    driverId: string,
+    dto: UpdateTripDto,
+  ): Promise<SanitizedTrip> {
+    const source = await this.tripRepository.findOne({
+      where: { id, driverId },
+      relations: ['bookings'],
+    });
     if (!source) throw new NotFoundException('Trajet non trouvé');
-    if (!canReprogramTrip(source) || (source.bookings ?? []).some(b =>
-      [BookingStatus.PENDING, BookingStatus.ACCEPTED].includes(b.status) || this.hasBookingEmbarked(b))) {
-      throw new BadRequestException('Seul un trajet public jamais démarré, sans réservation active, peut être reprogrammé.');
+    if (
+      !canReprogramTrip(source) ||
+      (source.bookings ?? []).some(
+        (b) =>
+          [BookingStatus.PENDING, BookingStatus.ACCEPTED].includes(b.status) ||
+          this.hasBookingEmbarked(b),
+      )
+    ) {
+      throw new BadRequestException(
+        'Seul un trajet public jamais démarré, sans réservation active, peut être reprogrammé.',
+      );
     }
-    if (!dto.departureDate || !Number.isFinite(Date.parse(dto.departureDate)) || Date.parse(dto.departureDate) <= Date.now())
-      throw new BadRequestException('Choisissez une nouvelle date de départ dans le futur.');
-    if (dto.status !== undefined) throw new BadRequestException('La reprogrammation crée un nouveau trajet à venir.');
+    if (
+      !dto.departureDate ||
+      !Number.isFinite(Date.parse(dto.departureDate)) ||
+      Date.parse(dto.departureDate) <= Date.now()
+    )
+      throw new BadRequestException(
+        'Choisissez une nouvelle date de départ dans le futur.',
+      );
+    if (dto.status !== undefined)
+      throw new BadRequestException(
+        'La reprogrammation crée un nouveau trajet à venir.',
+      );
     // Reuse publication eligibility, photo, vehicle, quota and financial checks.
     // The old trip/bookings/payments remain untouched, even if publication fails.
     const price = dto.pricePerSeat ?? Number(source.pricePerSeat);
+    // The mobile resends references, including empty strings, on a date-only
+    // edit. Preserve mapped points unless the actual location text changed.
+    const locationChanged = (
+      current: string | null | undefined,
+      next: string | null | undefined,
+    ) => next != null && next.trim() !== (current?.trim() ?? '');
+    const departureChanged =
+      locationChanged(source.departureLocation, dto.departureLocation) ||
+      locationChanged(source.departureReference, dto.departureReference);
+    const arrivalChanged =
+      locationChanged(source.arrivalLocation, dto.arrivalLocation) ||
+      locationChanged(source.arrivalReference, dto.arrivalReference);
     return this.create(driverId, {
       departureDate: dto.departureDate,
       departureLocation: dto.departureLocation ?? source.departureLocation,
-      departureReference: dto.departureReference ?? source.departureReference ?? undefined,
-      departureCoordinates: dto.departureCoordinates ?? (dto.departureLocation || dto.departureReference !== undefined ? undefined : this.pointToCoordinates(source.departurePoint) ?? undefined),
+      departureReference:
+        dto.departureReference ?? source.departureReference ?? undefined,
+      departureCoordinates:
+        dto.departureCoordinates ??
+        (departureChanged
+          ? undefined
+          : (this.pointToCoordinates(source.departurePoint) ?? undefined)),
       arrivalLocation: dto.arrivalLocation ?? source.arrivalLocation,
-      arrivalReference: dto.arrivalReference ?? source.arrivalReference ?? undefined,
-      arrivalCoordinates: dto.arrivalCoordinates ?? (dto.arrivalLocation || dto.arrivalReference !== undefined ? undefined : this.pointToCoordinates(source.arrivalPoint) ?? undefined),
+      arrivalReference:
+        dto.arrivalReference ?? source.arrivalReference ?? undefined,
+      arrivalCoordinates:
+        dto.arrivalCoordinates ??
+        (arrivalChanged
+          ? undefined
+          : (this.pointToCoordinates(source.arrivalPoint) ?? undefined)),
       totalSeats: dto.totalSeats ?? source.totalSeats ?? source.availableSeats,
       vehicleId: dto.vehicleId ?? source.vehicleId ?? undefined,
       pricePerSeat: price,
       isFree: dto.isFree ?? price === 0,
-      requiresPassengerKyc: dto.requiresPassengerKyc ?? source.requiresPassengerKyc,
-      acceptedPaymentModes: dto.acceptedPaymentModes ?? source.acceptedPaymentModes,
+      requiresPassengerKyc:
+        dto.requiresPassengerKyc ?? source.requiresPassengerKyc,
+      acceptedPaymentModes:
+        dto.acceptedPaymentModes ?? source.acceptedPaymentModes,
       description: dto.description ?? source.description ?? undefined,
     });
   }

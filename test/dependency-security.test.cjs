@@ -5,6 +5,26 @@ const express = require('express');
 const multer = require('multer');
 const grpc = require('@grpc/grpc-js');
 
+test('every locked copy includes the December 2026 dependency security fixes', () => {
+  const semver = require('semver');
+  const minimums = {
+    'cross-spawn': '7.1.1',
+    'engine.io': '6.6.13',
+    'websocket-driver': '0.8.3',
+    ws: '8.23.0',
+    terser: '5.51.3',
+    'test-exclude': '8.0.0',
+  };
+  const packages = Object.entries(require('../package-lock.json').packages);
+  for (const [dependency, minimum] of Object.entries(minimums)) {
+    const copies = packages.filter(([name]) => name.endsWith('node_modules/' + dependency));
+    assert.ok(copies.length > 0, `missing ${dependency}`);
+    for (const [name, pkg] of copies) {
+      assert.ok(semver.gte(pkg.version, minimum), `${name}: ${pkg.version} < ${minimum}`);
+    }
+  }
+});
+
 test('all HTTP instrumentation copies include the incoming query redaction fix', () => {
   const semver = require('semver');
   const copies = Object.entries(require('../package-lock.json').packages)
@@ -20,9 +40,9 @@ test('patched glob preserves TypeORM file discovery and cancellation', async () 
   const semver = require('semver');
   for (const [name, pkg] of Object.entries(require('../package-lock.json').packages)) {
     if (name.endsWith('/minimatch') && semver.gte(pkg.version, '7.0.0'))
-      assert.ok(semver.gte(pkg.version, '11.0.1'), `${name}: ${pkg.version}`);
-    if (name.endsWith('/glob') && semver.gte(pkg.version, '9.0.0'))
-      assert.ok(semver.gte(pkg.version, '14.0.2'), `${name}: ${pkg.version}`);
+      assert.ok(semver.gte(pkg.version, '11.0.10'), `${name}: ${pkg.version}`);
+    if (name.endsWith('/glob'))
+      assert.ok(semver.gte(pkg.version, '14.0.6'), `${name}: ${pkg.version}`);
   }
   const fromTypeorm = createRequire(require.resolve('typeorm'));
   const glob = fromTypeorm('glob');
@@ -31,6 +51,145 @@ test('patched glob preserves TypeORM file discovery and cancellation', async () 
   assert.deepEqual(await glob.glob('*.entity.ts', options), glob.sync('*.entity.ts', options));
   const controller = new AbortController(); controller.abort(new Error('test cancellation'));
   await assert.rejects(glob.glob('**/*', { ...options, signal: controller.signal }), /test cancellation/);
+});
+
+test('minimatch options cannot poison another caller\'s case-sensitive match', () => {
+  const { minimatch } = require('minimatch');
+  const options = JSON.parse('{"__proto__":{"nocase":true}}');
+  minimatch('SYNTHETIC.TXT', 'synthetic.txt', options);
+  assert.equal(minimatch('SYNTHETIC.TXT', 'synthetic.txt'), false);
+  assert.equal(minimatch('SYNTHETIC.TXT', 'synthetic.txt', { nocase: true }), true);
+});
+
+test('coverage discovery preserves include, exclude and async APIs after test-exclude upgrade', async () => {
+  const path = require('node:path');
+  const { createRequire } = require('node:module');
+  // Exercise the copy resolved by Jest's Istanbul plugin, not an unrelated root copy.
+  const fromIstanbul = createRequire(require.resolve('babel-plugin-istanbul'));
+  const TestExclude = fromIstanbul('test-exclude');
+  const cwd = path.resolve('src/users/entities');
+  const excluded = path.join(cwd, 'user.entity.spec.ts');
+  const files = new TestExclude({ cwd, include: ['**/*.ts'], exclude: ['**/*.spec.ts'], extension: ['.ts'] });
+  assert.equal(files.shouldInstrument(path.join(cwd, 'user.entity.ts')), true);
+  assert.equal(files.shouldInstrument(excluded), false);
+  assert.equal(files.shouldInstrument(path.resolve('src/main.ts')), false);
+  const sync = files.globSync();
+  assert.ok(sync.includes('user.entity.ts'));
+  assert.deepEqual((await files.glob()).sort(), sync.sort());
+
+  // Verify the consumer too: a coverage run must still instrument application
+  // code while excluding test files after the test-exclude major upgrade.
+  const { transformSync } = fromIstanbul('@babel/core');
+  const { runInNewContext } = require('node:vm');
+  const filename = path.join(cwd, 'user.entity.ts');
+  const instrument = file => transformSync('module.exports = value => value + 1;', {
+    filename: file, configFile: false, babelrc: false,
+    plugins: [[require('babel-plugin-istanbul'), {
+      cwd, include: ['**/*.ts'], exclude: ['**/*.spec.ts'], extension: ['.ts'],
+    }]],
+  }).code;
+  const context = { module: { exports: {} } };
+  runInNewContext(instrument(filename), context, { timeout: 1000 });
+  assert.equal(context.module.exports(2), 3);
+  assert.ok(Object.values(context.__coverage__[filename].f).some(count => count > 0));
+  const excludedContext = { module: { exports: {} } };
+  runInNewContext(instrument(excluded), excludedContext, { timeout: 1000 });
+  assert.equal(excludedContext.module.exports(2), 3);
+  assert.equal(excludedContext.__coverage__, undefined);
+});
+
+test('cross-spawn preserves literal arguments without invoking a shell', () => {
+  const spawn = require('cross-spawn');
+  const argument = 'synthetic value & punctuation';
+  const child = spawn.sync(process.execPath, ['-e', 'process.stdout.write(process.argv[1])', argument], {
+    shell: false, encoding: 'utf8', timeout: 5000,
+  });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout, argument);
+});
+
+test('Terser does not carry input source contents into a source map when disabled', async () => {
+  const { minify } = require('terser');
+  const output = await minify({ 'input.js': 'function add(a, b) { return a + b; }' }, {
+    sourceMap: {
+      asObject: true,
+      includeSources: false,
+      content: {
+        version: 3, sources: ['original.js'], names: [], mappings: 'AAAA',
+        sourcesContent: ['synthetic original source content'],
+      },
+    },
+  });
+  assert.ok(output.code.includes('function add'));
+  assert.ok(!output.map.sourcesContent?.some(content => content != null));
+});
+
+for (const transports of [['polling'], ['websocket'], ['polling', 'websocket']]) {
+  test(`Socket.IO preserves acknowledgements via ${transports.join(' then ')}`, { timeout: 15000 }, async t => {
+    const { createServer } = require('node:http');
+    const { Server } = require('socket.io');
+    const { io: connect } = require('socket.io-client');
+    const http = createServer();
+    const io = new Server(http);
+    let client;
+    t.after(async () => {
+      client?.disconnect();
+      await new Promise(resolve => io.close(resolve));
+    });
+    io.on('connection', socket => {
+      socket.on('security-echo', (payload, acknowledge) => acknowledge(payload));
+    });
+    http.listen(0, '127.0.0.1');
+    await once(http, 'listening');
+    client = connect(`http://127.0.0.1:${http.address().port}`, {
+      transports, autoConnect: false, reconnection: false, timeout: 5000,
+    });
+    const connected = new Promise((resolve, reject) => {
+      client.once('connect', resolve);
+      client.once('connect_error', reject);
+    });
+    client.connect();
+    await connected;
+    const payload = { tripId: 'synthetic-local', event: 'location-updated' };
+    assert.deepEqual(await client.timeout(5000).emitWithAck('security-echo', payload), payload);
+    if (transports.length > 1 && client.io.engine.transport.name !== 'websocket') {
+      await once(client.io.engine, 'upgrade', { signal: AbortSignal.timeout(5000) });
+    }
+    assert.equal(client.io.engine.transport.name, transports.at(-1));
+    const binary = Buffer.from('synthetic-local-message');
+    assert.deepEqual(await client.timeout(5000).emitWithAck('security-echo', binary), binary);
+  });
+}
+
+test('Firebase WebSocket transport still exchanges messages with the patched driver', { timeout: 10000 }, async t => {
+  const { createServer } = require('node:http');
+  const { createRequire } = require('node:module');
+  const fromFirebase = createRequire(require.resolve('@firebase/database'));
+  const FayeWebSocket = fromFirebase('faye-websocket');
+  const WebSocket = require('ws');
+  const server = createServer();
+  const peers = new Set();
+  let client;
+  t.after(async () => {
+    client?.terminate();
+    for (const socket of peers) socket.destroy();
+    await new Promise(resolve => server.close(resolve));
+  });
+  server.on('connection', socket => { peers.add(socket); socket.on('close', () => peers.delete(socket)); });
+  server.on('upgrade', (request, socket, head) => {
+    const peer = new FayeWebSocket(request, socket, head);
+    peer.on('error', () => socket.destroy());
+    peer.on('message', event => peer.send(event.data));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  client = new WebSocket(`ws://127.0.0.1:${server.address().port}`);
+  await once(client, 'open', { signal: AbortSignal.timeout(5000) });
+  const received = once(client, 'message', { signal: AbortSignal.timeout(5000) });
+  client.send('synthetic-local-firebase-transport');
+  const [message] = await received;
+  assert.equal(message.toString(), 'synthetic-local-firebase-transport');
 });
 
 test('security patches retain Joi validation and the PM2 systeminformation API', () => {
