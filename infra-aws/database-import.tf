@@ -79,7 +79,8 @@ resource "aws_ecs_task_definition" "database_import" {
       name      = local.database_import_container_name
       image     = var.database_import_image
       essential = true
-      command   = ["sh", "-ec", local.database_import_command]
+      # Windows checkouts can preserve CRLF in heredocs. Linux sh requires LF.
+      command = ["sh", "-ec", replace(local.database_import_command, "\r\n", "\n")]
 
       secrets = [
         {

@@ -35,10 +35,6 @@ if (
   throw "Refusing to import .env into production SSM. Use .env.production, or pass -AllowLocalEnvForProduction if you intentionally want to override production with .env."
 }
 
-if (-not (Get-Command aws -ErrorAction SilentlyContinue)) {
-  throw "AWS CLI is required and was not found in PATH."
-}
-
 if ([string]::IsNullOrWhiteSpace($KmsKeyId)) {
   $KmsKeyId = "alias/$ProjectName-$Environment-application"
 }
@@ -85,6 +81,9 @@ $includedNames = [System.Collections.Generic.HashSet[string]]::new([StringCompar
 foreach ($includeName in $IncludeNames) {
   foreach ($namePart in ($includeName -split ",")) {
     if (-not [string]::IsNullOrWhiteSpace($namePart)) {
+      if ($namePart.Trim() -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') {
+        throw "IncludeNames must contain environment variable names only (content withheld)."
+      }
       [void]$includedNames.Add($namePart.Trim())
     }
   }
@@ -144,26 +143,122 @@ function Convert-DotEnvValue {
   return $value
 }
 
+function Find-DotEnvClosingQuote {
+  param([string]$Text, [char]$Quote, [int]$Start = 0)
+
+  for ($position = $Start; $position -lt $Text.Length; $position++) {
+    if ($Text[$position] -eq '\' -and $position + 1 -lt $Text.Length) {
+      $position++
+      continue
+    }
+    if ($Text[$position] -eq $Quote) { return $position }
+  }
+  return -1
+}
+
+function Get-SafeAwsErrorCode {
+  param([string]$Diagnostic)
+
+  # Never print arbitrary captures: a provider diagnostic can contain a value.
+  $allowedCodes = @(
+    'AccessDenied', 'AccessDeniedException', 'ExpiredToken', 'ExpiredTokenException',
+    'InvalidClientTokenId', 'UnrecognizedClientException', 'SignatureDoesNotMatch',
+    'InvalidSignatureException', 'Throttling', 'ThrottlingException',
+    'RequestLimitExceeded', 'TooManyRequestsException', 'TooManyUpdates',
+    'ParameterAlreadyExists', 'ParameterLimitExceeded', 'ParameterMaxVersionLimitExceeded',
+    'ParameterPatternMismatchException', 'HierarchyLevelLimitExceededException',
+    'HierarchyTypeMismatchException', 'InvalidAllowedPatternException',
+    'ValidationException', 'InvalidKeyId', 'InternalServerError', 'ServiceUnavailable'
+  )
+  if ($Diagnostic -match 'An error occurred \(([A-Za-z0-9]+)\)') {
+    foreach ($allowedCode in $allowedCodes) {
+      if ($Matches[1] -ceq $allowedCode) { return $allowedCode }
+    }
+    return 'AWS_ERROR'
+  }
+  if ($Diagnostic -match 'Unable to locate credentials|NoCredentialsError') { return 'CREDENTIALS_UNAVAILABLE' }
+  if ($Diagnostic -match 'Failed to connect to proxy URL|ProxyConnectionError') { return 'PROXY_CONNECTION_FAILED' }
+  if ($Diagnostic -match 'SSL validation failed|CERTIFICATE_VERIFY_FAILED') { return 'TLS_VALIDATION_FAILED' }
+  if ($Diagnostic -match 'Read timeout|ReadTimeoutError') { return 'READ_TIMEOUT' }
+  if ($Diagnostic -match 'Connect timeout|ConnectTimeoutError') { return 'CONNECT_TIMEOUT' }
+  if ($Diagnostic -match 'Could not connect to the endpoint URL|EndpointConnectionError') { return 'ENDPOINT_UNREACHABLE' }
+  return 'CLI_OR_NETWORK_FAILURE'
+}
+
+function Invoke-SsmPutParameter {
+  param([string[]]$Arguments)
+
+  # In Windows PowerShell 5.1, native stderr with ErrorAction=Stop may throw
+  # before the exit code is checked, even for a harmless warning. Capture all
+  # streams locally; only exit status and an allowlisted diagnostic leave here.
+  $ErrorActionPreference = 'Continue'
+  $PSNativeCommandUseErrorActionPreference = $false
+  $diagnostic = ''
+  $exitCode = $null
+  try {
+    $nativeOutput = @(& aws @Arguments 2>&1)
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -eq 0) { return [pscustomobject]@{ Success = $true; ErrorCode = $null } }
+    $diagnostic = ($nativeOutput | ForEach-Object { [string]$_ }) -join "`n"
+  } catch {
+    $diagnostic = $_.Exception.Message
+  }
+  return [pscustomobject]@{ Success = $false; ErrorCode = (Get-SafeAwsErrorCode -Diagnostic $diagnostic) }
+}
+
 $importedNames = [System.Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
 $skippedNames = [System.Collections.Generic.List[string]]::new()
+$seenNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$pendingImports = [System.Collections.Generic.List[object]]::new()
 
-Get-Content -LiteralPath $EnvFile | ForEach-Object {
-  $line = $_.Trim()
+# Parse the entire file before any AWS write. Never log input lines: even an
+# unselected variable may contain a multiline private key or credentials.
+$envLines = @(Get-Content -LiteralPath $EnvFile -Encoding UTF8)
+for ($lineIndex = 0; $lineIndex -lt $envLines.Count; $lineIndex++) {
+  $line = $envLines[$lineIndex].Trim()
+  $lineNumber = $lineIndex + 1
 
   if ($line.Length -eq 0 -or $line.StartsWith("#")) {
-    return
+    continue
   }
 
-  if ($line -notmatch '^([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$') {
-    Write-Warning "Skipping invalid dotenv line: $line"
-    return
+  if ($line -notmatch '^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$') {
+    Write-Warning "Skipping invalid dotenv syntax at line $lineNumber (content withheld)."
+    continue
   }
 
   $name = $Matches[1]
-  $value = Convert-DotEnvValue -RawValue $Matches[2]
+  $rawValue = $Matches[2].Trim()
+  $isMultiline = $false
+
+  if ($rawValue.StartsWith('"') -or $rawValue.StartsWith("'")) {
+    $quote = $rawValue[0]
+    $closing = Find-DotEnvClosingQuote -Text $rawValue -Quote $quote -Start 1
+    $lastLine = $rawValue
+    while ($closing -lt 0 -and $lineIndex + 1 -lt $envLines.Count) {
+      $lineIndex++
+      $isMultiline = $true
+      $lastLine = $envLines[$lineIndex]
+      $closing = Find-DotEnvClosingQuote -Text $lastLine -Quote $quote
+    }
+    if ($closing -lt 0) {
+      throw "Unterminated quoted dotenv value at line $lineNumber (content withheld). No parameters imported."
+    }
+    $trailing = $lastLine.Substring($closing + 1).Trim()
+    if ($trailing.Length -gt 0 -and -not $trailing.StartsWith('#')) {
+      throw "Invalid quoted dotenv value at line $lineNumber (content withheld). No parameters imported."
+    }
+    if (-not $isMultiline) { $rawValue = $rawValue.Substring(0, $closing + 1) }
+  } else {
+    $comment = $rawValue.IndexOf('#')
+    if ($comment -ge 0) { $rawValue = $rawValue.Substring(0, $comment).TrimEnd() }
+  }
 
   if (-not (Test-IncludedName -Name $name)) {
-    return
+    continue
+  }
+  if (-not $seenNames.Add($name)) {
+    throw "Duplicate selected variable $name at line $lineNumber. No parameters imported."
   }
 
   if (Test-ExcludedName -Name $name) {
@@ -173,15 +268,35 @@ Get-Content -LiteralPath $EnvFile | ForEach-Object {
       Write-Warning "Skipping retired DIDIT_API_BASE_URL because the backend pins the approved Didit API origin."
     }
     [void]$skippedNames.Add($name)
-    return
+    continue
   }
 
+  if ($isMultiline) {
+    throw "Selected variable $name spans multiple physical lines. Use a single double-quoted line with escaped \n. No parameters imported."
+  }
+  $value = Convert-DotEnvValue -RawValue $rawValue
   if ($value.Length -eq 0) {
     Write-Warning "Skipping $name because SSM SecureString values cannot be empty."
     [void]$skippedNames.Add($name)
-    return
+    continue
   }
 
+  $pendingImports.Add([pscustomobject]@{ Name = $name; Value = $value })
+}
+
+foreach ($requestedName in ($includedNames | Sort-Object)) {
+  if (-not $seenNames.Contains($requestedName)) {
+    Write-Warning "Requested variable $requestedName is absent from the file; existing SSM value, if any, will remain unchanged."
+  }
+}
+
+if (-not $DryRun -and -not (Get-Command aws -ErrorAction SilentlyContinue)) {
+  throw "AWS CLI is required and was not found in PATH."
+}
+
+foreach ($pendingImport in $pendingImports) {
+  $name = $pendingImport.Name
+  $value = $pendingImport.Value
   $parameterName = "/$ProjectName/$Environment/env/$name"
   $args = @(
     "ssm",
@@ -200,9 +315,10 @@ Get-Content -LiteralPath $EnvFile | ForEach-Object {
   if ($DryRun) {
     Write-Host "Would import $parameterName"
   } else {
-    & aws @args | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-      throw "aws ssm put-parameter failed for $name"
+    $putResult = Invoke-SsmPutParameter -Arguments $args
+    if (-not $putResult.Success) {
+      Write-Warning "$($importedNames.Count) parameter(s) confirmed imported before this failure. No rollback was attempted."
+      throw "aws ssm put-parameter failed for $name [$($putResult.ErrorCode)] (provider output withheld). Check this parameter before resuming only the remaining names."
     }
 
     Write-Host "Imported $parameterName"
