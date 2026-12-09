@@ -86,12 +86,19 @@ export class StoreReplyDto {
 export class StoreRequestDto {
   @ApiProperty() @Transform(raw) @IsUUID() requestId: string;
 }
-export class StoreRecordsDto extends StorePageDto {
-  @ApiPropertyOptional({ enum: ['error_issue', 'beta_group'] })
+export class StoreAnalyticsRequestDto extends StoreRequestDto {
+  @ApiPropertyOptional({ enum: ['ONGOING', 'ONE_TIME_SNAPSHOT'], default: 'ONGOING' })
   @ValidateIf((_, v) => v !== undefined)
   @Transform(raw)
-  @IsIn(['error_issue', 'beta_group'])
-  category?: 'error_issue' | 'beta_group';
+  @IsIn(['ONGOING', 'ONE_TIME_SNAPSHOT'])
+  accessType?: 'ONGOING' | 'ONE_TIME_SNAPSHOT';
+}
+export class StoreRecordsDto extends StorePageDto {
+  @ApiPropertyOptional({ enum: ['error_issue', 'beta_group', 'beta_crash'] })
+  @ValidateIf((_, v) => v !== undefined)
+  @Transform(raw)
+  @IsIn(['error_issue', 'beta_group', 'beta_crash'])
+  category?: 'error_issue' | 'beta_group' | 'beta_crash';
   @ApiPropertyOptional({
     enum: ['app', 'review', 'release', 'build', 'report', 'performance'],
   })

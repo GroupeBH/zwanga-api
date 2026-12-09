@@ -1,4 +1,7 @@
 import { Module } from '@nestjs/common';
+import { AdminTripMapService } from './admin-trip-map.service';
+import { AdminTripMapController } from './admin-trip-map.controller';
+import { GoogleMapsModule } from '../google-maps/google-maps.module';
 import { KycReviewServicesModule } from './kyc-review/kyc-review-services.module';
 import { KycReviewController } from './kyc-review/kyc-review.controller';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -49,6 +52,7 @@ import { FinancialStatementsModule } from './financial-statements/financial-stat
 @Module({
   imports: [
     KycReviewServicesModule,
+    GoogleMapsModule,
     FinancialStatementsModule,
     FinanceOtpModule,
     AccountLifecycleModule,
@@ -82,6 +86,7 @@ import { FinancialStatementsModule } from './financial-statements/financial-stat
   controllers: [
     KycReviewController,
     AdminController,
+    AdminTripMapController,
     AdminAnalyticsController,
     AdminVehiclesController,
     AdminPaymentsController,
@@ -93,6 +98,7 @@ import { FinancialStatementsModule } from './financial-statements/financial-stat
     ManualKycService,
     ManualKycRepository,
     AdminService,
+    AdminTripMapService,
     AdminAnalyticsService,
     AdminReferralsService,
     TripStatementService,

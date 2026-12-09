@@ -180,6 +180,13 @@ export class SmsCampaignsService {
     return this.repository.transaction(async (m) => {
       await this.repository.actor(m, actor, 'sms.write');
       const c = await this.repository.lock(m, id);
+      // Le SMS d'un agent à ses filleuls ne devient jamais une campagne d'administration.
+      if (c.kind === 'field')
+        smsError(
+          'SMS_INVALID_STATE',
+          'Le SMS d’un agent terrain ne peut pas être dupliqué.',
+          409,
+        );
       return this.createIn(m, actor, {
         name: c.name.slice(0, 72) + ' (copie)',
         message: c.message,

@@ -43,6 +43,7 @@ integration('BullMQ with disposable Redis only (no SQL/providers/.env)', () => {
         'app-updates-v1': async () => {},
         'ongoing-trip-expiry-v1': async () => {},
         'kyc-review-sync-v1': async () => {},
+        'store-imports-v1': async () => {},
       },
       (event) => events.push(event),
     );
@@ -176,6 +177,7 @@ integration('BullMQ with disposable Redis only (no SQL/providers/.env)', () => {
         'app-updates-v1': async () => {},
         'ongoing-trip-expiry-v1': async () => {},
         'kyc-review-sync-v1': async () => {},
+        'store-imports-v1': async () => {},
       },
       (event) => events.push(event),
     );

@@ -3,6 +3,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { pinTaskDefinition } = require('./pin-task-definition.cjs');
 const { waitForDeployment } = require('./wait-for-ecs-deployment.cjs');
+const { copyStoreWorkerSettings } = require('./store-worker-config.cjs');
 const exec = promisify(execFile);
 
 async function deployJobs({ aws, cluster, apiService, image, apiRevision, wait = waitForDeployment, log = console.log }) {
@@ -54,6 +55,9 @@ async function deployJobs({ aws, cluster, apiService, image, apiRevision, wait =
   jobsContainer.secrets = jobsContainer.secrets.filter(s => s.name !== 'GOOGLE_MAPS_API_KEY');
   jobsContainer.environment = jobsContainer.environment.filter(s => s.name !== 'GOOGLE_MAPS_API_KEY');
   if (routesSecret) jobsContainer.secrets.push({ ...routesSecret });
+  // Keep Store import enablement/auth identical across API and workers. This
+  // does not grant Google WIF access to the worker role; verify it before cutover.
+  copyStoreWorkerSettings(apiContainer, jobsContainer);
   const revision = await aws(['ecs', 'register-task-definition', '--cli-input-json', JSON.stringify(definition)]);
   const arn = revision.taskDefinition?.taskDefinitionArn;
   if (!arn) throw new Error('Jobs revision missing');

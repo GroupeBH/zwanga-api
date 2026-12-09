@@ -4,7 +4,7 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { SensitiveThrottle } from '../common/decorators/sensitive-throttle.decorator';
 import { UserRole } from '../users/entities/user.entity';
-import { CreateFieldRequestDto, FieldRequestsQuery, ReferralCandidatesQuery, ReviewFieldRequestDto } from './field-management.dto';
+import { AdminFieldRequestsQuery, CreateFieldRequestDto, FieldRequestsQuery, ReferralCandidatesQuery, ReviewFieldRequestDto } from './field-management.dto';
 import { FieldRequestsService } from './field-requests.service';
 
 @Controller('partners/organizations/:id/field')
@@ -35,4 +35,16 @@ export class AdminFieldRequestsController {
   @Put(':requestId')
   @SensitiveThrottle(20, 60000)
   review(@Request() req, @Param('id', ParseUUIDPipe) id: string, @Param('requestId', ParseUUIDPipe) requestId: string, @Body() dto: ReviewFieldRequestDto) { return this.requests.review(req.user.userId, id, requestId, dto); }
+}
+
+@Controller('partners/admin/field/requests')
+@UseGuards(RolesGuard)
+@Auth()
+@Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+export class AdminFieldRequestsInboxController {
+  constructor(private readonly requests: FieldRequestsService) {}
+  @Get()
+  @SensitiveThrottle(30, 60000)
+  @Header('Cache-Control', 'private, no-store')
+  list(@Query() query: AdminFieldRequestsQuery) { return this.requests.inbox(query); }
 }

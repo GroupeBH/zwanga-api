@@ -16,6 +16,7 @@ export interface StatementPerson {
 
 export interface StatementBookingInput {
   id: string;
+  canCancel?: boolean;
   status: string;
   paymentMode: string;
   paymentStatus: string;
@@ -150,6 +151,7 @@ export function buildTripStatement(source: TripStatementSource) {
 
       return {
         id: booking.id,
+        canCancel: booking.canCancel === true && ['pending', 'accepted'].includes(booking.status),
         status: booking.status,
         paymentMode: mode,
         paymentStatus: booking.paymentStatus,

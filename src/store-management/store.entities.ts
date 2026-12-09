@@ -73,6 +73,7 @@ export class StoreSyncJob {
     recordId?: string;
     reply?: string;
     revision?: number;
+    accessType?: 'ONGOING' | 'ONE_TIME_SNAPSHOT';
   };
   @Column({ type: 'uuid', nullable: true }) actorId: string | null;
   @Column({ type: 'text', default: 'pending' }) state:

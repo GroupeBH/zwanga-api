@@ -34,13 +34,8 @@ import { UserRole } from '../users/entities/user.entity';
 import type { StorePlatform } from './store.types';
 import { METRIC_CATALOG } from './store.reports';
 
-export const STORE_CADENCES = {
-  connection: 360,
-  reviews: 60,
-  catalog: 120,
-  reports: 1440,
-  vitals: 1440,
-};
+import { STORE_CADENCES } from './store-cadences';
+export { STORE_CADENCES } from './store-cadences';
 export const storeAudit = (
   m: EntityManager,
   actorId: string | null,

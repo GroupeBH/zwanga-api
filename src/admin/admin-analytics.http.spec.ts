@@ -275,4 +275,19 @@ describe('admin analytics HTTP contracts (isolated synthetic authentication)', (
     expect(booking.body).toMatchObject({ succeeded: 1, failed: 0 });
     expect(admin.cancelBooking).toHaveBeenCalledWith(id, 'actor-from-session');
   });
+
+  it('restricts individual booking removal to authenticated admins and takes no actor from the body', async () => {
+    const route = `/api/v1/admin/bookings/${id}/cancel`;
+    await request(app.getHttpServer()).put(route).expect(401);
+    for (const role of ['driver', 'passenger', 'marketer'])
+      await request(app.getHttpServer()).put(route).set('x-test-role', role).expect(403);
+    await request(app.getHttpServer()).put('/api/v1/admin/bookings/invalid/cancel')
+      .set('x-test-role', 'admin').expect(400);
+    expect(admin.cancelBooking).not.toHaveBeenCalled();
+    for (const role of ['admin', 'super_admin']) {
+      await request(app.getHttpServer()).put(route).set('x-test-role', role)
+        .send({ adminId: 'forged', passengerId: 'forged' }).expect(200);
+      expect(admin.cancelBooking).toHaveBeenLastCalledWith(id, 'actor-from-session');
+    }
+  });
 });

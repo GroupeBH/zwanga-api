@@ -1,5 +1,62 @@
 # Journal détaillé des changements d'infrastructure AWS
 
+## INFRA-2026-12-09-001 — Préparation des imports Stores dans le worker BullMQ
+
+### Métadonnées et objectif
+
+9 décembre 2026, Africa/Kinshasa. Opérateur : développement local. Statut :
+préparé, non appliqué sur AWS. Types : application, CI/CD, observabilité.
+Référence : compléments de collecte Google/Apple et consommation dans l’admin.
+Les imports Stores étaient exécutés par les crons API ; le worker doit désormais
+disposer des mêmes accès sans recevoir les secrets JWT/paiements de l’API.
+
+### Modifications
+
+- `background-jobs.tf` : liste explicite des paramètres Stores et du contrôle
+  d’annonces automatiques existant. Les clés restent référencées via SSM.
+  Aucune valeur métier n’est activée et aucune taille/capacité n’est modifiée.
+- `background-jobs-monitoring.tf` : alarmes `OldestWaitingSeconds` et
+  `FailedJobs` pour `store-imports-v1`, seulement si le worker est actif.
+- `scripts/store-worker-config.cjs` et `scripts/deploy-jobs.cjs` : copie des
+  seuls paramètres autorisés depuis la définition API vers la révision worker.
+  Refus des doublons source/valeur et des clés privées en clair ; suppression
+  des anciennes configurations Stores propres au template worker.
+- `StoreJobsModule`, `StoreScheduler`, catalogue BullMQ : réveil toutes les
+  30 secondes et repli API lorsque BullMQ est désactivé. Données/idempotence/baux
+  restent dans les tables Stores existantes ; aucune migration ajoutée.
+
+### Impacts et déploiement
+
+Pas de nouvelle ressource de calcul ou Redis ; deux alarmes CloudWatch et le
+trafic fournisseur peuvent ajouter des coûts après activation. Aucun rôle IAM
+externe Google n’est modifié automatiquement. Avant bascule, autoriser le rôle
+de tâche worker dans la fédération Google et vérifier ses permissions Play/GCS.
+Les clés Apple restent côté serveur ; les retours TestFlight importés excluent
+les identités, commentaires et journaux bruts.
+
+Revoir le plan Terraform avec les variables opérateur habituelles, puis approuver
+son application séparément. Déployer worker et API du même digest dans cet ordre,
+puis l’admin. Tester une courte période et les diagnostics par source avant
+d’activer la synchronisation automatique. Le flag global BullMQ reste inchangé.
+
+### Vérification et surveillance
+
+Tests locaux : contrat de copie CI et couverture des alarmes, démarrage du module
+worker sans cron/contrôleurs, parseurs/permissions/agrégations Stores et rendu admin.
+Les résultats détaillés sont consignés dans `docs/CHANGEMENTS_TECHNIQUES.md`.
+Pas de plan, apply ni test fournisseur réel dans cette intervention.
+Après déploiement, suivre les deux alarmes de la file, les jobs SQL Stores,
+`STORE_PARTIAL_IMPORT`, les dates des relevés et les refus de permissions.
+Les compteurs BullMQ suivent le réveil technique, pas la réussite de chaque import.
+
+### Retour arrière
+
+Conserver les données SQL. Si le worker est restauré vers une image sans la
+nouvelle file, remettre auparavant le repli API avec une coordination de tous
+les domaines affectés par `BULLMQ_ENABLED`. Arrêter seulement `STORE_SYNC_ENABLED`
+ne suspend pas les jobs manuels déjà en attente. Ne pas revenir à un template
+worker dont les flags sont plus permissifs que ceux de l’API.
+
 ## INFRA-2026-12-08-009 — Contrôle après apply et préparation du déploiement CI
 
 ### Résultat observé

@@ -1,5 +1,86 @@
 # Store Management dans Zwanga
 
+## Compléments du 9 décembre 2026
+
+Les imports restent désactivables avec les paramètres existants. Ce lot ne
+modifie ni `.env`, ni SSM, ni les activations de production.
+
+- Google Play Developer Reporting : crash/ANR, démarrages lents, rendu lent
+  à 20/30 images par seconde, réveils excessifs et verrous d’arrière-plan.
+  Chaque famille est lue globalement et par `versionCode`, avec pagination,
+  limites, contrôle des dates et doublons. Une partition journalière n’est
+  remplacée qu’après validation de toutes ses pages. Les taux globaux et par
+  build ne s’additionnent pas, ni dans le dashboard ni dans les alertes.
+- Apple : retours de crash TestFlight avec date, build, appareil, système et
+  durée depuis le lancement ; aucune copie des identités, emails, commentaires
+  libres ou journaux bruts. Ce sont des signalements de testeurs, pas tous les
+  plantages App Store. Les rapports Analytics de crash restent distincts.
+- Apple Power and Performance : tableau des mesures par version, appareil,
+  percentile et unité. `productData` contient des plateformes : le nombre de
+  versions est calculé à partir des points, pas de la taille de `productData`.
+  Les percentiles ne sont ni additionnés ni transformés en série journalière.
+- Catalogue Apple : disponibilité actuelle par territoire via App Availability
+  V2, distincte de l’état historique de chaque version.
+- Admin : endpoint `/analytics/countries` consommé avec les filtres actifs et
+  pagination, filtre des retours TestFlight, détails de performances, diagnostic
+  des imports partiels et indication de l’exécuteur configuré. Style conservé.
+- Demandes Apple : action explicite et autorisée `ONE_TIME_SNAPSHOT` en plus de
+  `ONGOING`. Une requête existante du même type est réutilisée ; aucune suppression
+  automatique pour régénérer un ancien snapshot. Une demande arrêtée ou un snapshot
+  ne valide plus à tort la présence d’une génération quotidienne active.
+
+`StoreJobsModule` contient les services sans contrôleurs ni décorateurs cron.
+`store-imports-v1` réveille le planificateur et le processeur toutes les 30 secondes
+dans BullMQ. `StoreScheduler` assure le repli API uniquement lorsque
+`BULLMQ_ENABLED=false`. PostgreSQL conserve les intentions, l’idempotence, les
+baux et les reprises ; Redis ne reçoit que le réveil technique. Les appels
+fournisseurs restent hors des transactions. Les alertes et la rétention Stores
+existantes restent gérées par l’API.
+
+Une source en échec n’empêche pas les autres sources de performances d’être
+conservées : le job se termine en `STORE_PARTIAL_IMPORT`, avec un diagnostic
+par source. Les reprises respectent le délai fournisseur le plus long.
+L’absence de données n’est jamais remplacée par zéro. Les contrôles Apple
+Analytics ne bloquent plus l’import indépendant des retours TestFlight.
+
+### Activation après déploiement
+
+1. Revoir le plan Terraform : références SSM explicitement autorisées pour le
+   worker et deux alarmes pour la nouvelle file, sans changement de capacité
+   Redis/RDS/ECS. Aucune nouvelle variable obligatoire n’est ajoutée.
+2. Vérifier que le **rôle de tâche du worker**, différent de celui de l’API,
+   est autorisé par la fédération Google WIF et le compte de service Google.
+   Vérifier l’accès Play Reporting et au bucket de rapports. Une variable
+   renseignée ne prouve pas que ces accès fonctionnent.
+3. Déployer le worker puis l’API avec le même digest, puis l’admin. La CI copie
+   uniquement la liste autorisée des paramètres Stores de la définition API ;
+   les clés privées doivent être des références SSM. Une ancienne activation
+   présente seulement dans le template worker est supprimée, pas reconduite.
+4. Dans Admin → Stores, tester les connexions, puis importer une courte période
+   pour chaque source. Contrôler les jobs SQL, dates et diagnostics ; vérifier
+   `store-imports-v1` en Redis/CloudWatch si BullMQ est utilisé. Un worker sain
+   techniquement ne certifie pas les permissions Google/Apple.
+5. Demander explicitement les rapports Apple quotidiens ou historiques si
+   nécessaire et si la clé Apple a les droits requis. Les données restent
+   soumises aux délais, seuils et durées de conservation du fournisseur.
+6. Activer `STORE_SYNC_ENABLED` seulement après ces vérifications, puis observer
+   au moins un passage manuel et un passage planifié. Les tâches manuelles ne
+   nécessitent pas ce flag ; elles exigent une intégration active.
+
+Retour arrière : garder API et worker compatibles. Si l’ancien worker ne
+connaît pas la file Stores, remettre le repli API **avant** de le restaurer ;
+`BULLMQ_ENABLED` concerne aussi les autres domaines et doit être coordonné.
+Ne pas purger la file SQL ni les rapports importés. `STORE_SYNC_ENABLED=false`
+arrête seulement la création automatique, pas les tâches manuelles en attente.
+
+Références officielles : [metric sets Google](https://developers.google.com/play/developer/reporting/metricset-intro),
+[retours TestFlight](https://developer.apple.com/documentation/appstoreconnectapi/get-v1-apps-_id_-betafeedbackcrashsubmissions),
+[mesures Apple](https://developer.apple.com/documentation/appstoreconnectapi/get-v1-apps-_id_-perfpowermetrics),
+[territoires Apple](https://developer.apple.com/documentation/appstoreconnectapi/get-v2-appavailabilities-_id_-territoryavailabilities).
+
+Les historiques et opérations ci-dessous décrivent leur date d’exécution ;
+ils ne constituent pas une vérification des accès en production aujourd’hui.
+
 Le [Centre de supervision mobile](mobile-operations.md) étend désormais ce module côté backend : installations, politiques de versions, campagnes et monitoring. Les réponses aux avis exigent `STORE_REVIEW_REPLIES_ENABLED=true` et restent désactivées par défaut. La lecture Google des tracks nécessite l’opt-in `STORE_GOOGLE_TEMPORARY_EDITS_ENABLED=true` avec une identité dédiée. L’extension ajoute aussi le mode Google ADC et l’import optionnel Apple Sales and Trends ; voir le guide pour leurs limites et variables.
 
 Store Management est intégré au backend NestJS existant et à la page `/stores` de `zwanga-admin`. L’API utilise les comptes administratifs existants. Le module est **désactivé par défaut** ; aucun accès Google, Apple ou SMTP ne démarre tant que son activation et ses identifiants ne sont pas configurés.
@@ -15,12 +96,12 @@ Le code reste local, sans push ni déploiement. Le 5 novembre 2026, après autor
 | TypeORM et liste explicite des entités et migrations                | Entités enregistrées dans les registres existants, deux migrations réversibles                      |
 | PostgreSQL, tâches durables KYC/paiement avec baux et `SKIP LOCKED` | Même mécanisme de concurrence, file Store distincte ; pas de remplacement des traitements existants |
 | Redis partagé et `CacheService`                                     | Cache du dashboard pendant 120 secondes, nouvelle génération après un import                        |
-| Nest Schedule déjà installé                                         | Planificateur et processeur Store, sans infrastructure supplémentaire                               |
+| Nest Schedule et BullMQ existants                                   | Worker Stores séparé, avec repli cron API quand BullMQ est désactivé                                |
 | Next.js, RTK Query, renouvellement JWT et styles Admin              | Endpoints injectés dans `baseApi`, page intégrée au shell existant                                  |
 | Graphiques SVG existants                                            | Palette réutilisée ; courbe Store avec interruptions sur données manquantes                         |
 | Export Excel SpreadsheetML existant                                 | Même générateur `.xls`, pas de fichier faussement nommé `.xlsx`                                     |
 
-Le rectificatif architectural v1.1 privilégie la réutilisation des mécanismes opérationnels. BullMQ et Recharts, proposés dans la v1.0, n’ont donc pas été ajoutés. Redis reste le cache partagé ; PostgreSQL garantit la durabilité des tâches. Les seules nouvelles dépendances de production sont `pdf-lib` pour les synthèses PDF et `nodemailer` pour le transport SMTP optionnel.
+Le rectificatif architectural v1.1 utilisait uniquement les crons. Depuis le 9 décembre, les imports utilisent aussi le BullMQ existant, sans nouvelle dépendance. PostgreSQL garantit toujours la durabilité des tâches. Redis de cache et Redis des jobs restent séparés ; Recharts n’est pas ajouté.
 
 Le guide PostgreSQL a orienté les contraintes d’unicité, index, transactions courtes et baux. Le guide PDF a été appliqué à la pagination et au contrôle visuel d’un rapport de démonstration de deux pages.
 
@@ -326,7 +407,7 @@ disposer de l’affichage ; aucune donnée fictive n’est insérée dans la bas
 
 ## Synchronisation et conservation
 
-Cadences initiales : connexion toutes les six heures, avis chaque heure, catalogue toutes les deux heures, rapports et vitals chaque jour. Les cadences sont modifiables par intégration. Le planificateur passe chaque minute et le worker toutes les trente secondes.
+Cadences initiales : connexion toutes les six heures, avis chaque heure, catalogue toutes les deux heures, rapports et vitals chaque jour. Les cadences sont modifiables par intégration. Le planificateur et le processeur vérifient les échéances toutes les trente secondes ; ce réveil ne modifie pas les cadences métier.
 
 PostgreSQL impose une seule tâche active par application et flux. Les baux durent cinq minutes ; un traitement a un délai d’arrêt de deux minutes et des requêtes externes bornées. Les workers utilisent `SKIP LOCKED` et un identifiant de bail pour empêcher un ancien worker d’écrire après reprise. Google et Apple sont traités séparément.
 

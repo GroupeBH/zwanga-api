@@ -196,7 +196,7 @@ export class SmsDeliveryService implements OnModuleDestroy {
         ORDER BY "scheduledAt",id LIMIT 1 FOR UPDATE SKIP LOCKED`);
       if (!c) return;
       try {
-        await this.repository.actor(m, c.launchedById, 'sms.send');
+        await this.repository.sender(m, c);
       } catch {
         await m.query(
           `UPDATE sms_campaigns SET status='paused',"pauseReason"='PERMISSION_REVOKED',revision=revision+1,"updatedAt"=now() WHERE id=$1`,
@@ -229,13 +229,14 @@ export class SmsDeliveryService implements OnModuleDestroy {
   }
   async claim() {
     return this.repository.transaction(async (m) => {
+      // Un SMS d'agent (100 destinataires au plus) passe avant une longue campagne déjà commencée.
       const [c] =
-        await m.query(`SELECT id,"launchedById" FROM sms_campaigns c WHERE status='sending'
+        await m.query(`SELECT id,kind,"createdById","launchedById","organizationId" FROM sms_campaigns c WHERE status='sending'
         AND EXISTS(SELECT 1 FROM sms_campaign_recipients r WHERE r."campaignId"=c.id AND r.status='queued')
-        ORDER BY "startedAt",id LIMIT 1 FOR UPDATE SKIP LOCKED`);
+        ORDER BY kind='field' DESC,"startedAt",id LIMIT 1 FOR UPDATE SKIP LOCKED`);
       if (!c) return null;
       try {
-        await this.repository.actor(m, c.launchedById, 'sms.send');
+        await this.repository.sender(m, c);
       } catch {
         await m.query(
           `UPDATE sms_campaigns SET status='paused',"pauseReason"='PERMISSION_REVOKED',revision=revision+1,"updatedAt"=now() WHERE id=$1`,
@@ -325,7 +326,7 @@ export class SmsDeliveryService implements OnModuleDestroy {
           : await this.exclusion(m, r);
       if (!reason) {
         try {
-          await this.repository.actor(m, c.launchedById!, 'sms.send');
+          await this.repository.sender(m, c);
         } catch {
           reason = 'PERMISSION_REVOKED';
         }

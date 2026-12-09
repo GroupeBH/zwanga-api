@@ -17,4 +17,10 @@ export abstract class BookingCancellationRepository {
     bookingId: string,
     userId: string,
   ): Promise<CommittedBookingCancellation>;
+
+  /** Checks admin authority and persists notifications with the cancellation. */
+  abstract cancelAsAdminBeforePickup(
+    bookingId: string,
+    adminId: string,
+  ): Promise<CommittedBookingCancellation>;
 }

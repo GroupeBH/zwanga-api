@@ -18,6 +18,10 @@ export class FieldRequestsQuery {
   @IsOptional() @IsIn(['PENDING', 'APPROVED', 'REJECTED']) status?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100000) page?: number;
 }
+export class AdminFieldRequestsQuery extends FieldRequestsQuery {
+  @IsOptional() @IsUUID() requestId?: string;
+  @IsOptional() @Transform(trim) @IsString() @Length(1, 100) search?: string;
+}
 export class ReferralCandidatesQuery {
   @Transform(trim) @IsString() @Length(3, 100) search: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100000) page?: number;

@@ -12,6 +12,7 @@ import { ProfileNameServicesModule } from '../users/profile-name/profile-name-se
 import { BackgroundJobHandlers } from './jobs.handlers';
 import { AppUpdateJobsModule } from '../app-updates/app-update-jobs.module';
 import { OngoingTripExpiryModule } from '../trips/ongoing-expiry/ongoing-trip-expiry.module';
+import { StoreJobsModule } from '../store-management/store-jobs.module';
 
 // No AppModule, ScheduleModule, HTTP business controllers, gateways or financial crons.
 @Module({
@@ -35,6 +36,7 @@ import { OngoingTripExpiryModule } from '../trips/ongoing-expiry/ongoing-trip-ex
     ProfileNameServicesModule,
     AppUpdateJobsModule,
     OngoingTripExpiryModule,
+    StoreJobsModule,
   ],
   providers: [BackgroundJobHandlers, TransactionalNotificationsSubscriber],
 })

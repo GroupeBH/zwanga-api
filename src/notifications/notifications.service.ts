@@ -12,6 +12,7 @@ import { FirebaseDeliveryError } from './firebase-delivery-error';
 import { boundedFirebaseCredential } from './firebase-credential';
 import { recoverUnacknowledgedRides } from './recover-unacknowledged-ride';
 import { nativeAndroidDriverPush } from './native-android-driver-push';
+import { fieldRequestPushAllowed } from '../partners/field-request-notifications';
 import { ownPushClaim, heartbeatPushClaim, renewPushClaim, saveNotificationResult, isRetryPushClaim } from './notification-push-claim';
 import { claimTransactionalPushNotifications, URGENT_NOTIFICATION_TYPES } from './transactional-push-queue';
 import { retryPushBatch } from './retry-push-batch';
@@ -385,6 +386,10 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
     savedNotification: Notification,
     revalidate = false,
   ): Promise<string | null> {
+    if (!await fieldRequestPushAllowed(this.notificationRepository.manager, savedNotification)) {
+      await this.suppressCriticalNotification(savedNotification, 'FIELD_REQUEST_NO_LONGER_RELEVANT');
+      return null;
+    }
     if (savedNotification.data?.type === 'profile_name_review' &&
         !await isProfileNameReviewDeliverable(this.notificationRepository.manager, savedNotification)) {
       await this.suppressCriticalNotification(savedNotification, 'PROFILE_NAME_REVIEW_NO_LONGER_RELEVANT');
@@ -1674,6 +1679,8 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
           inactiveDriverStatuses: [UserStatus.SUSPENDED, UserStatus.INACTIVE],
         },
       );
+
+    query.andWhere(`(COALESCE(notification.data ->> 'type', '') <> 'field_request_created' OR EXISTS (SELECT 1 FROM users admin_viewer WHERE admin_viewer.id::text=:userId AND admin_viewer.role IN ('admin','super_admin') AND admin_viewer."isActive"=true AND admin_viewer.status='active'))`);
 
     if (scope === 'critical') {
       query

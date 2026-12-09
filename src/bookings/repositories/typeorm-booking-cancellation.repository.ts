@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Booking } from '../entities/booking.entity';
-import { cancelBookingBeforePickup } from '../cancel-booking';
+import { cancelBookingBeforePickup, cancelBookingAsAdminBeforePickup } from '../cancel-booking';
 import { releaseFirstTripSubsidyReservation } from '../booking-fare.policy';
 import { BookingCancellationRepository } from './booking-cancellation.repository';
 
@@ -19,6 +19,11 @@ export class TypeOrmBookingCancellationRepository extends BookingCancellationRep
       where: { id: bookingId },
       relations: ['passenger', 'trip', 'trip.driver'],
     });
+  }
+
+  cancelAsAdminBeforePickup(bookingId: string, adminId: string) {
+    return cancelBookingAsAdminBeforePickup(this.bookings, bookingId, adminId,
+      releaseFirstTripSubsidyReservation);
   }
 
   cancelBeforePickup(bookingId: string, userId: string) {

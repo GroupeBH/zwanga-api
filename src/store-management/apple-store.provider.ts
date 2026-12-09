@@ -5,6 +5,8 @@ import { StoreConfig } from './store.config';
 import { decodeReport, StoreHttp } from './store.http';
 import { normalizeReport, parseReport } from './store.reports';
 import { appleSalesPartition } from './apple-sales';
+import { appleCrashFeedback, appleTerritories } from './apple-diagnostics';
+import { sourceAvailable, sourceFailure } from './store-source-status';
 import {
   day,
   identifier,
@@ -43,8 +45,9 @@ export class AppleStoreProvider {
     path: string,
     signal: AbortSignal,
     params: Record<string, string | number> = {},
+    version: 'v1' | 'v2' = 'v1',
   ): AsyncGenerator<any> {
-    let url: string | undefined = `${API}${path}`;
+    let url: string | undefined = `https://api.appstoreconnect.apple.com/${version}${path}`;
     const expectedPath = new URL(url).pathname;
     const seen = new Set<string>();
     for (let page = 0; page < 20 && url; page++) {
@@ -76,9 +79,10 @@ export class AppleStoreProvider {
     path: string,
     signal: AbortSignal,
     params?: Record<string, string | number>,
+    version: 'v1' | 'v2' = 'v1',
   ) {
     const data: any[] = [];
-    for await (const page of this.pages(path, signal, params))
+    for await (const page of this.pages(path, signal, params, version))
       data.push(...page.data.map(r=>({...r, _included:page.included??[]})));
     return data;
   }
@@ -97,22 +101,11 @@ export class AppleStoreProvider {
         ['application_read', `/apps/${identifier(app)}`],
         ['reviews_read', `/apps/${identifier(app)}/customerReviews?limit=1`],
         ['versions_read', `/apps/${identifier(app)}/appStoreVersions?limit=1&filter[platform]=IOS`],
-        [
-          'analytics_read',
-          `/apps/${identifier(app)}/analyticsReportRequests?limit=1`,
-        ],
         ['builds_read', `/builds?filter[app]=${identifier(app)}&limit=1`],
       ]) {
         try {
           const response = await this.http.api(`${API}${path}`, this.auth.apple(), { signal });
           checks[name] = { available: true };
-          if (name === 'analytics_read') {
-            // A readable endpoint does not mean that report generation was requested.
-            const requests = list(object(response).data);
-            checks.analytics_reports_requested = requests.length
-              ? { available: true }
-              : { available: false, errorCode: 'APPLE_ANALYTICS_REQUEST_REQUIRED' };
-          }
         } catch (e) {
           checks[name] = {
             available: false,
@@ -120,6 +113,14 @@ export class AppleStoreProvider {
               e instanceof StoreProviderError ? e.code : 'CONNECTION_FAILED',
           };
         }
+      }
+      try {
+        const requests = await this.collect(`/apps/${identifier(app)}/analyticsReportRequests`, signal);
+        checks.analytics_read = { available: true };
+        checks.analytics_reports_requested = requests.some(r => r.attributes?.accessType === 'ONGOING' && !r.attributes?.stoppedDueToInactivity)
+          ? { available: true } : { available: false, errorCode: 'APPLE_ANALYTICS_REQUEST_REQUIRED' };
+      } catch (e) {
+        checks.analytics_read = { available: false, errorCode: e instanceof StoreProviderError ? e.code : 'CONNECTION_FAILED' };
       }
       yield { integrationCheck: checks };
       return;
@@ -136,7 +137,7 @@ export class AppleStoreProvider {
                 Accept:
                   'application/vnd.apple.xcode-metrics+json,application/json',
               },
-              params: { 'filter[platform]': 'IOS' },
+              params: { 'filter[platform]': 'iOS' },
             },
           ),
         );
@@ -160,20 +161,26 @@ export class AppleStoreProvider {
         };
       } catch (e) {
         if (!(e instanceof StoreProviderError)) throw e;
-        yield {
-          items: [
-            {
-              kind: 'report',
-              externalId: 'apple.power_performance.capability',
-              content: { state: 'unavailable', reason: e.code },
-            },
-          ],
-        };
+        if (signal.aborted) throw e;
+        yield sourceFailure('apple.power_performance', e);
       }
+      try { yield* appleCrashFeedback(app, range, (path, params) => this.pages(path, signal, params)); }
+      catch (e) { if (signal.aborted) throw e; yield sourceFailure('apple.beta_crashes.capability', e); }
     }
     if (task === 'reports' || task === 'vitals') {
-      if (task === 'reports' && this.config.value('STORE_APPLE_SALES_REPORTS_ENABLED') === 'true') yield* this.sales(app,range,signal);
-      yield* this.reports(app, task, range, signal, imported);
+      if (task === 'reports' && this.config.value('STORE_APPLE_SALES_REPORTS_ENABLED') === 'true') {
+        try {
+          yield* this.sales(app,range,signal);
+          // Completion is distinct from the individual daily report's availability.
+          yield { items: [{ kind: 'performance', externalId: 'apple.sales.capability', content: { category: 'capability', state: 'completed' } }] };
+        }
+        catch (e) { if (signal.aborted) throw e; yield sourceFailure('apple.sales.capability', e); }
+      }
+      try {
+        yield* this.reports(app, task, range, signal, imported);
+        if (task === 'vitals') yield sourceAvailable('apple.crash_analytics.capability');
+      }
+      catch (e) { if (task !== 'vitals' || signal.aborted) throw e; yield sourceFailure('apple.crash_analytics.capability', e); }
       return;
     }
     if (task === 'catalog') {
@@ -194,6 +201,17 @@ export class AppleStoreProvider {
       const builds = await this.collect('/builds', signal, {
         'filter[app]': app,
       });
+      let territories: ReturnType<typeof appleTerritories> | null = null;
+      try {
+        const availability = object(object(await this.http.api(`${API}/apps/${identifier(app)}/appAvailabilityV2`, this.auth.apple(), { signal })).data);
+        territories = appleTerritories(await this.collect(`/appAvailabilities/${identifier(textValue(availability.id, 256))}/territoryAvailabilities`, signal, {}, 'v2'));
+        yield sourceAvailable('apple.territories.capability');
+      } catch (e) {
+        if (signal.aborted) throw e;
+        // Optional enrichment must not block the existing verified release/build
+        // catalog or its update announcements; expose its own diagnostic instead.
+        yield { items: sourceFailure('apple.territories.capability', e).items };
+      }
       yield {
         replaceKinds: ['app', 'release', 'build'],
         items: [
@@ -221,7 +239,8 @@ export class AppleStoreProvider {
               buildId:r.relationships?.build?.data?.id??null,
               buildVersion:r._included?.find(i=>i.type==='builds'&&i.id===r.relationships?.build?.data?.id)?.attributes?.version??null,
               phasedReleaseState:r._included?.find(i=>i.type==='appStoreVersionPhasedReleases'&&i.id===r.relationships?.appStoreVersionPhasedRelease?.data?.id)?.attributes?.phasedReleaseState??null,
-              territoryAvailability:null,
+              territoryAvailability:territories,
+              territoryAvailabilityScope: 'app_current',
             },
           })),
           ...builds.map((b) => ({
@@ -335,14 +354,14 @@ export class AppleStoreProvider {
     };
   }
 
-  async requestAnalytics(app: string, signal: AbortSignal) {
+  async requestAnalytics(app: string, signal: AbortSignal, accessType: 'ONGOING' | 'ONE_TIME_SNAPSHOT' = 'ONGOING') {
     const existing = await this.collect(
       `/apps/${identifier(app)}/analyticsReportRequests`,
       signal,
     );
     const active = existing.find(
       (r) =>
-        r.attributes?.accessType === 'ONGOING' &&
+        r.attributes?.accessType === accessType &&
         !r.attributes?.stoppedDueToInactivity,
     );
     if (active) return;
@@ -352,7 +371,7 @@ export class AppleStoreProvider {
       data: {
         data: {
           type: 'analyticsReportRequests',
-          attributes: { accessType: 'ONGOING' },
+          attributes: { accessType },
           relationships: { app: { data: { type: 'apps', id: app } } },
         },
       },
@@ -365,7 +384,7 @@ export class AppleStoreProvider {
       yield {items:[{kind:'report',externalId:'sales-summary-capability',content:{source:'Sales and Trends',state:'unavailable',errorCode:'APPLE_VENDOR_REQUIRED'}}]}; return;
     }
     const days=Math.floor((Date.parse(range.to)-Date.parse(range.from))/86400000)+1;
-    if (days>31) throw new StoreProviderError('SALES_REPORT_MAX_31_DAYS');
+    if (days>93) throw new StoreProviderError('SALES_REPORT_MAX_93_DAYS');
     for (let offset=0;offset<days;offset++) {
       const date=day(new Date(Date.parse(range.from)+offset*86400000));
       try {

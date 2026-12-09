@@ -6,6 +6,23 @@ historique du cache, du tracking et des OTP n'est pas remplacé.
 
 ## Périmètre livré
 
+### Imports Google Play et App Store Connect (9 décembre 2026)
+
+La file `store-imports-v1` réveille toutes les 30 secondes le planificateur et le
+processeur Stores. `StoreJobsModule` ne charge ni contrôleurs ni cron ; le repli
+`StoreScheduler` de l’API ne tourne que lorsque BullMQ est désactivé. Les baux,
+intentions, autorisations d’écriture et limites restent dans les services SQL
+existants. Les erreurs partielles sont détaillées dans les jobs/records Stores,
+distincts des compteurs techniques de réveil BullMQ.
+
+Les paramètres `STORE_*` nécessaires sont explicitement autorisés dans la tâche
+worker ; la CI reprend uniquement cette liste depuis la définition API. Avant
+activation, confirmer les permissions WIF du **rôle worker**, l’accès Google Play
+Reporting/GCS et les permissions Apple. Aucun nouveau flag ni service facturable
+de calcul n’est introduit ; deux alarmes CloudWatch supplémentaires sont prévues
+quand les workers sont actifs. Les alertes et la purge Stores restent côté API.
+Voir [les données, limites et étapes d’activation](../store-management.md).
+
 ### Reprise de l'arbitrage KYC Didit (7 décembre 2026)
 
 `kyc-review-sync-v1` réveille chaque minute les décisions admin non confirmées.

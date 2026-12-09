@@ -20,6 +20,9 @@ export interface SmsCampaignRow {
   launchedById: string | null;
   expectedRecipients: number;
   scheduledAt: Date | null;
+  /** field : SMS d'un agent terrain à ses filleuls, rattaché à son espace. */
+  kind: 'admin' | 'field';
+  organizationId: string | null;
   [key: string]: any;
 }
 export const fingerprint = (value: unknown): string =>
@@ -67,6 +70,38 @@ export class SmsRepository {
         403,
       );
     return user;
+  }
+  /**
+   * Qui autorise encore l'envoi d'une campagne : l'administrateur qui l'a lancée, ou, pour un SMS
+   * d'agent terrain, l'agent lui-même, toujours membre actif d'un espace terrain actif.
+   */
+  async sender(
+    m: EntityManager,
+    c: Pick<
+      SmsCampaignRow,
+      'kind' | 'createdById' | 'launchedById' | 'organizationId'
+    >,
+  ): Promise<void> {
+    if (c.kind !== 'field') {
+      await this.actor(m, c.launchedById as string, 'sms.send');
+      return;
+    }
+    const [agent] = await m.query<unknown[]>(
+      `SELECT 1 FROM partner_members pm
+      JOIN partner_organizations o ON o.id=pm."organizationId"
+      JOIN users u ON u.id=pm."userId"
+      WHERE pm."userId"=$1 AND pm."organizationId"=$2 AND pm.status='ACTIVE'
+      AND pm.role IN ('ORG_ADMIN','FIELD_SUPERVISOR','FIELD_AGENT') AND o.status='ACTIVE'
+      AND o."partnerTypes" @> '[{"type":"FIELD_MARKETING","status":"ACTIVE"}]'::jsonb
+      AND u."isActive" AND u."deletedAt" IS NULL AND u.status NOT IN ('inactive','suspended')`,
+      [c.createdById, c.organizationId],
+    );
+    if (!agent)
+      smsError(
+        'SMS_FORBIDDEN',
+        'Vous ne disposez pas de cette autorisation.',
+        403,
+      );
   }
   async lock(
     m: EntityManager,

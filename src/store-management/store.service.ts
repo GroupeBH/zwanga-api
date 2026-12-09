@@ -50,6 +50,7 @@ export class StoreService {
     return {
       enabled: this.config.enabled,
       scheduled: this.config.scheduled,
+      executor: this.config.value('BULLMQ_ENABLED') === 'true' ? 'bullmq' : 'api_cron',
       permissions,
       features: {
         reviewReplies:
@@ -273,10 +274,11 @@ export class StoreService {
       );
     return this.enqueue(actorId, job.platform, job.task, requestId, job.input);
   }
-  requestAnalytics(actorId: string, requestId: string) {
+  requestAnalytics(actorId: string, requestId: string, accessType: 'ONGOING' | 'ONE_TIME_SNAPSHOT' = 'ONGOING') {
     return this.enqueue(actorId, 'apple', 'analytics_request', requestId, {
       from: '1970-01-01',
       to: '1970-01-01',
+      accessType,
     });
   }
   metricCatalog() {
@@ -419,7 +421,7 @@ export class StoreService {
         order: { platform: 'ASC' },
       });
     const generation = revisions.map((r) => r.updatedAt.getTime()).join(':');
-    const key = `store:dashboard:v2:${generation}:${this.config.appId('google')}:${this.config.appId('apple')}:${range.from}:${range.to}:${query.platform ?? ''}:${query.country ?? ''}:${query.version ?? ''}`;
+    const key = `store:dashboard:v3:${generation}:${this.config.appId('google')}:${this.config.appId('apple')}:${range.from}:${range.to}:${query.platform ?? ''}:${query.country ?? ''}:${query.version ?? ''}`;
     const cached = await this.cache.get<unknown>(key);
     if (cached) return cached;
     const seriesQuery = this.repository.db
@@ -438,6 +440,9 @@ export class StoreService {
       "(m.platform<>'google' OR m.dataset NOT LIKE 'installs%' OR m.dataset=:installDataset)",
       { installDataset: query.version ? 'installs_app_version' : 'installs' },
     );
+    seriesQuery.andWhere(query.version
+      ? "(m.platform<>'google' OR m.dataset NOT LIKE '%MetricSet')"
+      : "(m.platform<>'google' OR m.dataset NOT LIKE '%MetricSet_by_version')");
     if (query.country)
       seriesQuery.andWhere("m.dimension::jsonb->>'country'=:country", {
         country: query.country,

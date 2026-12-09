@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { IsolatedPostgres } from '../../test/isolated-postgres';
 import { CanonicalPhoneIdentity1780000119000 } from '../database/migrations/1780000119000-CanonicalPhoneIdentity';
 import { SmsMarketing1780000149000 } from '../database/migrations/1780000149000-SmsMarketing';
+import { FieldReferralSms1780000161000 } from '../database/migrations/1780000161000-FieldReferralSms';
 import { SmsRepository } from './sms.repository';
 import { SmsMarketingConfig } from './sms.config';
 import { SmsAudienceService } from './sms.audience';
@@ -108,12 +109,15 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       CREATE TABLE trips(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"driverId" uuid,status text);
       CREATE TABLE bookings(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"passengerId" uuid,"tripId" uuid,status text);
       CREATE TABLE subscriptions(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"userId" uuid,status text,"startDate" timestamptz,"endDate" timestamptz);
-      CREATE TABLE kyc_documents(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"userId" uuid,status text,"createdAt" timestamptz DEFAULT now());`);
+      CREATE TABLE kyc_documents(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"userId" uuid,status text,"createdAt" timestamptz DEFAULT now());
+      CREATE TABLE partner_organizations(id uuid PRIMARY KEY);`);
       const q = db.createQueryRunner();
       await new CanonicalPhoneIdentity1780000119000().up(q);
       // Permit synthetic legacy invalid/duplicate identities only in this disposable fixture.
       await db.query('ALTER TABLE users DISABLE TRIGGER USER');
       await migration.up(q);
+      // Schéma déployé : campagnes d'administration et SMS d'agents terrain partagent la file.
+      await new FieldReferralSms1780000161000().up(q);
       await q.release();
       config = new SmsMarketingConfig(
         new ConfigService({
@@ -216,12 +220,20 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     });
     it('runs a reversible schema migration', async () => {
       const q = db.createQueryRunner();
+      const field = new FieldReferralSms1780000161000();
+      await field.down(q);
       await migration.down(q);
       await migration.up(q);
+      await field.up(q);
       await q.release();
       expect(
         (await db.query("SELECT to_regclass('sms_campaigns') name"))[0].name,
       ).toBe('sms_campaigns');
+      expect(
+        await db.query(
+          `SELECT column_name FROM information_schema.columns WHERE table_name='sms_campaigns' AND column_name IN ('kind','organizationId') ORDER BY 1`,
+        ),
+      ).toEqual([{ column_name: 'kind' }, { column_name: 'organizationId' }]);
     });
     it('estimates only public active accounts and returns no personal data', async () => {
       const result = await campaigns.estimate(actor, {

@@ -1136,10 +1136,9 @@ export class AdminService {
 
   async cancelBooking(bookingId: string, adminId: string) {
     await this.ensureAdmin(adminId, 'Only admins can cancel bookings');
-    const booking = await this.findBookingOrFail(bookingId);
 
     this.logger.warn(`Admin ${adminId} cancelling booking ${bookingId}`);
-    await this.bookingsService.cancel(bookingId, booking.passengerId);
+    await this.bookingsService.cancelAsAdmin(bookingId, adminId);
 
     const updated = await this.findBookingOrFail(bookingId);
     return this.sanitizeBooking(updated);

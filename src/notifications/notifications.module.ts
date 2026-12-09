@@ -1,3 +1,5 @@
+import { AdminWebPushController } from './admin-web-push.controller';
+import { AdminWebPushService } from './admin-web-push.service';
 import { Module } from '@nestjs/common';
 import { NotificationService } from './notifications.service';
 import { NotificationsController } from './notifications.controller';
@@ -19,9 +21,10 @@ import { RideAlertChanges } from './ride-alert-changes';
     ConfigModule,
     TypeOrmModule.forFeature([Trip, Booking, User, Notification, TripRequest]),
   ],
-  controllers: [NotificationsController],
+  controllers: [NotificationsController, AdminWebPushController],
   providers: [
     NotificationService,
+    AdminWebPushService,
     RideAlertRealtime,
     RideAlertChanges,
     TripAvailabilityNotificationService,

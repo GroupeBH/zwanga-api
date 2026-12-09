@@ -4,7 +4,6 @@ import {
   Logger,
   OnModuleDestroy,
 } from '@nestjs/common';
-import { Cron } from '@nestjs/schedule';
 import { StoreConfig } from './store.config';
 import { StoreRepository } from './store.repository';
 import { GooglePlayProvider } from './google-play.provider';
@@ -22,7 +21,7 @@ import {
   StoreIntegration,
   StoreReviewWorkflow,
 } from './store-operations.entities';
-import { STORE_CADENCES } from './store-operations.service';
+import { STORE_CADENCES } from './store-cadences';
 import { StoreAccess } from './store.permissions';
 
 @Injectable()
@@ -38,7 +37,6 @@ export class StoreWorker implements OnModuleDestroy {
     private readonly access: StoreAccess,
   ) {}
 
-  @Cron('0 * * * * *', { timeZone: 'UTC', waitForCompletion: true })
   async schedule() {
     if (!this.config.scheduled || this.stopping) return;
     const to = day();
@@ -81,7 +79,6 @@ export class StoreWorker implements OnModuleDestroy {
     }
   }
 
-  @Cron('*/30 * * * * *', { waitForCompletion: true })
   async tick() {
     if (!this.config.enabled || this.stopping) return;
     // Separate promises: a Google failure must not prevent Apple work or vice versa.
@@ -193,7 +190,7 @@ export class StoreWorker implements OnModuleDestroy {
         )
           throw new StoreProviderError('INTEGRATION_PERMISSION_REVOKED');
         externalWriteStarted = true;
-        await this.apple.requestAnalytics(job.appId, signal);
+        await this.apple.requestAnalytics(job.appId, signal, job.input.accessType);
       } else {
         const known =
           job.platform === 'apple'
@@ -229,10 +226,12 @@ export class StoreWorker implements OnModuleDestroy {
                 signal,
                 new Set(known.map((r) => r.externalId)),
               );
+        const sourceErrors: NonNullable<import('./store.types').StoreBatch['sourceError']>[] = [];
         for await (const batch of batches) {
           if (signal.aborted)
             throw new StoreProviderError('SYNC_DEADLINE_EXCEEDED', true);
           await this.repository.apply(job, batch);
+          if (batch.sourceError) sourceErrors.push(batch.sourceError);
           if (
             batch.integrationCheck &&
             Object.values(batch.integrationCheck).some(
@@ -241,6 +240,7 @@ export class StoreWorker implements OnModuleDestroy {
           )
             throw new StoreProviderError('CONNECTION_CAPABILITY_FAILED');
         }
+        if (sourceErrors.length) throw new StoreProviderError('STORE_PARTIAL_IMPORT', sourceErrors.some(e => e.retryable), Math.max(...sourceErrors.map(e => e.retryAfterSeconds ?? 0)));
       }
     } catch (failure) {
       error =

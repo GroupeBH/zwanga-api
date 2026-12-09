@@ -1,5 +1,73 @@
 # Journal des changements techniques
 
+## 2026-12-09 — Données Stores, performances Google et retours de crash Apple
+
+- Google : six familles Android Vitals, globales et par build, pagination et
+  validation avant remplacement journalier ; taux globaux et par version jamais
+  additionnés dans dashboard/alertes. Sources en erreur isolées et reprises bornées.
+- Apple : métadonnées techniques des signalements TestFlight, disponibilité par
+  territoire, demande historique explicite ; génération quotidienne vérifiée
+  séparément. Les emails, identités, commentaires et journaux bruts restent exclus.
+- Admin : pays, filtre TestFlight, mesures Apple par version/appareil/percentile,
+  disponibilité actuelle par territoire, import historique et diagnostics partiels.
+  Styles existants conservés, aucune feuille CSS modifiée.
+- BullMQ : `store-imports-v1`, module de services séparé et repli cron API ; même
+  durabilité SQL et autorisations. Configuration worker/CI et alarmes préparées,
+  sans activation `.env`/SSM, migration, apply ou déploiement.
+- Vérifications : TypeScript backend et admin ; 189 tests backend/worker réussis
+  (dont PostgreSQL 18 jetable), 8 tests BullMQ sur Redis jetable, 21 tests admin
+  et 14 tests CI/infrastructure. `terraform fmt -check` sur les deux fichiers
+  modifiés et garde documentaire infrastructure réussis. Aucun appel réel
+  Google/Apple, aucune recette navigateur connectée ni validation AWS dans ce lot.
+- Guide : [Store Management](store-management.md), avec préconditions Google WIF
+  du rôle worker, permissions Apple, ordre de déploiement et limites de données.
+
+## 2026-12-09 — Retrait admin d’une réservation et recherche/export des rapports terrain
+
+- Réservations : `PUT /admin/bookings/:bookingId/cancel` utilise désormais l’identité réelle de l’admin, sans se faire passer pour le passager. L’état devient `cancelled` ; aucun effacement de l’historique. La fiche trajet de `zwanga-admin` propose « Retirer » avec confirmation.
+- Garde-fous : rôle ADMIN/SUPER_ADMIN et compte disponible revérifiés dans la commande ; états autorisés `pending`/`accepted`, aucune déclaration d’embarquement ou de dépose. Ordre de verrouillage trajet puis réservation. Une annulation ne doit pas arrêter la course des autres passagers. Les traitements existants de places, cache et remboursement en jetons sont conservés ; cette action ne garantit pas un remboursement externe immédiat.
+- Notifications : deux événements durables `booking_status`, destinés au conducteur et au passager, enregistrés dans la même transaction que l’annulation. Ils indiquent explicitement une décision admin. Clés d’événement stables, aucune dépendance à un jeton push présent au moment du retrait ; transport et reprises assurés après commit par l’outbox existante. Un échec d’écriture des notifications annule la transaction. Aucun envoi réel effectué pendant la recette.
+- Rapports terrain : `GET /partners/admin/organizations/:id/field/reports` accepte `search` (nom/prénom de l’agent), `createdFrom`, `createdTo`, `filter=all|modified`, `page`, `limit` (maximum 100). Filtres SQL avant pagination ; dates de création inclusives par journée à Kinshasa, distinctes de la journée décrite par le rapport. Réponse `{ items, total, page, limit }`, avec `agentName`.
+- PDF : `GET /partners/admin/organizations/:id/field/reports/:reportId/pdf`, réservé aux admins, limité à l’équipe demandée, réponse privée sans cache. Export de la version actuelle : agent, dates, zone, contacts, résumé, difficultés, référence, pagination. Les versions précédentes restent dans l’historique admin. Texte long réparti sur plusieurs pages ; caractères non représentables signalés dans le document.
+- Interface admin : recherche, bornes de création, pagination et bouton « Télécharger PDF », avec conservation de l’historique des modifications et des styles existants.
+- Vérifications locales : 157 tests ciblés réservations/admin, 29 tests PostgreSQL d’annulation, 11 tests filtres/PDF, 11 tests PostgreSQL/HTTP des rapports, 18 tests admin, soit 226 tests réussis. Vérification TypeScript backend et admin réussie. PDF synthétiques d’une et trois pages contrôlés visuellement ; aucune donnée utilisateur utilisée pour les aperçus.
+- Déploiement : backend avant admin ; pas de nouvelle variable d’environnement ni de migration propre à ce lot. Les rapports requièrent toutefois la migration `1780000162000-FieldReportRevisions` du lot déjà présent localement. Aucun commit, déploiement, paiement ni notification réelle.
+
+## 2026-12-09 — Historique des modifications des rapports terrain
+
+- Demande : dans le portail partenaire, l'agent terrain voit d'abord ses rapports déjà envoyés et peut les modifier. Il ne voit que la dernière version, avec sa date de modification ; les admins Zwanga voient chaque version. Choix du porteur du projet : modification du backend et de zwanga-admin approuvée pour cette fonctionnalité uniquement, délai de modification de 7 jours.
+- Routes déplacées de `partners.controller.ts` / `partners.service.ts` vers `src/partners/field-reports.*`, chemins inchangés :
+  - `GET /partners/organizations/:id/field/reports` : les 60 derniers rapports de l'agent. `ORG_ADMIN` et `FIELD_SUPERVISOR` reçoivent en plus les 60 derniers de l'équipe, sans que ceux-ci évincent les leurs. Lecture permise si l'organisation est suspendue ou fermée.
+  - `POST` sur le même chemin (10 par minute) : crée ou modifie le rapport du jour donné, toujours au nom de l'agent connecté. Exige une organisation active. Corps inchangé : `reportDate`, `contactsCount`, `zone`, `summary`, `obstacles`.
+  - Nouveau : `GET /partners/admin/organizations/:id/field/reports/:reportId/revisions` (ADMIN, SUPER_ADMIN) renvoie `{ report, items }`, toutes les versions de la plus récente à la plus ancienne, ou 404 `Rapport inconnu`. La liste admin (100 rapports) ajoute `revisionCount`.
+- Réponse côté agent : champs existants plus `createdAt`, `modifiedAt` et `editableUntil` (date du rapport + 7 jours). `modifiedAt` vaut `updatedAt` dès qu'il existe une deuxième version, ou, pour un rapport antérieur, si `updatedAt` dépasse `createdAt` de plus d'une minute ; sinon `null`. Le nombre de versions n'est pas envoyé à l'agent.
+- Règles d'écriture : une date future ou invalide donne 400. Au-delà de 7 jours après la date du rapport (heure de Kinshasa), le POST renvoie 409 « Le délai de 7 jours pour ce rapport est dépassé… », que ce soit un envoi en retard ou une modification. Un résumé de moins de 10 caractères donne 400. Un envoi identique à la version actuelle ne crée pas de version et ne change pas `updatedAt`. Les versions sont numérotées sous verrou consultatif par agent et par jour, puis `SELECT … FOR UPDATE`, sans trou ni doublon en cas d'envois simultanés.
+- Migration `1780000162000-FieldReportRevisions`, additive et réversible :
+  - colonne `partner_field_daily_reports."revisionCount"` (1 par défaut) ;
+  - table `partner_field_report_revisions` (`reportId`, `revision` unique par rapport, contenu complet, `createdAt`), supprimée en cascade avec le rapport ;
+  - chaque rapport existant devient sa version 1, datée de son `updatedAt`. Les modifications faites avant cette migration ne sont pas reconstituées.
+- Vérifications :
+  - compilation (`tsconfig.build.json`) ;
+  - `src/partners/field-reports.postgres.spec.ts`, 8 tests sur PostgreSQL 18 jetable : versions et masquage du compteur côté agent, envoi identique, 5 envois simultanés numérotés 1 à 5, délai de 7 jours, confidentialité entre agents, vue superviseur, routes admin 403/401/404, `agentId` forgé refusé, organisation suspendue, reprise et retour arrière de la migration ;
+  - suites `src/partners`, `src/sms-marketing`, `src/admin/remaining-performance` : 355 tests réussis, 7 ignorés ;
+  - lint propre sur les nouveaux fichiers.
+- Limites : migration non appliquée, ni en local ni en production. À déployer avant le portail et zwanga-admin. Sans ce déploiement, le portail fonctionne mais affiche « Enregistré » au lieu de « Modifié », sans date de modification, et une modification écrase l'ancienne version sans trace ; zwanga-admin n'affiche aucun historique. Aucun commit ni déploiement.
+
+## 2026-12-09 — SMS des agents terrain à leurs filleuls
+
+- Demande : depuis le portail partenaire, un agent terrain envoie un SMS à un groupe de filleuls qu'il a sélectionnés. Choix du porteur du projet : SMS envoyés par Zwanga (son nom d'expéditeur, la chaîne SMS marketing existante, les numéros ne sont jamais montrés à l'agent). Modification du backend approuvée pour cette fonctionnalité uniquement ; la route `field/referrals` n'est pas modifiée.
+- Routes (`src/partners/field-sms.*`), réservées aux membres terrain (`ORG_ADMIN`, `FIELD_SUPERVISOR`, `FIELD_AGENT`) d'une organisation où `FIELD_MARKETING` est actif, et à leurs propres filleuls directs :
+  - `GET /partners/organizations/:id/field/sms` (30 par minute) : activation, fenêtre d'envoi, quota du jour, préfixe, exemple de lien de désinscription, cinq derniers envois ;
+  - `POST` sur le même chemin (6 par minute, réponse 201) : `requestId` (UUID v4), `referralIds` (1 à 100, sans doublon), `message` (1 à 320 caractères). L'envoi exige une organisation active.
+- Texte reçu : « Prénom (agent Zwanga) : » + message + lien « Stop SMS » existant. `{prenom}` est remplacé par le prénom du filleul ; les accents absents de l'alphabet GSM sont simplifiés dans les noms. Refusés : les liens (`SMS_LINKS_FORBIDDEN`), toute autre accolade (`SMS_UNKNOWN_PLACEHOLDER`), plus de deux SMS par filleul (`SMS_MESSAGE_TOO_LONG`).
+- Exclusions, comptées par motif et jamais détaillées par personne : compte inactif, sans numéro, numéro invalide ou non vérifié, désinscrit, déjà contacté (SMS en file, ou envoyé depuis moins de `SMS_MARKETING_FREQUENCY_CAP_DAYS` jours ; plafond commun avec les campagnes admin), n'est plus filleul, numéro en double. Aucun numéro dans les réponses ni dans l'audit `field_send`.
+- Quotas et rejeu : 100 destinataires par envoi ; `SMS_MARKETING_FIELD_DAILY_LIMIT` destinataires par agent et par jour (heure de Kinshasa), 100 par défaut, de 1 à 5 000 (hors bornes : `SMS_NOT_CONFIGURED`) ; dépassement : 429 `SMS_FIELD_DAILY_LIMIT`. Un même `requestId` renvoie la réponse initiale (`replayed: true`) ; avec un autre contenu : 409 `SMS_IDEMPOTENCY_CONFLICT`. Verrou consultatif par agent.
+- Livraison : campagne `kind='field'` créée directement en `sending`, destinataires figés comme une campagne admin. Même fenêtre 08:00–20:00, même budget, même transport ; les envois terrain passent avant les campagnes admin. Avant chaque SMS, le worker revérifie l'agent (membre, organisation, `FIELD_MARKETING` et compte actifs) à la place de la permission admin `sms.send` ; sinon la campagne passe en pause (`PERMISSION_REVOKED`). Ces envois figurent dans la liste admin des campagnes (« Agent terrain · … ») et peuvent y être annulés ; leur duplication est refusée (409 `SMS_INVALID_STATE`).
+- Rien ne part tant que `SMS_MARKETING_ENABLED` n'est pas activé et le fournisseur configuré : 503 `SMS_DISABLED` ou `SMS_NOT_CONFIGURED`, que le portail explique.
+- Migration `1780000161000-FieldReferralSms` (additive, réversible) : `sms_campaigns.kind` (`admin` par défaut), `organizationId` (obligatoire pour `field`, interdit sinon) et index partiel des envois terrain par agent.
+- Vérifications : compilation (`tsconfig.build.json`) ; `src/partners/field-sms.postgres.spec.ts`, 14 tests sur PostgreSQL 18 jetable (classement et confidentialité, rejeu, quota, messages refusés, limite de deux SMS, activation, priorité de livraison, duplication refusée, pause après le départ de l'agent, HTTP 401/400/403/201) ; suites SMS et partenaires : 348 tests réussis ; lint de production propre. Un échec isolé lors d'une exécution complète ne s'est pas reproduit.
+- Limites : aucun SMS réel envoyé (fournisseur désactivé) ; migration non appliquée, ni en local ni en production ; aucun commit ni déploiement.
+
 ## 2026-12-06 — Expiration automatique des trajets courts bloqués en cours
 
 - Règle confirmée : `ongoing`, distance routière strictement inférieure à 30 km,

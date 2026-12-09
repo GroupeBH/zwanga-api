@@ -817,8 +817,8 @@ export class AdminController {
   @Auth()
   @Roles(UserRole.ADMIN)
   @SensitiveThrottle(10, 60000)
-  @ApiOperation({ summary: 'Cancel a booking as admin' })
-  async cancelBooking(@Request() req, @Param('bookingId') bookingId: string) {
+  @ApiOperation({ summary: 'Retirer une réservation avant embarquement et notifier les deux parties' })
+  async cancelBooking(@Request() req: AuthenticatedAdminRequest, @Param('bookingId', ParseUUIDPipe) bookingId: string) {
     return this.adminService.cancelBooking(bookingId, req.user.userId);
   }
 

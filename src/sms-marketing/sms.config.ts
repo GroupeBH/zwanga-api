@@ -33,6 +33,10 @@ export class SmsMarketingConfig {
   get credits() {
     return this.number('CREDITS_PER_SEGMENT', 1, 1000);
   }
+  /** Destinataires par agent terrain et par jour (Kinshasa), envois en attente compris. */
+  get fieldDailyLimit() {
+    return this.number('FIELD_DAILY_LIMIT', 100, 5000);
+  }
   get pauseAfter() {
     return this.number('PAUSE_AFTER_FAILURES', 20, 100);
   }
