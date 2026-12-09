@@ -4,7 +4,7 @@ import { gzipSync } from 'node:zlib';
 import { StoreAuth } from '../store-management/store.auth';
 import { StoreConfig } from '../store-management/store.config';
 import { AppleStoreProvider } from '../store-management/apple-store.provider';
-import { StoreProviderError } from '../store-management/store.types';
+import { StoreItem, StoreProviderError } from '../store-management/store.types';
 
 describe('Mobile provider additions, without any external requests', () => {
   afterEach(() => jest.restoreAllMocks());
@@ -28,60 +28,73 @@ describe('Mobile provider additions, without any external requests', () => {
     );
   });
   it('associates Apple builds and phased releases without inventing territory availability', async () => {
-    const api = jest.fn(async (url: string) =>
-      url.endsWith('/appStoreVersions')
-        ? {
-            data: [
-              {
-                id: 'version',
-                attributes: {
-                  versionString: '2.0',
-                  appStoreState: 'READY_FOR_DISTRIBUTION',
-                },
-                relationships: {
-                  build: { data: { id: 'build' } },
-                  appStoreVersionPhasedRelease: { data: { id: 'phase' } },
-                },
+    const api = jest.fn(async (url: string) => {
+      if (url.endsWith('/appStoreVersions'))
+        return {
+          data: [
+            {
+              id: 'version',
+              attributes: {
+                versionString: '2.0',
+                appStoreState: 'READY_FOR_DISTRIBUTION',
               },
-            ],
-            included: [
-              { type: 'builds', id: 'build', attributes: { version: '200' } },
-              {
-                type: 'appStoreVersionPhasedReleases',
-                id: 'phase',
-                attributes: { phasedReleaseState: 'ACTIVE' },
-              },
-            ],
-          }
-        : url.endsWith('/builds')
-          ? { data: [] }
-          : {
-              data: {
-                id: '6756211830',
-                attributes: { bundleId: 'com.biso.zwanga' },
+              relationships: {
+                build: { data: { id: 'build' } },
+                appStoreVersionPhasedRelease: { data: { id: 'phase' } },
               },
             },
-    );
+          ],
+          included: [
+            { type: 'builds', id: 'build', attributes: { version: '200' } },
+            {
+              type: 'appStoreVersionPhasedReleases',
+              id: 'phase',
+              attributes: { phasedReleaseState: 'ACTIVE' },
+            },
+          ],
+        };
+      if (url.endsWith('/builds') || url.endsWith('/betaGroups'))
+        return { data: [] };
+      if (url.endsWith('/appAvailabilityV2'))
+        throw new StoreProviderError('PROVIDER_PERMISSION_DENIED');
+      if (url.endsWith('/apps/6756211830'))
+        return {
+          data: {
+            id: '6756211830',
+            attributes: { bundleId: 'com.biso.zwanga' },
+          },
+        };
+      throw new Error('Unexpected Apple fixture request');
+    });
     const provider = new AppleStoreProvider(
       { apple: () => 'mock' } as any,
       { api } as any,
       new StoreConfig(new ConfigService({})),
     );
-    const result = await provider
-      .sync(
-        '6756211830',
-        'catalog',
-        { from: '2026-11-01', to: '2026-11-01' },
-        AbortSignal.timeout(1000),
-        new Set(),
-      )
-      .next();
-    expect(
-      result.value.items.find((x) => x.kind === 'release').content,
-    ).toMatchObject({
+    // Catalog sync also yields capability diagnostics. Consume the whole stream
+    // instead of assuming that the first batch contains releases.
+    const items: StoreItem[] = [];
+    for await (const batch of provider.sync(
+      '6756211830',
+      'catalog',
+      { from: '2026-11-01', to: '2026-11-01' },
+      AbortSignal.timeout(1000),
+      new Set(),
+    ))
+      items.push(...(batch.items ?? []));
+    const releases = items.filter((x) => x.kind === 'release');
+    expect(releases).toHaveLength(1);
+    expect(releases[0].content).toMatchObject({
       buildVersion: '200',
       phasedReleaseState: 'ACTIVE',
       territoryAvailability: null,
+    });
+    expect(
+      items.find((x) => x.externalId === 'apple.territories.capability')
+        ?.content,
+    ).toMatchObject({
+      state: 'unavailable',
+      errorCode: 'PROVIDER_PERMISSION_DENIED',
     });
   });
   it('decodes a Sales and Trends gzip and keeps unavailable days explicit', async () => {

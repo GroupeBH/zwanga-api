@@ -1680,7 +1680,9 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
         },
       );
 
-    query.andWhere(`(COALESCE(notification.data ->> 'type', '') <> 'field_request_created' OR EXISTS (SELECT 1 FROM users admin_viewer WHERE admin_viewer.id::text=:userId AND admin_viewer.role IN ('admin','super_admin') AND admin_viewer."isActive"=true AND admin_viewer.status='active'))`);
+    // Reuse the UUID parameter consistently with the ownership/driver predicates.
+    // Casting only this ID to text makes PostgreSQL compare text to UUID.
+    query.andWhere(`(COALESCE(notification.data ->> 'type', '') <> 'field_request_created' OR EXISTS (SELECT 1 FROM users admin_viewer WHERE admin_viewer.id=:userId AND admin_viewer.role IN ('admin','super_admin') AND admin_viewer."isActive"=true AND admin_viewer.status='active'))`);
 
     if (scope === 'critical') {
       query
