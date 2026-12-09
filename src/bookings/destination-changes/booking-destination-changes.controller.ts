@@ -3,12 +3,29 @@ import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Auth } from '../../auth/decorators/auth.decorator';
 import { SensitiveThrottle } from '../../common/decorators/sensitive-throttle.decorator';
 import { BookingDestinationChangesService } from './booking-destination-changes.service';
+import { DestinationRecoveryService } from './destination-recovery.service';
+import { DestinationRecoveryDto } from './destination-recovery.dto';
 import { DecideBookingDestinationChangeDto, PreviewBookingDestinationChangeDto, RequestBookingDestinationChangeDto } from './destination-change.dto';
 
 @ApiTags('Bookings')
 @Controller('bookings/:id/destination-change')
 export class BookingDestinationChangesController {
-  constructor(private readonly destinationChanges: BookingDestinationChangesService) {}
+  constructor(private readonly destinationChanges: BookingDestinationChangesService,
+    private readonly recovery: DestinationRecoveryService) {}
+
+  @Get('recovery')
+  @Auth()
+  @SensitiveThrottle(30, 60_000)
+  readRecovery(@Request() req, @Param('id', ParseUUIDPipe) id: string) {
+    return this.recovery.read(id, req.user.userId);
+  }
+
+  @Post('recovery')
+  @Auth()
+  @SensitiveThrottle(10, 60_000)
+  chooseRecovery(@Request() req, @Param('id', ParseUUIDPipe) id: string, @Body() dto: DestinationRecoveryDto) {
+    return this.recovery.choose(id, req.user.userId, dto);
+  }
 
   @Post('preview')
   @Auth()

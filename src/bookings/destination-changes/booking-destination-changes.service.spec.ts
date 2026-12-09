@@ -59,6 +59,20 @@ describe('booking destination changes', () => {
       currentPassengerAmount: 10000, passengerAmount: 15000, adjustmentAmount: 5000, newRouteMeters: 15000,
     });
   });
+  it.each(['preview', 'request'] as const)('stale driver GPS prevents %s without routing, fare changes or writes', async operation => {
+    const f = setup({ change: null, trip: { lastLocationUpdateAt: new Date(Date.now() - 91_000) } });
+    await expect(f.service[operation]('booking', 'passenger', { ...dto, confirmedPassengerAmount: 15000 }))
+      .rejects.toThrow('Position du conducteur non actualisée');
+    expect(f.googleMaps.getDirections).not.toHaveBeenCalled(); expect(f.manager.save).not.toHaveBeenCalled();
+    expect(f.booking.paymentAmount).toBe(10000);
+    f.trip.lastLocationUpdateAt = new Date();
+    await expect(f.service.preview('booking', 'passenger', dto)).resolves.toMatchObject({ passengerAmount: 15000 });
+  });
+  it('missing route points are not attributed to the driver GPS', async () => {
+    const f = setup({ change: null, trip: { departurePoint: null as never } });
+    await expect(f.service.preview('booking', 'passenger', dto)).rejects.toThrow('Les points de cette course');
+    expect(f.googleMaps.getDirections).not.toHaveBeenCalled(); expect(f.manager.save).not.toHaveBeenCalled();
+  });
   it.each(['preview', 'request'] as const)('reports a route provider outage during %s as a retryable 503, not a server error', async (operation) => {
     const { service, googleMaps, manager } = setup({ change: null });
     googleMaps.getDirections.mockRejectedValueOnce(new Error('Échec de la récupération des directions'));

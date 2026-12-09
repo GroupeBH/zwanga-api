@@ -309,9 +309,12 @@ export class BookingDestinationChangesService {
     const proposedCoordinate = normalizeCoordinateForTrip(dto.coordinates.latitude, dto.coordinates.longitude, trip);
     const proposedDestinationPoint = buildPointFromCoordinate(proposedCoordinate);
     if (!proposedDestinationPoint) throw new BadRequestException('Les coordonnées de la nouvelle destination sont invalides ou hors zone.');
-    if (!origin || !oldDestination || !quoteLocation || !quoteLocationUpdatedAt ||
+    if (!origin || !oldDestination) {
+      throw new BadRequestException('Les points de cette course sont indisponibles. Actualisez la course avant de réessayer.');
+    }
+    if (!quoteLocation || !quoteLocationUpdatedAt ||
       !isFreshLocationTimestamp(quoteLocationUpdatedAt, new Date(), LIVE_LOCATION_FRESHNESS_MS)) {
-      throw new BadRequestException('La position récente du véhicule ou la destination actuelle est indisponible. Réessayez lorsque le suivi GPS est actualisé.');
+      throw new BadRequestException('Position du conducteur non actualisée. Demandez-lui de réactiver le suivi GPS, puis réessayez.');
     }
 
     const [travelledRouteMeters, oldRemainingRouteMeters, newRemainingRouteMeters] = await Promise.all([
