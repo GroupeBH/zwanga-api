@@ -4,6 +4,7 @@ import { DriverProfessionalCards1780000159000 } from './1780000159000-DriverProf
 import { FieldPerformanceBonuses1780000160000 } from './1780000160000-FieldPerformanceBonuses';
 import { FieldReferralSms1780000161000 } from './1780000161000-FieldReferralSms';
 import { AdminWebPush1780000163000 } from './1780000163000-AdminWebPush';
+import { DestinationRecovery1780000164000 } from './1780000164000-DestinationRecovery';
 import { FieldReportRevisions1780000162000 } from './1780000162000-FieldReportRevisions';
 import { AssetCredits1780000124000 } from './1780000124000-AssetCredits';
 import { SmsMarketing1780000149000 } from './1780000149000-SmsMarketing';
@@ -333,4 +334,5 @@ export const databaseMigrations = [
   FieldReferralSms1780000161000,
   FieldReportRevisions1780000162000,
   AdminWebPush1780000163000,
+  DestinationRecovery1780000164000,
 ];

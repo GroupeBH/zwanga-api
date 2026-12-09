@@ -61,6 +61,7 @@ import { Booking } from './entities/booking.entity';
 import { BookingDestinationChange } from './destination-changes/booking-destination-change.entity';
 import { BookingDestinationChangesController } from './destination-changes/booking-destination-changes.controller';
 import { BookingDestinationChangesService } from './destination-changes/booking-destination-changes.service';
+import { DestinationRecoveryService } from './destination-changes/destination-recovery.service';
 import { BookingPassengerSeparation, BookingWait } from './waiting/booking-wait.entity';
 import { BookingWaitingController } from './waiting/booking-waiting.controller';
 import { BookingWaitingService } from './waiting/booking-waiting.service';
@@ -151,6 +152,7 @@ import {
     BookingResponseInterceptor, BookingsService, RideDeclarationsService, ArrivalAssistanceService,
     CashReceiptsService, MixedCashPaymentService, TokenCashFallbackService, PaymentRequestService,
     BookingDestinationChangesService,
+    DestinationRecoveryService,
     BookingWaitingService, BookingWaitingProgressService,
   ],
   exports: [BookingsService],

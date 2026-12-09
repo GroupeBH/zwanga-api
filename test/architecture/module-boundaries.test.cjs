@@ -8,6 +8,9 @@ const {
   checkGraph,
 } = require('../../scripts/architecture/module-boundaries.cjs');
 const root = resolve(__dirname, '../..');
+const {
+  checkTransactionDependencies,
+} = require('../../scripts/architecture/transaction-boundaries.cjs');
 
 test('electronic payment use cases hide SQL and keep provider calls out of repositories', () => {
   const source = path => readFileSync(resolve(root, 'src/bookings', path), 'utf8');
@@ -268,7 +271,7 @@ test('booking read use cases depend on the read port, not TypeORM or a concrete 
   );
 });
 
-test('booking cancellation uses its command port without I/O or a facade dependency under locks', () => {
+test('booking cancellation uses its command port and only SQL outbox persistence under locks', () => {
   const command = readFileSync(
     resolve(root, 'src/bookings/commands/cancel-booking.service.ts'),
     'utf8',
@@ -278,23 +281,40 @@ test('booking cancellation uses its command port without I/O or a facade depende
     command,
     /from\s+['"](?:typeorm|@nestjs\/typeorm|[^'"]*(?:typeorm-booking|bookings\.service|cache\.service|notifications|payments|wallet|bullmq))/,
   );
-  const adapter = readFileSync(
-    resolve(
-      root,
-      'src/bookings/repositories/typeorm-booking-cancellation.repository.ts',
-    ),
-    'utf8',
-  );
-  const transaction = readFileSync(
-    resolve(root, 'src/bookings/cancel-booking.ts'),
-    'utf8',
-  );
-  for (const source of [adapter, transaction]) {
-    assert.doesNotMatch(
-      source,
-      /from\s+['"][^'"]*(?:bookings\.service|cache\.service|notifications|payments|wallet|bullmq)/,
-    );
+  // Exact dependency lists, including the two SQL/payload helpers. Do not exempt
+  // the whole notifications module: push, payments, Redis and BullMQ stay outside.
+  const boundaries = {
+    'src/bookings/repositories/typeorm-booking-cancellation.repository.ts': [
+      '@nestjs/common', '@nestjs/typeorm', 'typeorm',
+      '../entities/booking.entity', '../cancel-booking', '../booking-fare.policy',
+      './booking-cancellation.repository',
+    ],
+    'src/bookings/cancel-booking.ts': [
+      '@nestjs/common', 'typeorm', './entities/booking.entity',
+      '../trips/entities/trip.entity', '../users/entities/user.entity',
+      '../users/account-availability',
+      '../notifications/transactional-notification',
+      './admin-booking-cancellation-notifications',
+    ],
+    'src/bookings/admin-booking-cancellation-notifications.ts': [
+      '../notifications/transactional-notification', './entities/booking.entity',
+      '../trips/entities/trip.entity',
+    ],
+    'src/notifications/transactional-notification.ts': [
+      'typeorm', 'typeorm/query-builder/QueryPartialEntity',
+      './entities/notification.entity',
+    ],
+  };
+  for (const [file, allowedImports] of Object.entries(boundaries)) {
+    const source = readFileSync(resolve(root, file), 'utf8');
+    assert.deepEqual(checkTransactionDependencies(file, source, allowedImports), []);
   }
+  const transaction = readFileSync(resolve(root, 'src/bookings/cancel-booking.ts'), 'utf8');
+  assert.match(transaction, /await enqueueTransactionalNotifications\(manager,/);
+  assert.match(transaction, /await enqueue\?\.\(manager, booking, trip\)/);
+  const outbox = readFileSync(resolve(root, 'src/notifications/transactional-notification.ts'), 'utf8');
+  assert.doesNotMatch(outbox, /\.(?:transaction|connect|initialize)\s*\(/);
+  assert.match(outbox, /await manager\s*\.createQueryBuilder\(/);
   const policy = readFileSync(
     resolve(root, 'src/bookings/booking-fare.policy.ts'),
     'utf8',

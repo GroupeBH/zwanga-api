@@ -55,6 +55,7 @@ import { TOKEN_VALUE_CDF } from '../wallet/token-value.policy';
 import { runExclusiveMaintenanceJob } from '../common/exclusive-maintenance-job';
 import { scanFinancialIntegrity } from '../wallet/financial-integrity-scan';
 import { finishEmptyPrivateTrip } from './private-trip-cancellation';
+import { lockTripBookingCreation } from './bookable-trip-transaction';
 import {
   Injectable,
   NotFoundException,
@@ -660,9 +661,11 @@ export class BookingsService implements OnModuleInit {
       throw new NotFoundException("Aucune demande d'interruption en attente");
     }
 
-    request.status = TripInterruptionStatus.CANCELLED;
-    request.cancelledAt = new Date();
-    await this.passengerTripInterruptionRepository.save(request);
+    const cancelled = await this.passengerTripInterruptionRepository.update(
+      { id: request.id, status: TripInterruptionStatus.PENDING },
+      { status: TripInterruptionStatus.CANCELLED, cancelledAt: new Date() },
+    );
+    if (!cancelled.affected) throw new ConflictException('La demande a déjà été traitée. Actualisez la course.');
     await this.invalidateBookingCaches(booking);
 
     return this.findOne(booking.id);
@@ -698,19 +701,38 @@ export class BookingsService implements OnModuleInit {
       throw new NotFoundException("Aucune demande d'interruption en attente");
     }
 
-    await this.completeBookingByTripInterruption(
-      booking.id,
-      request.requestedLocation ?? booking.trip.currentLocation,
-    );
-
-    const now = new Date();
-    request.status = TripInterruptionStatus.COMPLETED;
-    request.confirmedAt = now;
-    request.completedAt = now;
-    request.confirmedByDriverId = driverId;
-    await this.passengerTripInterruptionRepository.save(request);
+    // Quote outside locks; both exit paths then serialize on trip -> booking -> request.
+    const location = request.requestedLocation ?? booking.trip.currentLocation;
+    const quote = await this.previewPassengerInterruptionFare(booking.id, booking.passengerId,
+      location ? { latitude: location.coordinates[1], longitude: location.coordinates[0] } : undefined);
+    const applied = await this.dataSource.transaction(async manager => {
+      await manager.query("SET LOCAL lock_timeout = '3s'");
+      await lockTripBookingCreation(manager, booking.tripId);
+      const trip = await manager.findOne(Trip, { where: { id: booking.tripId }, lock: { mode: 'pessimistic_write' } });
+      const current = await manager.findOne(Booking, { where: { id: booking.id }, lock: { mode: 'pessimistic_write' } });
+      const pending = await manager.findOne(PassengerTripInterruptionRequest, {
+        where: { id: request.id }, lock: { mode: 'pessimistic_write' },
+      });
+      if (!trip || trip.driverId !== driverId || !current || !pending) throw new NotFoundException('Course introuvable.');
+      // A passenger declaration or a second driver tap may already have completed it.
+      if (current.status === BookingStatus.COMPLETED && pending.status === TripInterruptionStatus.COMPLETED) return false;
+      if (trip.status !== TripStatus.ACTIVE || current.status !== BookingStatus.ACCEPTED ||
+          pending.status !== TripInterruptionStatus.PENDING || !this.hasBookingBeenPickedUpForRideProgress(current) ||
+          this.hasBookingBeenDroppedOffForTripEnd(current) || current.activeStopStartedAt ||
+          JSON.stringify(pending.requestedLocation ?? trip.currentLocation) !== JSON.stringify(location))
+        throw new ConflictException('La course a changé. Actualisez avant de confirmer la dépose.');
+      current.trip = trip;
+      await this.applyDriverInterruptionFare(current, quote, manager);
+      pending.status = TripInterruptionStatus.COMPLETED;
+      pending.confirmedAt = new Date();
+      pending.completedAt = pending.confirmedAt;
+      pending.confirmedByDriverId = driverId;
+      await manager.save(PassengerTripInterruptionRequest, pending);
+      return true;
+    });
+    if (applied) await this.settleDriverInterruptionFare(booking.id, quote.prepaidAmount);
     await this.invalidateBookingCaches(booking);
-    await this.notifyPassengerAboutPassengerInterruptionDecision(booking, true);
+    if (applied) await this.notifyPassengerAboutPassengerInterruptionDecision(booking, true);
 
     return this.findOne(booking.id);
   }
@@ -746,11 +768,11 @@ export class BookingsService implements OnModuleInit {
       throw new NotFoundException("Aucune demande d'interruption en attente");
     }
 
-    request.status = TripInterruptionStatus.REJECTED;
-    request.rejectedAt = new Date();
-    request.rejectedByDriverId = driverId;
-    request.rejectionReason = reason ?? null;
-    await this.passengerTripInterruptionRepository.save(request);
+    const rejected = await this.passengerTripInterruptionRepository.update(
+      { id: request.id, status: TripInterruptionStatus.PENDING },
+      { status: TripInterruptionStatus.REJECTED, rejectedAt: new Date(), rejectedByDriverId: driverId, rejectionReason: reason ?? null },
+    );
+    if (!rejected.affected) throw new ConflictException('La demande a déjà été traitée. Actualisez la course.');
     await this.invalidateBookingCaches(booking);
     await this.notifyPassengerAboutPassengerInterruptionDecision(
       booking,

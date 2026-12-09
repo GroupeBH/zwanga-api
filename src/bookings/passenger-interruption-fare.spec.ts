@@ -1,7 +1,7 @@
 import { BookingsService } from './bookings.service';
-import { BookingPaymentStatus, BookingStatus } from './entities/booking.entity';
+import { Booking, BookingPaymentStatus, BookingStatus } from './entities/booking.entity';
 import { TripPaymentMode } from '../payments/enums/trip-payment-mode.enum';
-import { TripStatus } from '../trips/entities/trip.entity';
+import { Trip, TripStatus } from '../trips/entities/trip.entity';
 
 const origin = { type: 'Point', coordinates: [15.3, -4.3] };
 const destination = { type: 'Point', coordinates: [15.4, -4.4] };
@@ -32,12 +32,16 @@ describe('passenger emergency dropoff pricing', () => {
     booking.trip.driverId = 'driver';
     booking.paymentMode = mode;
     booking.paymentStatus = mode === TripPaymentMode.CASH ? BookingPaymentStatus.NOT_REQUIRED : BookingPaymentStatus.PENDING;
+    const request = { id: 'request', requestedLocation: location, status: 'pending' };
     service.passengerTripInterruptionRepository = {
-      findOne: jest.fn(async () => ({ requestedLocation: location, status: 'pending' })),
+      findOne: jest.fn(async () => request),
       save: jest.fn(async value => value),
     };
     service.notifyPassengerAboutPassengerInterruptionDecision = jest.fn();
     service.findOne = jest.fn(async () => booking);
+    service.dataSource = { transaction: async work => work({ query: jest.fn(),
+      findOne: async entity => entity === Booking ? booking : entity === Trip ? booking.trip : request,
+      save: async (_entity, value) => value }) };
     const result = await service.confirmPassengerTripInterruption('booking', 'driver');
     expect(result).toMatchObject({ paymentAmount: 2000, status: BookingStatus.COMPLETED,
       interruptionFareLocked: true, plannedDistanceMeters: 25000, travelledDistanceMeters: 5000,

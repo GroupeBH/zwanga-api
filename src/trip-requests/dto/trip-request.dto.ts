@@ -26,6 +26,13 @@ export class ReleaseOverdueDriverDto {
 }
 
 export class CreateTripRequestDto {
+  @ApiProperty({ required: false, description: 'Continuation après refus de destination, contrôlée côté serveur.' })
+  @IsOptional() @IsUUID()
+  destinationRecoveryId?: string;
+
+  @ApiProperty({ required: false })
+  @ValidateIf(o => !!o.destinationRecoveryId) @IsDateString()
+  pickupObservedAt?: string;
   @ApiProperty({ required: false, description: 'Demande adressée uniquement à ce conducteur, sans attribution automatique.' })
   @IsOptional() @IsUUID()
   targetDriverId?: string;

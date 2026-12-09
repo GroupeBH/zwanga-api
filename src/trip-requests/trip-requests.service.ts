@@ -75,6 +75,7 @@ import {
 } from './trip-request-pricing';
 import { TripPaymentMode } from '../payments/enums/trip-payment-mode.enum';
 import { TripRequestRecoveryService } from './trip-request-recovery.service';
+import { saveDestinationRecoveryRequest } from './destination-recovery-request';
 import { KycStatus } from '../users/entities/kyc-document.entity';
 import { assertDriverCanOperate } from '../users/driver-activation';
 import { DriverDispatchService } from './dispatch/dispatch.service';
@@ -298,6 +299,8 @@ export class TripRequestsService {
       departureDateMax,
       vehicleType: _legacyVehicleType,
       vehicleTypes: _vehicleTypes,
+      destinationRecoveryId: _destinationRecoveryId,
+      pickupObservedAt: _pickupObservedAt,
       ...rest
     } = createTripRequestDto;
 
@@ -370,6 +373,8 @@ export class TripRequestsService {
 
     const saved = await this.tripRequestRepository.manager.transaction(async manager => {
       await lockAvailableAccounts(manager, [passengerId]);
+      if (createTripRequestDto.destinationRecoveryId)
+        return saveDestinationRecoveryRequest(manager, passengerId, createTripRequestDto, tripRequest);
       return manager.getRepository(TripRequest).save(tripRequest);
     });
     this.logger.log(`Trip request created: ${saved.id}`);
