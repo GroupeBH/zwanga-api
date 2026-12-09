@@ -128,6 +128,7 @@ export class StoreAlertsService {
               const rows = await this.db.query(
                 `SELECT date::text,SUM(value)::text AS value FROM store_metrics WHERE platform=$1 AND "appId"=$2 AND metric=$3
               AND (platform<>'google' OR dataset NOT LIKE 'installs%' OR dataset='installs')
+              AND (platform<>'google' OR dataset NOT LIKE '%MetricSet_by_version')
               AND date>=current_date-interval '14 days' AND date<current_date GROUP BY date ORDER BY date DESC LIMIT 2`,
                 [platform, appId, rule.metric],
               );

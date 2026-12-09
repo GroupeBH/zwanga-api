@@ -210,6 +210,17 @@ describe('Store admin HTTP contracts, existing authentication and roles', () => 
       );
     },
   );
+  it('validates explicit Apple snapshot requests and protects technical crash feedback', async () => {
+    access.permissions.mockImplementation(async () => STORE_PROFILES.technical);
+    await request(app.getHttpServer()).post('/api/v1/admin/stores/apple/analytics-request').set('x-test-role', 'admin')
+      .send({ requestId: id, accessType: 'ONE_TIME_SNAPSHOT' }).expect(201);
+    expect(service.requestAnalytics).toHaveBeenCalledWith(id, id, 'ONE_TIME_SNAPSHOT');
+    await request(app.getHttpServer()).post('/api/v1/admin/stores/apple/analytics-request').set('x-test-role', 'admin')
+      .send({ requestId: id, accessType: 'DELETE_ALL' }).expect(400);
+    await request(app.getHttpServer()).get('/api/v1/admin/stores/records?kind=performance&category=beta_crash').set('x-test-role', 'admin').expect(200);
+    access.permissions.mockImplementation(async () => STORE_PROFILES.support);
+    await request(app.getHttpServer()).get('/api/v1/admin/stores/records?kind=performance&category=beta_crash').set('x-test-role', 'admin').expect(403);
+  });
   it('refuses privilege escalation, fake platforms, invalid IDs and excessive pages', async () => {
     access.permissions.mockImplementation(async () =>
       storePermissions('super_admin'),

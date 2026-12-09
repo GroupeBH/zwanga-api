@@ -5,6 +5,7 @@ import {
   StoreRange,
   day,
 } from './store.types';
+import { GOOGLE_VITAL_SETS } from './google-vitals';
 
 /** Bounded RFC4180-style parser; also accepts Apple's tab-separated segments. */
 export function parseReport(
@@ -209,12 +210,7 @@ const METRICS = [
     aggregation: 'sum',
     description: 'Durée totale des sessions observées.',
   },
-  ...[
-    'crashRate',
-    'userPerceivedCrashRate',
-    'anrRate',
-    'userPerceivedAnrRate',
-  ].map((name) => ({
+  ...GOOGLE_VITAL_SETS.flatMap(({ metrics }) => [...metrics] as string[]).map((name) => ({
     id: `google.${name}`,
     unit: 'provider_percentage',
     aggregation: 'none',

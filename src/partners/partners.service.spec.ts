@@ -34,7 +34,7 @@ describe('PartnersService field access', () => {
     }
   });
   it('reserves team and agent administration to Zwanga admins', () => {
-    for (const method of ['activate', 'listAdminOrganizations', 'listAdminMembers', 'adminFieldReports', 'adminFieldTeam', 'createFieldOrganization', 'createFieldAgent', 'removeFieldAgent', 'setTarget', 'setZones'] as const) {
+    for (const method of ['activate', 'listAdminOrganizations', 'listAdminMembers', 'adminFieldTeam', 'createFieldOrganization', 'createFieldAgent', 'removeFieldAgent', 'setTarget', 'setZones'] as const) {
       expect(Reflect.getMetadata(ROLES_KEY, PartnersController.prototype[method])).toEqual([UserRole.ADMIN, UserRole.SUPER_ADMIN]);
     }
   });
@@ -92,20 +92,6 @@ describe('PartnersService field access', () => {
     await expect(service.createTicket('22222222-2222-4222-8222-222222222222', organization.id, {
       subject: 'Problème conducteur', message: 'Le dossier ne progresse pas.', category: 'DRIVER',
     })).rejects.toBeInstanceOf(ForbiddenException);
-  });
-
-  it('keeps an agent report private and writes it under the authenticated agent ID', async () => {
-    const { service } = fixture('FIELD_AGENT');
-    const report = { id: 'report-1', organizationId: organization.id, agentId: '22222222-2222-4222-8222-222222222222', reportDate: '2026-11-08', contactsCount: 4, summary: 'Quatre contacts à Gombe', zone: 'Gombe', obstacles: null, updatedAt: new Date() };
-    const reports = { find: jest.fn().mockResolvedValue([report]), upsert: jest.fn(), findOneByOrFail: jest.fn().mockResolvedValue(report) };
-    Object.assign(service, { reports });
-    const userId = report.agentId;
-
-    await expect(service.listFieldReports(userId, organization.id)).resolves.toEqual({ items: [expect.objectContaining({ agentId: userId })] });
-    expect(reports.find).toHaveBeenCalledWith(expect.objectContaining({ where: { organizationId: organization.id, agentId: userId } }));
-    const reportDate = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
-    await service.saveFieldReport(userId, organization.id, { reportDate, contactsCount: 4, summary: 'Quatre contacts à Gombe', zone: 'Gombe' });
-    expect(reports.upsert).toHaveBeenCalledWith(expect.objectContaining({ organizationId: organization.id, agentId: userId, reportDate }), ['organizationId', 'agentId', 'reportDate']);
   });
 
   it('stores assigned zones only for a field team member', async () => {

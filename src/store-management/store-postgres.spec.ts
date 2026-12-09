@@ -268,6 +268,27 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       ]);
       expect(result.attribution).toBe('aggregate_only');
     });
+    it('keeps global and version rates separate in dashboard and preserves dated partitions', async () => {
+      const draft = { ...job('vital-import', 'vitals'), input: { from: '2026-01-01', to: '2026-01-02' } };
+      await repository.enqueue(draft);
+      const claimed = (await repository.claim('google', 'com.test'))!;
+      await repository.apply(claimed, { partitions: [
+        { dataset: 'crashRateMetricSet', date: '2026-01-01', revision: '2026-01-03', points: [{ date: '2026-01-01', dimension: '{}', metric: 'google.crashRate', value: 1 }] },
+        { dataset: 'crashRateMetricSet_by_version', date: '2026-01-01', revision: '2026-01-03', points: [
+          { date: '2026-01-01', dimension: '{"version":"182"}', metric: 'google.crashRate', value: 2 },
+          { date: '2026-01-01', dimension: '{"version":"183"}', metric: 'google.crashRate', value: 3 },
+        ] },
+      ] });
+      const service = downloadService();
+      const filter = { from: '2026-01-01', to: '2026-01-02', platform: 'google' as const };
+      const global = await service.dashboard(filter) as any;
+      const version = await service.dashboard({ ...filter, version: '182' }) as any;
+      expect(global.series.map(row => Number(row.value))).toEqual([1]);
+      expect(version.series.map(row => Number(row.value))).toEqual([2]);
+      // The new snapshot request is included in idempotency; cannot repurpose an existing request key.
+      await repository.enqueue({ ...job('analytics-key', 'analytics_request'), platform: 'apple', appId: '123', input: { from: '1970-01-01', to: '1970-01-01', accessType: 'ONGOING' } });
+      await expect(repository.enqueue({ ...job('analytics-key', 'analytics_request'), platform: 'apple', appId: '123', input: { from: '1970-01-01', to: '1970-01-01', accessType: 'ONE_TIME_SNAPSHOT' } })).rejects.toThrow();
+    });
     const downloadService = (
       cache: unknown = {
         get: jest.fn().mockResolvedValue(undefined),

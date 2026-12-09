@@ -14,17 +14,22 @@ import { FleetPaymentsService } from './fleet-payments.service';
 import { FleetPaymentsController } from './fleet-payments.controller';
 import { FieldReferralsService } from './field-referrals.service';
 import { FieldReferralsController } from './field-referrals.controller';
+import { FieldSmsController } from './field-sms.controller';
+import { FieldSmsService } from './field-sms.service';
+import { SmsMarketingServicesModule } from '../sms-marketing/sms-marketing-services.module';
 import { AdminFieldAgentCardController, FieldAgentCardController, PublicFieldAgentController } from './field-agent-card.controller';
-import { AdminFieldRequestsController, FieldRequestsController } from './field-requests.controller';
+import { AdminFieldRequestsInboxController, AdminFieldRequestsController, FieldRequestsController } from './field-requests.controller';
 import { FieldRequestsService } from './field-requests.service';
+import { AdminFieldReportsController, FieldReportsController } from './field-reports.controller';
+import { FieldReportsService } from './field-reports.service';
 import { FieldAgentCardService } from './field-agent-card.service';
 import { FieldPerformanceService } from './field-performance.service';
 import { FieldPerformanceController, AdminFieldPerformanceController } from './field-performance.controller';
-import { PartnerFieldDailyReport, PartnerFieldLead, PartnerFieldTarget, PartnerFieldTicket, PartnerMember, PartnerOrganization } from './partner.entities';
+import { PartnerFieldLead, PartnerFieldTarget, PartnerFieldTicket, PartnerMember, PartnerOrganization } from './partner.entities';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([PartnerOrganization, PartnerMember, PartnerFieldLead, PartnerFieldTarget, PartnerFieldTicket, PartnerFieldDailyReport, User, Trip]), SupportModule, ReferralsModule],
-  controllers: [PartnersController,FleetRegistryController,FleetPaymentsController,FleetApplicationsController,FieldReferralsController,FieldAgentCardController,PublicFieldAgentController,AdminFieldAgentCardController,FieldRequestsController,AdminFieldRequestsController,FieldPerformanceController,AdminFieldPerformanceController],
-  providers: [PartnersService,FleetRegistryService,FleetPaymentsService,FleetApplicationsService,FieldReferralsService,FieldAgentCardService,FieldRequestsService,FieldPerformanceService],
+  imports: [TypeOrmModule.forFeature([PartnerOrganization, PartnerMember, PartnerFieldLead, PartnerFieldTarget, PartnerFieldTicket, User, Trip]), SupportModule, ReferralsModule, SmsMarketingServicesModule],
+  controllers: [PartnersController,FleetRegistryController,FleetPaymentsController,FleetApplicationsController,FieldReferralsController,FieldSmsController,FieldAgentCardController,PublicFieldAgentController,AdminFieldAgentCardController,FieldRequestsController,AdminFieldRequestsController,AdminFieldRequestsInboxController,FieldPerformanceController,AdminFieldPerformanceController,FieldReportsController,AdminFieldReportsController],
+  providers: [PartnersService,FleetRegistryService,FleetPaymentsService,FleetApplicationsService,FieldReferralsService,FieldSmsService,FieldAgentCardService,FieldRequestsService,FieldPerformanceService,FieldReportsService],
 })
 export class PartnersModule {}

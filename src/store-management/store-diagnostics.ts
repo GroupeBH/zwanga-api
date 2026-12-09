@@ -22,7 +22,8 @@ const CAPABILITIES: Record<StorePlatform, Record<StoreDataTask, string[]>> = {
     reviews: ['reviews_read'],
     catalog: ['application_read', 'versions_read', 'builds_read'],
     reports: ['analytics_read', 'analytics_reports_requested'],
-    vitals: ['analytics_read', 'analytics_reports_requested'],
+    // TestFlight feedback and power metrics do not require Analytics generation.
+    vitals: [],
   },
 };
 

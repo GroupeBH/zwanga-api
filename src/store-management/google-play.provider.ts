@@ -3,6 +3,8 @@ import { StoreAuth } from './store.auth';
 import { StoreConfig } from './store.config';
 import { decodeReport, StoreHttp } from './store.http';
 import { normalizeReport, parseReport } from './store.reports';
+import { googleVitals } from './google-vitals';
+import { sourceAvailable, sourceFailure } from './store-source-status';
 import {
   day,
   identifier,
@@ -41,8 +43,12 @@ export class GooglePlayProvider {
       return;
     }
     if (task === 'vitals') {
-      yield* this.vitals(app, range, signal);
-      yield* this.issues(app, signal);
+      yield* googleVitals(this.auth, this.http, app, range, signal);
+      try {
+        yield* this.issues(app, signal);
+        yield sourceAvailable('google.error_issues.capability');
+      }
+      catch (error) { if (signal.aborted) throw error; yield sourceFailure('google.error_issues.capability', error); }
       return;
     }
     const token = await this.auth.google('publisher');
@@ -332,97 +338,6 @@ export class GooglePlayProvider {
     if (!imported) throw new StoreProviderError('REPORTS_NOT_YET_AVAILABLE');
   }
 
-  private async *vitals(
-    app: string,
-    range: StoreRange,
-    signal: AbortSignal,
-  ): AsyncGenerator<StoreBatch> {
-    const token = await this.auth.google('reporting');
-    const asDate = (s: string) => ({
-      year: Number(s.slice(0, 4)),
-      month: Number(s.slice(5, 7)),
-      day: Number(s.slice(8, 10)),
-      timeZone: { id: 'America/Los_Angeles' },
-    });
-    for (const [set, names] of [
-      ['crashRateMetricSet', ['crashRate', 'userPerceivedCrashRate']],
-      ['anrRateMetricSet', ['anrRate', 'userPerceivedAnrRate']],
-    ] as const) {
-      const url = `https://playdeveloperreporting.googleapis.com/v1beta1/apps/${identifier(app)}/${set}`;
-      const info = object(await this.http.api(url, token, { signal }));
-      const fresh = list(info.freshnessInfo?.freshnesses ?? []).find(
-        (f) => f.aggregationPeriod === 'DAILY',
-      )?.latestEndTime;
-      if (!fresh) throw new StoreProviderError('VITALS_NOT_YET_AVAILABLE');
-      const latest = `${fresh.year}-${String(fresh.month).padStart(2, '0')}-${String(fresh.day).padStart(2, '0')}`;
-      const requestedEnd = day(new Date(Date.parse(range.to) + 86400000));
-      const end = latest < requestedEnd ? latest : requestedEnd;
-      if (end <= range.from)
-        throw new StoreProviderError('VITALS_NOT_YET_AVAILABLE');
-      const response = object(
-        await this.http.api(`${url}:query`, token, {
-          method: 'POST',
-          signal,
-          data: {
-            timelineSpec: {
-              aggregationPeriod: 'DAILY',
-              startTime: asDate(range.from),
-              endTime: asDate(end),
-            },
-            metrics: names,
-            pageSize: 1000,
-          },
-        }),
-      );
-      if (response.nextPageToken)
-        throw new StoreProviderError('PROVIDER_PAGE_LIMIT_REACHED');
-      const partitions = list(response.rows ?? []).map((row) => {
-        const date = `${row.startTime.year}-${String(row.startTime.month).padStart(2, '0')}-${String(row.startTime.day).padStart(2, '0')}`;
-        return {
-          dataset: set,
-          date,
-          revision: new Date().toISOString(),
-          points: list(row.metrics).map((m) => {
-            const rawValue = m.decimalValue?.value;
-            if (
-              rawValue === null ||
-              rawValue === undefined ||
-              rawValue === '' ||
-              !['number', 'string'].includes(typeof rawValue)
-            )
-              throw new StoreProviderError('INVALID_PROVIDER_RESPONSE');
-            const value = Number(rawValue);
-            if (
-              !Number.isFinite(value) ||
-              value < 0 ||
-              !(names as readonly string[]).includes(m.metric)
-            )
-              throw new StoreProviderError('INVALID_PROVIDER_RESPONSE');
-            return {
-              date,
-              dimension: '{}',
-              metric: `google.${m.metric}`,
-              value,
-            };
-          }),
-        };
-      });
-      yield {
-        partitions,
-        items: [
-          {
-            kind: 'performance',
-            externalId: set,
-            content: {
-              latestEndDate: latest,
-              timezone: 'America/Los_Angeles',
-              state: partitions.length ? 'available' : 'unavailable',
-            },
-          },
-        ],
-      };
-    }
-  }
   private async *issues(
     app: string,
     signal: AbortSignal,

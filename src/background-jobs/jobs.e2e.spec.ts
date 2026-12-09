@@ -105,6 +105,7 @@ integration(
           'app-updates-v1': () => f.appUpdates.tick(),
           'ongoing-trip-expiry-v1': () => f.expiry.tick(f.reviewTime),
           'kyc-review-sync-v1': () => f.review.tick(),
+          'store-imports-v1': async () => {},
         },
         (e) => events.push(e),
       );
@@ -411,6 +412,7 @@ integration(
           'app-updates-v1': () => f.appUpdates.tick(),
           'ongoing-trip-expiry-v1': () => f.expiry.tick(f.reviewTime),
           'kyc-review-sync-v1': async () => {},
+          'store-imports-v1': async () => {},
         },
         (e) => events.push(e),
       );

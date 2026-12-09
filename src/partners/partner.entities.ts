@@ -52,6 +52,8 @@ export class PartnerFieldDailyReport {
   @Column({ type: 'varchar', length: 100, nullable: true }) zone: string | null;
   @Column({ type: 'text' }) summary: string;
   @Column({ type: 'text', nullable: true }) obstacles: string | null;
+  /** Nombre de versions conservées dans `partner_field_report_revisions` (admins seulement). */
+  @Column({ type: 'integer', default: 1 }) revisionCount: number;
   @CreateDateColumn() createdAt: Date;
   @UpdateDateColumn() updatedAt: Date;
 }

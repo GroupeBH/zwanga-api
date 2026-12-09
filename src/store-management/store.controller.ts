@@ -26,6 +26,7 @@ import {
   StoreReplyDto,
   StoreRequestDto,
   StoreSyncDto,
+  StoreAnalyticsRequestDto,
 } from './store.dto';
 import { StorePermission } from './store.permissions';
 import type { StorePlatform } from './store.types';
@@ -221,10 +222,10 @@ export class StoreController {
   @SensitiveThrottle(2, 60000)
   @ApiOperation({
     summary:
-      'Explicitly request ongoing Apple analytics generation if absent (requires Apple Admin key)',
+      'Explicitly request ongoing or one-time Apple analytics if absent (requires Apple Admin key)',
   })
-  requestAnalytics(@Request() req: Actor, @Body() body: StoreRequestDto) {
-    return this.stores.requestAnalytics(req.user.userId, body.requestId);
+  requestAnalytics(@Request() req: Actor, @Body() body: StoreAnalyticsRequestDto) {
+    return this.stores.requestAnalytics(req.user.userId, body.requestId, body.accessType);
   }
   @Get('reports')
   @StorePermission('store.reports.export')

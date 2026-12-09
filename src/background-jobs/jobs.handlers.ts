@@ -6,6 +6,7 @@ import { ProfileNameReviewService } from '../users/profile-name/profile-name-rev
 import type { JobHandlers } from './jobs.catalog';
 import { AppUpdateJobsService } from '../app-updates/app-update-jobs.service';
 import { OngoingTripExpiryService } from '../trips/ongoing-expiry/ongoing-trip-expiry.service';
+import { StoreWorker } from '../store-management/store.worker';
 
 /** Explicit composition boundary between BullMQ infrastructure and domain use cases. */
 @Injectable()
@@ -17,6 +18,7 @@ export class BackgroundJobHandlers {
     private readonly updates: AppUpdateJobsService,
     private readonly tripExpiry: OngoingTripExpiryService,
     private readonly kycReview: KycReviewService,
+    private readonly stores: StoreWorker,
   ) {}
 
   handlers(): JobHandlers {
@@ -27,6 +29,10 @@ export class BackgroundJobHandlers {
       'app-updates-v1': () => this.updates.tick(),
       'ongoing-trip-expiry-v1': () => this.tripExpiry.tick(),
       'kyc-review-sync-v1': () => this.kycReview.tick(),
+      'store-imports-v1': async () => {
+        await this.stores.schedule();
+        await this.stores.tick();
+      },
     };
   }
 }

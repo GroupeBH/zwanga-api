@@ -36,6 +36,7 @@ function fixture() {
   const repository = {
     findContext: jest.fn().mockResolvedValue(context),
     cancelBeforePickup: jest.fn().mockResolvedValue(committed),
+    cancelAsAdminBeforePickup: jest.fn().mockResolvedValue(committed),
   };
   return {
     context,
@@ -46,6 +47,14 @@ function fixture() {
 }
 
 describe('cancel booking use case', () => {
+  it('routes admin cancellation through the explicit authoritative repository, not passenger impersonation', async () => {
+    const f = fixture();
+    const result = await f.service.executeAsAdmin('booking', 'admin');
+    expect(f.repository.cancelAsAdminBeforePickup).toHaveBeenCalledWith('booking', 'admin');
+    expect(f.repository.findContext).not.toHaveBeenCalled();
+    expect(f.repository.cancelBeforePickup).not.toHaveBeenCalled();
+    expect(result.booking.trip).toBe(result.trip);
+  });
   it('resolves the module command and repository providers through Nest without I/O', async () => {
     const providers = Reflect.getMetadata(
       MODULE_METADATA.PROVIDERS,
@@ -225,5 +234,34 @@ describe('cancellation facade post-commit boundary', () => {
     expect(service.recalculateAvailableSeatsForTrip).not.toHaveBeenCalled();
     expect(service.notifyPassengerOfStatusChange).not.toHaveBeenCalled();
     expect(service.cacheService.del).not.toHaveBeenCalled();
+  });
+
+  it('retains refunds, seat recalculation and invalidation without duplicate passenger-attributed pushes for admins', async () => {
+    const f = fixture();
+    const service = facade(jest.fn());
+    service.cancellations.executeAsAdmin = jest.fn().mockResolvedValue(f.committed);
+    await service.cancelAsAdmin('booking', 'admin');
+    expect(service.cancellations.executeAsAdmin).toHaveBeenCalledWith('booking', 'admin');
+    expect(service.cancellations.execute).not.toHaveBeenCalled();
+    expect(service.refundPointsPaymentIfNeeded).toHaveBeenCalledWith(f.committed.booking);
+    expect(service.recalculateAvailableSeatsForTrip).toHaveBeenCalledWith('trip');
+    expect(service.notifyPassengerOfStatusChange).not.toHaveBeenCalled();
+    expect(service.cacheService.del).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([true, false])('only closes an admin-cancelled private trip when empty (other passengers: %s)', async (others) => {
+    const f = fixture();
+    f.committed.trip.isPrivate = true;
+    f.committed.trip.status = 'ongoing' as any;
+    f.committed.booking.trip = f.committed.trip;
+    const manager = { findOne: jest.fn().mockResolvedValue(f.committed.trip),
+      exists: jest.fn().mockResolvedValue(others), update: jest.fn() };
+    const service = facade(jest.fn());
+    service.tripRepository = { manager: { transaction: work => work(manager) } };
+    service.cancellations.executeAsAdmin = jest.fn().mockResolvedValue(f.committed);
+    service.notifyDriverAboutPrivateTripCancellation = jest.fn();
+    await service.cancelAsAdmin('booking', 'admin');
+    expect(manager.update).toHaveBeenCalledTimes(others ? 0 : 1);
+    expect(service.notifyDriverAboutPrivateTripCancellation).not.toHaveBeenCalled();
   });
 });

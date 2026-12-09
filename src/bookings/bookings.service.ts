@@ -1391,9 +1391,21 @@ export class BookingsService implements OnModuleInit {
       bookingId,
       userId,
     );
+    await this.finishBookingCancellation(booking, oldStatus, userId, false);
+  }
+
+  async cancelAsAdmin(bookingId: string, adminId: string): Promise<void> {
+    const { booking, oldStatus } = await this.cancellations.executeAsAdmin(bookingId, adminId);
+    await this.finishBookingCancellation(booking, oldStatus, adminId, true);
+  }
+
+  private async finishBookingCancellation(
+    booking: Booking, oldStatus: BookingStatus, actorId: string, byAdmin: boolean,
+  ): Promise<void> {
+    const bookingId = booking.id;
     const trip = booking.trip;
-    const isPassenger = booking.passengerId === userId;
-    const isDriver = trip.driverId === userId;
+    const isPassenger = !byAdmin && booking.passengerId === actorId;
+    const isDriver = !byAdmin && trip.driverId === actorId;
     await this.refundPointsPaymentIfNeeded(booking);
 
     // Remettre les places disponibles si la réservation était en PENDING ou ACCEPTED
@@ -1402,7 +1414,7 @@ export class BookingsService implements OnModuleInit {
         trip.id,
       );
       this.logger.log(
-        `Restored ${booking.numberOfSeats} seats for trip ${trip.id} (booking ${bookingId} cancelled by ${isDriver ? 'driver' : 'passenger'}). New available seats: ${newAvailableSeats} (totalSeats: ${trip.totalSeats})`,
+        `Restored ${booking.numberOfSeats} seats for trip ${trip.id} (booking ${bookingId} cancelled by ${byAdmin ? 'admin' : isDriver ? 'driver' : 'passenger'}). New available seats: ${newAvailableSeats} (totalSeats: ${trip.totalSeats})`,
       );
     }
 
@@ -1411,13 +1423,13 @@ export class BookingsService implements OnModuleInit {
     // transformer l'annulation du passager en trajet terminé.
     // A private request trip may now carry more than one consenting passenger.
     // Cancelling one booking must never terminate the ride of the others.
-    if (isPassenger && trip.isPrivate) {
+    if ((isPassenger || byAdmin) && trip.isPrivate) {
       const ended = await finishEmptyPrivateTrip(
         this.tripRepository,
         trip.id,
         booking,
       );
-      if (ended)
+      if (ended && !byAdmin)
         await this.notifyDriverAboutPrivateTripCancellation(
           { ...trip, ...ended },
           booking,

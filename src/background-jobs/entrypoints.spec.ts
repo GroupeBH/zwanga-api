@@ -26,16 +26,18 @@ import { IS_PUBLIC_KEY } from '../common/decorators/public.decorator';
 
 describe('explicit scheduling and webhook adapters', () => {
   it('binds every catalog queue to its domain tick without job payloads', async () => {
-    const domains = Array.from({ length: 6 }, () => ({
+    const domains = Array.from({ length: 7 }, () => ({
       tick: jest.fn().mockResolvedValue(undefined),
+      schedule: jest.fn().mockResolvedValue(undefined),
     }));
     const handlers = new BackgroundJobHandlers(
-      ...(domains as [any, any, any, any, any, any]),
+      ...(domains as [any, any, any, any, any, any, any]),
     ).handlers();
     expect(Object.keys(handlers)).toEqual(JOBS.map((job) => job.name));
-    expect(JOBS.map((job) => job.every)).toEqual([10000, 60000, 60000, 30000, 300000, 60000]);
+    expect(JOBS.map((job) => job.every)).toEqual([10000, 60000, 60000, 30000, 300000, 60000, 30000]);
     for (const name of Object.keys(handlers)) await handlers[name]();
     for (const domain of domains) expect(domain.tick.mock.calls).toEqual([[]]);
+    expect(domains[6].schedule.mock.calls).toEqual([[]]);
     domains[0].tick.mockRejectedValue(new Error('failure'));
     await expect(handlers['sms-marketing-v1']()).rejects.toThrow('failure');
   });

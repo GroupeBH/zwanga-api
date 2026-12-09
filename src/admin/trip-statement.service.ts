@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { Booking } from '../bookings/entities/booking.entity';
+import { canCancelBookingBeforePickup } from '../bookings/cancel-booking';
 import { DriverEarning } from '../driver-settlements/entities/driver-earning.entity';
 import { ReferralProfile } from '../referrals/entities/referral-profile.entity';
 import {
@@ -98,6 +99,7 @@ export class TripStatementService {
       },
       bookings: bookings.map((booking: Booking) => ({
         id: booking.id,
+        canCancel: canCancelBookingBeforePickup(booking),
         status: booking.status,
         paymentMode: booking.paymentMode,
         paymentStatus: booking.paymentStatus,

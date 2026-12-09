@@ -9,8 +9,8 @@ import { SupportService } from '../support/support.service';
 import { SupportTicketCategory, SupportTicketPriority } from '../support/entities/support-ticket.entity';
 import { Notification, NotificationStatus } from '../notifications/entities/notification.entity';
 import { ReferralsService } from '../referrals/referrals.service';
-import { AddCompanyManagerDto, CreateCompanyOrganizationDto, CreateFieldAgentDto, CreateFieldLeadDto, CreateFieldOrganizationDto, CreateFieldTicketDto, CreatePartnerOrganizationDto, SaveFieldDailyReportDto, SetFieldTargetDto, SetFieldZonesDto } from './partners.dto';
-import { PartnerFieldDailyReport, PartnerFieldLead, PartnerFieldTarget, PartnerFieldTicket, PartnerMember, PartnerOrganization } from './partner.entities';
+import { AddCompanyManagerDto, CreateCompanyOrganizationDto, CreateFieldAgentDto, CreateFieldLeadDto, CreateFieldOrganizationDto, CreateFieldTicketDto, CreatePartnerOrganizationDto, SetFieldTargetDto, SetFieldZonesDto } from './partners.dto';
+import { PartnerFieldLead, PartnerFieldTarget, PartnerFieldTicket, PartnerMember, PartnerOrganization } from './partner.entities';
 import { canonicalFieldPhone, fieldPhoneVariants } from './field-phone';
 import { fieldSummaryAccumulator } from './field-summary';
 import { FieldLeadPageQuery } from './partners.dto';
@@ -37,7 +37,6 @@ export class PartnersService {
     @InjectRepository(User) private readonly users: Repository<User>,
     @InjectRepository(Trip) private readonly trips: Repository<Trip>,
     private readonly support: SupportService,
-    @Optional() @InjectRepository(PartnerFieldDailyReport) private readonly reports?: Repository<PartnerFieldDailyReport>,
     @Optional() private readonly referrals?: ReferralsService,
     @Optional() private readonly cache?: CacheService,
   ) {}
@@ -507,37 +506,6 @@ export class PartnersService {
     await this.fieldMember(userId, organizationId);
     const summary = await this.referrals!.getSummary(userId);
     return { balances: summary.balances, referralCount: summary.referralCount, rewardCount: summary.rewardCount };
-  }
-
-  private reportView(report: PartnerFieldDailyReport) {
-    return { id: report.id, organizationId: report.organizationId, agentId: report.agentId, reportDate: report.reportDate, contactsCount: report.contactsCount, zone: report.zone, summary: report.summary, obstacles: report.obstacles, updatedAt: report.updatedAt };
-  }
-
-  async listFieldReports(userId: string, organizationId: string) {
-    const member = await this.fieldMember(userId, organizationId);
-    const where = member.role === 'FIELD_AGENT' ? { organizationId, agentId: userId } : { organizationId };
-    const items = await this.reports!.find({ where, order: { reportDate: 'DESC' }, take: 60 });
-    return { items: items.map((report) => this.reportView(report)) };
-  }
-
-  async listAdminFieldReports(organizationId: string) {
-    const organization = await this.organizations.findOneBy({ id: organizationId });
-    if (!organization?.partnerTypes.some((type) => type.type === 'FIELD_MARKETING')) throw new NotFoundException('Équipe terrain inconnue');
-    const items = await this.reports!.find({ where: { organizationId }, order: { reportDate: 'DESC' }, take: 100 });
-    return { items: items.map((report) => this.reportView(report)) };
-  }
-
-  async saveFieldReport(userId: string, organizationId: string, dto: SaveFieldDailyReportDto) {
-    await this.fieldMember(userId, organizationId, true);
-    const date = new Date(`${dto.reportDate}T00:00:00.000Z`);
-    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kinshasa', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== dto.reportDate || dto.reportDate > today) throw new BadRequestException('Date de rapport invalide');
-    const zone = dto.zone?.trim() || null;
-    const summary = dto.summary.trim();
-    if (summary.length < 10) throw new BadRequestException('Résumé trop court');
-    await this.reports!.upsert({ organizationId, agentId: userId, reportDate: dto.reportDate, contactsCount: dto.contactsCount, zone, summary, obstacles: dto.obstacles?.trim() || null }, ['organizationId', 'agentId', 'reportDate']);
-    const report = await this.reports!.findOneByOrFail({ organizationId, agentId: userId, reportDate: dto.reportDate });
-    return this.reportView(report);
   }
 
   async fieldZonesLive(userId: string, organizationId: string) {

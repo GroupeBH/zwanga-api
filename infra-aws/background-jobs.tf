@@ -5,7 +5,7 @@ variable "enable_background_jobs_infra" {
   default = false
 }
 variable "enable_background_jobs" {
-  description = "Disable API SMS/KYC/profile review/app-update legacy crons after the matching jobs image is verified healthy."
+  description = "Disable API SMS/KYC/profile/app-update/trip-expiry/store-import legacy crons after the matching jobs image is verified healthy."
   type        = bool
   default     = false
   validation {
@@ -42,6 +42,12 @@ locals {
     "DIDIT_API_KEY", "DIDIT_KYC_API_KEY", "DIDIT_KYC_ARCHIVE_ENABLED", "DIDIT_KYC_ARCHIVE_FULL_DATA_ENABLED", "DIDIT_ADMIN_REVIEW_ENABLED",
     "DIDIT_KYC_ARCHIVE_RETENTION_DAYS", "DIDIT_KYC_MEDIA_HOSTS", "MOBISHASTRA_PROFILE_ID", "MOBISHASTRA_PASSWORD",
     "MOBISHASTRA_SMS_URL", "MOBISHASTRA_PROXY_URL", "APP_UPDATES_ENABLED", "GOOGLE_MAPS_API_KEY",
+    "APP_UPDATES_FROM_STORES_ENABLED", "STORE_MANAGEMENT_ENABLED", "STORE_SYNC_ENABLED", "STORE_REVIEW_REPLIES_ENABLED",
+    "STORE_GOOGLE_AUTH_MODE", "STORE_GOOGLE_PACKAGE_NAME", "STORE_GOOGLE_CLIENT_EMAIL", "STORE_GOOGLE_PRIVATE_KEY",
+    "STORE_GOOGLE_WIF_AUDIENCE", "STORE_GOOGLE_REPORTS_BUCKET", "STORE_GOOGLE_TEMPORARY_EDITS_ENABLED",
+    "STORE_APPLE_APP_ID", "STORE_APPLE_ISSUER_ID", "STORE_APPLE_KEY_ID", "STORE_APPLE_PRIVATE_KEY",
+    "STORE_APPLE_SALES_REPORTS_ENABLED", "STORE_APPLE_VENDOR_NUMBER",
+    "STORE_APPLE_REPORT_HOSTS", "STORE_GOOGLE_INSTALL_DIMENSIONS",
   ])
   jobs_secrets = [for name, arn in merge(
     local.ecs_environment_parameter_arns_by_env, local.generated_runtime_environment_parameter_arns_by_env,

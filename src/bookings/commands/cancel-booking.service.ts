@@ -14,6 +14,13 @@ import {
 export class CancelBookingService {
   constructor(private readonly cancellations: BookingCancellationRepository) {}
 
+  async executeAsAdmin(bookingId: string, adminId: string): Promise<CommittedBookingCancellation> {
+    if (!bookingId || !adminId) throw new NotFoundException('Réservation non trouvée');
+    const result = await this.cancellations.cancelAsAdminBeforePickup(bookingId, adminId);
+    result.booking.trip = result.trip;
+    return result;
+  }
+
   async execute(
     bookingId: string,
     userId: string,
