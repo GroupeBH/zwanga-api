@@ -34,9 +34,11 @@ function googleApi(override?: (url: string, options: any) => unknown) {
       rows: [
         {
           startTime: { year: 2026, month: 11, day: 1 },
-          dimensions: options.data.dimensions.length
-            ? [{ dimension: 'versionCode', int64Value: '182' }]
-            : [],
+          dimensions: options.data.dimensions.map((dimension: string) =>
+            dimension === 'startType'
+              ? { dimension, stringValue: 'COLD' }
+              : { dimension, int64Value: '182' },
+          ),
           metrics: options.data.metrics.map((metric) => ({
             metric,
             decimalValue: { value: '0.25' },
@@ -510,6 +512,10 @@ describe('Store execution boundaries', () => {
         version
           ? "(m.platform<>'google' OR m.dataset NOT LIKE '%MetricSet')"
           : "(m.platform<>'google' OR m.dataset NOT LIKE '%MetricSet_by_version')",
+      );
+      expect(builders[0].andWhere).toHaveBeenCalledWith(
+        'm.metric <> :dimensionedRate',
+        { dimensionedRate: 'google.slowStartRate' },
       );
     },
   );

@@ -5,6 +5,7 @@ import { FieldPerformanceBonuses1780000160000 } from './1780000160000-FieldPerfo
 import { FieldReferralSms1780000161000 } from './1780000161000-FieldReferralSms';
 import { AdminWebPush1780000163000 } from './1780000163000-AdminWebPush';
 import { DestinationRecovery1780000164000 } from './1780000164000-DestinationRecovery';
+import { DocumentPackEstimates1780000165000 } from './1780000165000-DocumentPackEstimates';
 import { FieldReportRevisions1780000162000 } from './1780000162000-FieldReportRevisions';
 import { AssetCredits1780000124000 } from './1780000124000-AssetCredits';
 import { SmsMarketing1780000149000 } from './1780000149000-SmsMarketing';
@@ -335,4 +336,5 @@ export const databaseMigrations = [
   FieldReportRevisions1780000162000,
   AdminWebPush1780000163000,
   DestinationRecovery1780000164000,
+  DocumentPackEstimates1780000165000,
 ];

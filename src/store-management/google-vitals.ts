@@ -2,6 +2,10 @@ import type { StoreAuth } from './store.auth';
 import type { StoreHttp } from './store.http';
 import { sourceFailure } from './store-source-status';
 import {
+  googleVitalDimension,
+  googleVitalDimensions,
+} from './google-vitals-dimensions';
+import {
   day,
   identifier,
   list,
@@ -74,6 +78,7 @@ export async function* googleVitals(
       // Separate datasets: importing breakdowns must not inflate the global rate.
       for (const byVersion of [false, true]) {
         const dataset = set + (byVersion ? '_by_version' : '');
+        const dimensions = googleVitalDimensions(set, byVersion);
         try {
           const partitions = new Map<string, StorePartition>();
           const seenRows = new Set<string>(),
@@ -92,7 +97,7 @@ export async function* googleVitals(
                     endTime: asDate(end),
                   },
                   metrics: [...metrics],
-                  dimensions: byVersion ? ['versionCode'] : [],
+                  dimensions,
                   pageSize: 1000,
                   ...(pageToken ? { pageToken } : {}),
                 },
@@ -104,19 +109,10 @@ export async function* googleVitals(
               const date = dateOf(row.startTime);
               if (date < range.from || date >= end)
                 throw new StoreProviderError('INVALID_PROVIDER_RESPONSE');
-              const dims = list(row.dimensions ?? []);
-              const version = dims.find(
-                (d) => d.dimension === 'versionCode',
-              )?.int64Value;
-              if (
-                byVersion
-                  ? !/^\d+$/.test(String(version ?? '')) || dims.length !== 1
-                  : dims.length !== 0
-              )
-                throw new StoreProviderError('INVALID_PROVIDER_RESPONSE');
-              const dimension = byVersion
-                ? JSON.stringify({ version: String(version) })
-                : '{}';
+              const dimension = googleVitalDimension(
+                row.dimensions,
+                dimensions,
+              );
               const rowKey = `${date}:${dimension}`;
               if (seenRows.has(rowKey))
                 throw new StoreProviderError('PROVIDER_DUPLICATE_ROW');
@@ -169,7 +165,14 @@ export async function* googleVitals(
                   state: count ? 'available' : 'unavailable',
                   latestEndDate: latest,
                   timezone: 'America/Los_Angeles',
-                  breakdown: byVersion ? 'version' : 'global',
+                  breakdown: dimensions.includes('startType')
+                    ? byVersion
+                      ? 'version_start_type'
+                      : 'start_type'
+                    : byVersion
+                      ? 'version'
+                      : 'global',
+                  dimensions,
                   source: 'Google Play Developer Reporting API',
                   aggregation: 'none',
                 },

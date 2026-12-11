@@ -17,10 +17,42 @@ import { CreateServiceCaseDto, ListServiceCasesDto, UpdateDocumentCaseDto } from
 import { DOCUMENT_OPTIONS } from './pro-service.types';
 import { financialSummary } from './pro-service.policy';
 import { canEditDocumentCase, documentCaseEditMode, normalizeServiceApplication, sameApplication } from './document-case.policy';
+import { defaultDocumentPacks } from './document-pack.defaults';
+import { calculateDocumentPack, selectDocumentPack } from './document-pack.calculation';
+import { documentPackAnalysis } from './document-pack.analysis';
+import { documentPriceRanges, estimateSelectedDocuments } from './document-pricing';
+import type { DocumentPackCode } from './document-pack.types';
 
 @Injectable()
 export class ProServiceStore {
   constructor(readonly db: DataSource) {}
+  async documentPackConfig(manager = this.db.manager, lock = false) {
+    const query = manager.getRepository(ProServiceOffering).createQueryBuilder('offering')
+      .addSelect('offering.documentPackConfig').where('offering.code = :code', { code: 'documents' });
+    if (lock) query.setLock('pessimistic_read');
+    const offering = await query.getOne();
+    if (!offering) throw new NotFoundException('Service introuvable.');
+    return { offering, config: offering.documentPackConfig ?? defaultDocumentPacks() };
+  }
+  async documentPacks(admin = false) {
+    const { offering, config } = await this.documentPackConfig();
+    return {
+      version: config.version,
+      items: config.packs.filter(p => admin || (p.enabled && offering.availability === 'open'))
+        .map(p => calculateDocumentPack(config, p.code)),
+      ...(admin ? { config, analysis: documentPackAnalysis(config) } : {}),
+    };
+  }
+  async documentPrices(vehicleType?: DocumentPackCode) {
+    const { offering, config } = await this.documentPackConfig();
+    if (offering.availability !== 'open') throw new ConflictException('Tarifs indisponibles pour ce service.');
+    return documentPriceRanges(config, vehicleType);
+  }
+  async documentEstimate(documents: string[], vehicleType?: DocumentPackCode) {
+    const { offering, config } = await this.documentPackConfig();
+    if (offering.availability !== 'open') throw new ConflictException('Tarifs indisponibles pour ce service.');
+    return estimateSelectedDocuments(config, documents, vehicleType);
+  }
   async catalogue(admin = false) {
     const items = await this.db
       .getRepository(ProServiceOffering)
@@ -51,11 +83,7 @@ export class ProServiceStore {
         if (
           item.ownerId !== ownerId ||
           item.serviceCode !== dto.serviceCode ||
-          Object.keys(application).some(
-            (key) =>
-              JSON.stringify(item.application[key]) !==
-              JSON.stringify(application[key]),
-          )
+          !sameApplication(item.application, application)
         ) {
           throw new ConflictException(
             'Cette référence de soumission a déjà été utilisée.',
@@ -84,6 +112,10 @@ export class ProServiceStore {
           throw new ConflictException(
             'Ce service n’accepte pas de nouvelles demandes.',
           );
+        if (application.documentPack) {
+          const { config } = await this.documentPackConfig(manager, true);
+          application.documentPackEstimate = selectDocumentPack(config, application.documentPack, application.documents);
+        }
         const item = await manager.save(
           ProServiceCase,
           manager.create(ProServiceCase, {
@@ -159,6 +191,14 @@ export class ProServiceStore {
         if (!sameApplication({ ...application, documents: original.documents }, original) ||
             original.documents.some(code => !application.documents.includes(code)) || !addedDocuments.length)
           throw new ConflictException('Pour ce dossier engagé ou terminé, ajoutez un document sans modifier les informations déjà validées.');
+      }
+      if (editMode === 'add_documents' ||
+          (application.documentPack && JSON.stringify(application.documentPack) === JSON.stringify(item.application.documentPack) &&
+            JSON.stringify(application.documents) === JSON.stringify([...item.application.documents].sort()))) {
+        if (item.application.documentPackEstimate) application.documentPackEstimate = item.application.documentPackEstimate;
+      } else if (application.documentPack) {
+        const { config } = await this.documentPackConfig(manager, true);
+        application.documentPackEstimate = selectDocumentPack(config, application.documentPack, application.documents);
       }
       item.application = application;
       if (editMode === 'full') item.status = 'submitted';

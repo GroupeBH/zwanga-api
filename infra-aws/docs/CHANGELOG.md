@@ -1,5 +1,591 @@
 # Journal détaillé des changements d'infrastructure AWS
 
+## INFRA-2026-12-10-006 — Correctifs Android Vitals préparés et testés localement
+
+### Périmètre et statut
+
+10 décembre 2026, Africa/Kinshasa. Suite du diagnostic 005, correctifs backend
+locaux uniquement. **Aucun déploiement, appel Google/Apple réel, changement IAM,
+SSM, Terraform ou bascule BullMQ effectué.** L'état de production documenté en
+005 est une observation antérieure, non une nouvelle vérification dans ce lot.
+
+### Corrections et limites
+
+- Les requêtes `slowStartRateMetricSet` incluent désormais `startType`, aussi
+  pour le détail par version. Cette dimension est obligatoire selon la
+  [documentation Google](https://developers.google.com/play/developer/reporting/reference/rest/v1beta1/vitals.slowstartrate).
+- Un parseur dédié valide exactement les dimensions attendues. Il conserve
+  séparément `COLD`, `WARM` et `HOT`, avec une sérialisation stable indépendante
+  de l'ordre retourné par Google. Les versions numériques acceptent les
+  représentations `stringValue` et `int64Value`, sans conversion JavaScript
+  susceptible de perdre de la précision, ni utilisation du libellé de version.
+  Voir [DimensionValue](https://developers.google.com/play/developer/reporting/reference/rest/v1beta1/anomalies#DimensionValue)
+  et le [guide des jeux de métriques](https://developers.google.com/play/developer/reporting/metricset-intro).
+- Les valeurs mal formées, dimensions supplémentaires/manquantes ou dupliquées
+  restent rejetées sans exposer la réponse fournisseur. Toutes les pages doivent
+  être valides avant publication d'une partition ; les autres sources valides
+  restent conservées en cas d'échec partiel.
+- Le stockage existant distingue chaque type, date et version, sans migration.
+  Les taux restent accessibles par l'API de métriques détaillées. Le tableau de
+  bord non dimensionné et les alertes de seuil n'additionnent plus ces taux :
+  **`google.slowStartRate` en est exclu tant qu'ils ne proposent pas de choix de
+  `startType`**. Ni somme, ni moyenne non pondérée, ni zéro artificiel. Le catalogue
+  et les notes du tableau de bord signalent cette limite ; les autres métriques
+  et alertes conservent leur fonctionnement. Cache tableau de bord versionné `v4`.
+- Le refus `PROVIDER_PERMISSION_DENIED` du rendu lent reste explicite, avec un
+  import partiel. Aucun élargissement de permissions ni masquage de cette erreur.
+
+Le défaut `startType` est vérifié dans le code et la documentation. La forme
+exacte rejetée en production pour les versions n'a pas été capturée : accepter
+les deux représentations documentées est un correctif de compatibilité testé
+avec des réponses synthétiques, **pas une preuve de résolution en production**.
+
+### Validation locale
+
+- 190 tests Stores réussis, 13 suites hors intégrations PostgreSQL.
+- 19 tests réussis sur un PostgreSQL 18 temporaire en boucle locale :
+  réimport idempotent, correction d'une partition sans toucher aux autres,
+  conservation des trois types, absence de faux total et de fausse alerte,
+  maintien des alertes crashs. Aucune lecture du `.env` ni de base applicative.
+  Un premier essai a échoué au démarrage de PostgreSQL dans le bac à sable ;
+  la relance autorisée hors bac à sable a réussi, avec nettoyage du cluster.
+- 32 contrôles d'architecture réussis ; vérification TypeScript
+  `tsc --noEmit --incremental false -p tsconfig.build.json` réussie.
+  Aucun artefact compilé ni service local redémarré pour cette vérification.
+  Aucun test de charge ou téléphone requis.
+
+### Déploiement ultérieur et retour arrière
+
+Aucune ressource AWS, coût permanent, variable d'environnement ou migration
+ajouté. Après validation du lot, déployer la même image corrigée sur l'API et le
+worker par la procédure habituelle, sans modifier les flags en même temps.
+Relancer ensuite une seule synchronisation Vitals bornée depuis l'admin et
+vérifier le résultat SQL, les diagnostics par source et les dimensions détaillées.
+Qualifier séparément l'accès ou l'éligibilité Google du rendu lent. Ce lot seul
+ne valide pas la bascule exclusive BullMQ.
+
+En cas de régression, interrompre les nouveaux imports Vitals et rétablir l'image
+précédente API/worker selon la procédure de déploiement. **Le rollback de code seul
+ne rend pas sûres les anciennes lectures globales si des points `startType` ont
+déjà été importés** : conserver les garde-fous d'agrégation ou suspendre les
+vues/alertes concernées jusqu'à correction. Ne pas supprimer les données importées
+automatiquement. Aucun rollback nécessaire maintenant : la production est inchangée.
+
+## INFRA-2026-12-10-005 — Imports admin vérifiés ; Android Vitals reste partiel
+
+### Périmètre et méthode
+
+10 décembre 2026, entre 01 h 20 et 01 h 28, Africa/Kinshasa. Contrôle de
+production après les imports manuels déclenchés par l'opérateur dans l'admin.
+**Observation uniquement : aucune bascule API ni nouvelle opération métier.**
+L'opérateur a précisé avoir lancé des imports et non le bouton de test de
+connexion : l'absence de nouveau job `connection` n'est donc pas une perte de job.
+
+Trois diagnostics Fargate ponctuels ont successivement vérifié le test de
+connexion, les imports, puis les états techniques de leurs sous-sources.
+Même image immuable et même rôle que `zwanga-api-production-jobs:5`, sans Nest
+ni démarrage d'un consommateur supplémentaire. Chaque contrôle SQL utilise
+une seule connexion TLS vérifiée, une transaction `READ ONLY` confirmée,
+des délais de requête courts et un `ROLLBACK` final. Aucune réponse fournisseur,
+donnée personnelle, identité admin, valeur SSM ou entrée de job affichée.
+Les diagnostics n'ont pas appelé Google ou Apple ni réexécuté les imports.
+Les trois tâches sont confirmées `STOPPED`, avec un code de sortie 0.
+Coût Fargate ponctuel uniquement, aucune capacité
+permanente supplémentaire et aucun changement IAM.
+
+### Résultats durables
+
+Jobs créés entre **01 h 15 min 20 s et 01 h 15 min 23 s**, chacun avec une seule
+tentative. Les cinq résultats sont présents dans le journal d'audit SQL.
+Les durées ci-dessous couvrent création → fin, attente de prise en charge comprise.
+Le compteur `processed` représente les éléments traités par le code, pas des
+utilisateurs, ni nécessairement de nouvelles lignes uniques.
+
+| Import manuel | État enregistré | `processed` | Durée |
+| --- | --- | ---: | ---: |
+| Google — avis | `succeeded` | 0 | 7,26 s |
+| Google — rapports | `succeeded` | 3 135 | 11,97 s |
+| Google — Android Vitals | `failed`, `STORE_PARTIAL_IMPORT` | 155 | 19,04 s |
+| Apple — avis | `succeeded` | 4 | 4,49 s |
+| Apple — catalogue | `succeeded` | 153 | 11,55 s |
+
+Un import d'avis Google vide n'est pas un échec. Pour Vitals, les lots valides
+sont conservés et l'échec partiel est signalé explicitement par le worker métier.
+Au contrôle SQL de **01 h 25 min 48 s** : zéro job Stores `pending`, `running`
+ou `unknown`, zéro lease expiré. Le dernier `checkedAt` de la connexion Google
+reste le 7 décembre : un import n'actualise pas ce test séparé.
+
+### Diagnostic Android Vitals
+
+États des sources enregistrés par ce job, sans consulter les rapports bruts :
+
+- Crashs et ANR globaux, wakelocks globaux et accès aux groupes d'erreurs : disponibles.
+- Détails par version des crashs, ANR et wakelocks : `INVALID_PROVIDER_RESPONSE`.
+  Le rejet est dans le traitement de réponse ; la forme exacte rejetée reste à
+  isoler avant toute modification du parseur. Ne pas assouplir toutes les validations.
+- Démarrages lents, globaux et par version : `PROVIDER_REQUEST_REJECTED`.
+  Un défaut précis est aussi vérifié dans `src/store-management/google-vitals.ts` :
+  les dimensions demandées sont seulement `[]` ou `['versionCode']`, alors que
+  Google exige `startType` pour chaque requête de ce jeu de métriques. Le parseur
+  et le stockage des dimensions devront également distinguer les types de démarrage,
+  sans additionner des taux incompatibles. C'est une cause probable du refus observé,
+  pas une preuve issue du message fournisseur, qui n'a pas été exposé.
+- Rendu lent : `PROVIDER_PERMISSION_DENIED` ; ne pas attribuer automatiquement
+  ce refus à un manque IAM global, puisque les autres sources répondent. Google
+  décrit ce jeu comme des données de rendu pour les jeux. Éligibilité et accès
+  à vérifier séparément, sans élargissement de droits pendant cette observation.
+- Réveils excessifs, globaux et par version : indisponibles sans code d'erreur,
+  correspondant dans le code à une réponse sans lignes pour la période.
+
+Références officielles consultées :
+[dimension startType obligatoire](https://developers.google.com/play/developer/reporting/reference/rest/v1beta1/vitals.slowstartrate),
+[jeu de métriques de rendu lent](https://developers.google.com/play/developer/reporting/reference/rest/v1beta1/vitals.slowrenderingrate).
+
+### Santé et limites de validation
+
+À **01 h 20**, mêmes deux API `:51` et même worker `:5`, tous `HEALTHY`,
+déploiements terminés. Vingt heartbeats sur vingt minutes, sept files BullMQ
+sans attente ni échec enregistré, 37/37 alarmes `OK`. `/health/live` et `/health`
+répondent HTTP 200. Les deux cibles ALB sont saines.
+
+Sur les quinze minutes mesurées vers **01 h 24** : maximum CPU worker 2,07 %,
+mémoire worker 8,59 %, CPU RDS 7,70 %, 22 connexions SQL maximum ; aucune éviction
+Valkey. Aucun échantillon 5xx ALB/cibles retourné sur cette fenêtre. Ces mesures
+ponctuelles ne certifient ni la capacité en charge, ni une surveillance permanente.
+
+**Les erreurs métier SQL et les erreurs de transport BullMQ sont distinctes.**
+Des files sans échec ne signifient pas que chaque import fournisseur est complet.
+Le repli cron API coexiste encore avec le worker : le résultat SQL ne permet pas
+d'attribuer les imports réussis à un consommateur précis. Le test réel de lecture
+depuis `JobsRole` de l'entrée 004 reste une preuve séparée.
+
+### Suite et retour arrière
+
+Aucun code applicatif, flag, service, déploiement ou paramètre de production
+n'a été modifié. Relecture SSM finale : `BULLMQ_ENABLED`,
+`DIDIT_KYC_ARCHIVE_ENABLED` et `DIDIT_ADMIN_REVIEW_ENABLED` restent `false`.
+Le plan de bascule 004 reste **non appliqué**. Aucun retour arrière
+métier nécessaire ; ne pas supprimer les résultats ni rejouer automatiquement
+les imports. Prochaine étape proposée : corriger/tester localement les requêtes
+et le parseur Vitals, qualifier le refus de rendu lent, puis refaire une recette
+contrôlée avant de valider la bascule exclusive BullMQ. Contrôles de syntaxe Node,
+`git diff --check` et contrôle de documentation infrastructure réussis. Le nombre
+de fichiers signalé par ce dernier sous WSL inclut les différences de fins de
+ligne préexistantes : le statut Git Windows ne montre que ce journal modifié.
+Aucune normalisation du dépôt, aucun commit ni push.
+
+## INFRA-2026-12-10-004 — Accès Google du worker vérifiés, plan de bascule API préparé
+
+### Métadonnées et périmètre
+
+10 décembre 2026, Africa/Kinshasa. Opérateur : assistant, après accord pour
+tester les accès Stores du worker et préparer la prochaine étape. Production.
+Statut : **contrôle fournisseur réussi ; plan candidat non appliqué**.
+Aucun changement du service ECS, de SSM, d'IAM ou de données métier pendant
+cette étape. Le repli cron API reste actif.
+
+### Contrôle réel depuis le rôle worker
+
+Une tâche Fargate ponctuelle a utilisé exactement l'image immuable et le rôle
+`zwanga-api-production-JobsRole` de la définition `zwanga-api-production-jobs:5`.
+Identité AWS, nombre de tâches, stabilité des services et image commune API/worker
+contrôlés avant lancement. Seule la commande de cette tâche isolée était remplacée
+par un diagnostic ; le service jobs est resté à un worker.
+
+Le diagnostic a instancié les classes **compilées de l'image déployée**
+`StoreConfig`, `StoreAuth`, `StoreHttp` et `GooglePlayProvider`, puis exécuté
+`sync(..., 'connection', ...)` avec une échéance globale de 75 secondes.
+Pas de bootstrap Nest, SQL ou BullMQ, ni de lecture de fichiers locaux `.env`.
+Résultats issus des appels réels, sans exposer les tokens ni les réponses :
+
+| Capacité | Résultat |
+| --- | --- |
+| Google Play — lecture des avis, au plus un avis demandé | disponible |
+| Android Vitals — lecture du jeu de métriques crash | disponible |
+| Google Cloud Storage — liste bornée des rapports statistiques | disponible |
+
+L'échange WIF avec les credentials temporaires ECS et les trois autorisations
+de lecture sont donc vérifiés depuis **JobsRole**, et non seulement relus dans IAM.
+La tâche `3e6e51677810404fb4e8129db55812c3` s'est terminée avec le code 0 et un
+marqueur `passed=true`. Aucun edit Google, publication, réponse à un avis, SMS,
+écriture Didit ou écriture SQL n'a été exécuté. Un faible coût Fargate ponctuel
+est associé à ce diagnostic ; aucune capacité permanente supplémentaire créée.
+
+**Limite :** ce test ne constitue pas un import durable enregistré dans l'admin,
+ni une validation des parseurs de rapports complets ou des accès Apple. Un test
+« connexion Google » via l'admin de production a été demandé à l'opérateur pour
+vérifier aussi l'autorisation HTTP, l'enregistrement du job et son historique.
+Ne pas fabriquer un utilisateur admin, un token ou une ligne SQL pour contourner
+ce parcours. Tant que le repli API coexiste, un job normal peut être pris par
+l'API ou par le worker ; son succès seul ne permet pas d'attribuer le consommateur.
+
+### Plan de bascule préparé, non exécuté
+
+Le fichier opérateur actif conserve `enable_background_jobs=false`. Pour obtenir
+un candidat sans modifier ce désir actuellement appliqué :
+
+```bash
+terraform plan -input=false -lock-timeout=30s -detailed-exitcode \
+  -var-file=operators.tfvars -var=enable_background_jobs=true \
+  -out=jobs-api-cutover-candidate-20261210.tfplan
+```
+
+Génération à **01 h 00 min 44 s**, Africa/Kinshasa. Plan complet et applicable,
+revu en mémoire sans afficher les valeurs sensibles : **0 ajout, 1 modification,
+0 suppression**. Seule ressource concernée :
+`aws_ssm_parameter.ecs_environment["BULLMQ_ENABLED"]`, valeur `false` → `true`.
+Empreinte SHA-256 :
+`5870f96e4697c01412c68e5a074fb596c1a8d1764364a96ae183741d4c200f8f`.
+Plan ignoré par Git, à ne pas partager : il peut contenir d'autres secrets de l'état.
+
+**Aucun apply ni redéploiement API.** Ce plan ne renouvelle pas les tâches ECS.
+Les paramètres SSM injectés ne sont chargés qu'au démarrage du conteneur ; le
+changement seul ne désactive donc pas les crons dans les deux tâches déjà lancées.
+
+Avant une bascule approuvée : terminer la validation métier contrôlée, synchroniser
+`operators.tfvars` avec la valeur explicitement approuvée, régénérer/revoir le plan,
+l'appliquer puis renouveler progressivement le service API sur son image épinglée,
+sans remplacer cette image par un template `latest`. Vérifier la configuration de
+déploiement ECS et les marges SQL avant le renouvellement. Observer ensuite les
+résultats métier, les files, SQL et la disponibilité API pendant au moins 30 minutes.
+
+### État observé et retour arrière
+
+Au relevé de **01 h 01**, même worker `:5` et mêmes deux tâches API `:51`,
+tous `HEALTHY`. Dix-neuf heartbeats observés, sept files avec zéro attente,
+zéro échec et zéro retard, 37/37 alarmes `OK`, `/health/live` et `/health` HTTP 200.
+`BULLMQ_ENABLED`, `DIDIT_KYC_ARCHIVE_ENABLED` et `DIDIT_ADMIN_REVIEW_ENABLED` en
+SSM restent `false`. Surveillance ponctuelle, pas un test de charge ni une
+surveillance continue après la fin de cette intervention.
+
+Il n'y a pas de bascule à annuler à cette étape. Après une future bascule, le
+retour arrière consiste à remettre le flag API à `false` via un plan revu,
+renouveler/vérifier les API, puis seulement réduire le worker si nécessaire.
+Ne pas supprimer Valkey, les jobs SQL ni leur historique, et ne pas rejouer les
+opérations dont l'effet fournisseur est incertain. Aucun commit ni push effectué.
+
+Références officielles : [lecture des avis Google Play](https://developers.google.com/android-publisher/api-ref/rest/v3/reviews/list),
+[fédération d'identité AWS vers Google](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-other-clouds),
+[chargement des paramètres SSM dans ECS](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/secrets-envvar-ssm-paramstore.html).
+
+## INFRA-2026-12-10-003 — Premier worker BullMQ activé, repli API conservé
+
+### Métadonnées et périmètre
+
+10 décembre 2026, Africa/Kinshasa. Opérateur : assistant, après accord explicite
+« Oui, appliquer et surveiller le premier worker ». Environnement : production.
+Type : Terraform, ECS et observabilité. Statut : **appliqué ; démarrage vérifié**.
+Cette entrée complète les prérequis des entrées 001 et 002. Elle ne bascule pas
+les crons API vers BullMQ seul et n'active ni l'archivage ni l'arbitrage Didit.
+
+### Précontrôle métier sans lecture de données personnelles
+
+ECS Exec étant désactivé, exécution d'une tâche Fargate ponctuelle sur l'image
+immuable du worker `:5`, avec une commande de diagnostic à la place de Nest.
+Une seule connexion PostgreSQL, TLS avec vérification du certificat, transaction
+`REPEATABLE READ READ ONLY`, délai de requête de 4 secondes et limite globale
+de 45 secondes. Aucun accès aux numéros, messages, documents KYC ou secrets dans
+les sorties ; uniquement des compteurs. Aucun démarrage des traitements métier
+ni appel fournisseur par ce diagnostic. Tâche terminée avec le code 0 :
+`1269977e16b6461e8a9efa41b3a65fb5`.
+
+- SMS : **1 brouillon**, 0 campagne programmée, 0 en cours, 0 suspendue,
+  0 destinataire en attente ou en cours, 0 test SMS en cours.
+- Stores : **0 tâche pending/running/unknown**, y compris les imports manuels.
+  Intégrations Google et Apple activées ; contrôle Google antérieur présent,
+  contrôle Apple antérieur absent. Ces marqueurs ne prouvent pas la réussite
+  future d'un appel depuis le worker.
+- SQL : 27 connexions observées, dont celle du diagnostic active, pour un
+  maximum configuré de 181. Ce relevé ponctuel n'est pas un test de capacité.
+
+### Plan revu, application et ressources
+
+Les contrôles AWS ont confirmé l'API `:51` à 2 tâches saines, le service jobs
+`:5` à zéro tâche, l'image commune épinglée par digest et les drapeaux attendus.
+Les 22 alarmes existantes étaient `OK`. Le nouveau plan a été comparé en mémoire
+au candidat 001 : **tous les changements de ressources sont identiques**.
+
+```bash
+terraform plan -input=false -lock-timeout=30s -detailed-exitcode \
+  -var-file=operators.tfvars -out=jobs-first-worker-approved-20261210.tfplan
+terraform apply -input=false jobs-first-worker-approved-20261210.tfplan
+terraform plan -input=false -lock-timeout=30s -detailed-exitcode \
+  -var-file=operators.tfvars
+```
+
+Plan généré à 00 h 40 min 36 s ; SHA-256 vérifié avant application :
+`30cdd4ac9fc70e71ded290c9303b75f7d8a7123b5873ef69986d5f7649cd425d`.
+Application achevée à **00 h 42 min 19 s**, code 0 :
+**16 ajouts, 1 modification, 1 suppression**.
+
+- `aws_ecs_service.jobs[0]` : nombre souhaité 0 → 1, définition conservée sur
+  **`:5`**, image ECR immuable identique à celle de l'API.
+- Quinze alarmes créées : heartbeat et deux alarmes pour chacune des sept files.
+- Modèle Terraform de tâche jobs remplacé pour ajouter les références SSM Stores ;
+  ce remplacement n'a pas fait changer la révision du service en fonctionnement.
+- API, RDS, Redis applicatif, Valkey BullMQ et paramètres SSM : aucun changement.
+- `operators.tfvars` conserve `enable_background_jobs_infra=true`,
+  `background_jobs_desired_count=1`, **`enable_background_jobs=false`** ; son
+  commentaire indique désormais l'application effective.
+- Les fichiers de plan restent ignorés par Git : ils peuvent contenir des secrets.
+  Ne pas les joindre, publier ni afficher en JSON brut.
+
+### Surveillance et limites de validation
+
+Worker `6599e9b3145f407a8c38dc45a53bc5e1`, démarré à **00 h 42 min 50 s** :
+`RUNNING`, puis `HEALTHY`, sans remplacement pendant les contrôles initiaux.
+Les sept files publient leurs métriques : SMS, preuves KYC, noms de profil,
+mises à jour applicatives, expiration des trajets, arbitrage KYC et imports Stores.
+Au dernier relevé (heartbeat à **00 h 48 min 56 s**), chacune rapporte zéro
+attente, zéro échec et zéro retard d'attente. **Sept heartbeats successifs**
+sont présents ; aucune erreur BullMQ n'a été relevée dans les événements du
+worker examinés. La même tâche est restée saine pendant cette observation.
+
+Deux lignes d'avertissement de démarrage ont été classifiées sans afficher
+les logs bruts : avertissement `pg-connection-string` sur la compatibilité
+future des modes SSL, puis conseil Node `--trace-warnings`. Le premier indique
+que les modes concernés sont actuellement traités comme `verify-full` ; ce
+n'est pas une preuve de désactivation TLS. Prévoir une revue du mode SSL
+explicite avant une future mise à niveau majeure du client PostgreSQL.
+
+Les alarmes nouvelles ont transitoirement affiché `INSUFFICIENT_DATA` et
+l'alarme heartbeat `ALARM` avant réception des métriques. Elles sont toutes
+revenues `OK` : **37/37 alarmes** au relevé suivant. Une notification d'alerte
+de démarrage peut donc avoir été envoyée par SNS ; aucune alarme n'a été désactivée.
+
+Les deux tâches API initiales sont conservées et `HEALTHY`. Les probes externes
+`/health/live` et `/health` répondent HTTP 200. Le plan post-application s'est
+terminé à **00 h 44 min 11 s**, code 0, **aucun changement**.
+
+Derniers points CloudWatch disponibles à 00 h 47 (maximum par minute) :
+worker CPU 1,99 %, RAM 8,20 % ; API CPU 2,63 %, RAM 32,13 % ; RDS CPU 6,07 %,
+22 connexions. Valkey jobs : mémoire 2,12 % / 2,00 % selon le nœud, aucune
+éviction rapportée. Le CPU worker avait atteint 58,46 % au démarrage puis diminué.
+Ces chiffres reflètent une activité faible, pas une capacité sous charge.
+
+Une sonde `/health` depuis le PC a pris 9,84 s, toujours avec HTTP 200. Vérification
+complémentaire : deux cibles ALB `healthy`, dernier p95 `TargetResponseTime`
+101,7 ms (maximum 105,1 ms), aucune donnée 5xx publiée dans la fenêtre de 15 min.
+Les sondes suivantes ont répondu en 1,45 s (`/health/live`) et 0,81 s (`/health`).
+Les mesures ne corroborent donc pas un ralentissement serveur correspondant ;
+elles ne permettent pas à elles seules d'attribuer précisément le délai réseau.
+
+Contrôles locaux : **11/11 tests** `test/background-jobs-infra.test.cjs`, contrôle
+documentaire infrastructure et vérification des espaces du changelog réussis.
+Le statut Git Windows ne montre que ce changelog modifié ; le fichier opérateur,
+les diagnostics ponctuels et les plans sont ignorés. Aucun commit ni push effectué.
+
+Surveillance ponctuelle de mise en service, non automatisation récurrente.
+Un heartbeat et des files sans échec ne certifient pas chaque traitement métier.
+Aucun SMS, import Store ou dossier Didit n'a été créé pour tester les fournisseurs.
+L'échange Google WIF réel depuis le worker et les droits métier Play/GCS restent
+à tester au moyen d'un import contrôlé ; l'IAM a seulement été validé à l'étape 002.
+
+### Impacts, protections et suite
+
+Le worker ajoute la facturation Fargate 0,25 vCPU / 1 Gio, son IPv4 et ses alarmes.
+Le diagnostic ponctuel entraîne également un faible coût Fargate. Aucune migration
+SQL, modification IAM supplémentaire, ouverture réseau ni suppression de données
+n'a été effectuée. Les handlers activés peuvent désormais exécuter leurs écritures
+métier ; les baux SQL et l'idempotence protègent la coexistence avec les crons API.
+
+Le flag API SSM `BULLMQ_ENABLED` reste `false`. Le worker utilise sa valeur locale
+`true`. `DIDIT_KYC_ARCHIVE_ENABLED=false` et `DIDIT_ADMIN_REVIEW_ENABLED=false`
+restent en place. SMS marketing reste activé comme avant ; la synchronisation
+planifiée Stores reste désactivée, sans empêcher de futurs imports manuels.
+
+Prochaine étape séparée : choisir un import Store contrôlé, vérifier son résultat,
+puis examiner la bascule API via `enable_background_jobs=true`, nouveau plan revu
+et renouvellement progressif des tâches API. Ne pas combiner cette bascule avec
+l'activation Didit ou une campagne SMS réelle sans validation distincte.
+
+### Retour arrière
+
+Tant que le repli API est confirmé actif, remettre
+`background_jobs_desired_count=0` dans le fichier opérateur, générer et revoir un
+nouveau plan, puis l'appliquer après accord. Ne pas réappliquer l'ancien plan et
+ne pas supprimer le Valkey ni les données métier. Après une future bascule API,
+réactiver d'abord le repli et vérifier les nouvelles tâches API avant d'arrêter
+le worker. L'arrêt n'annule pas les effets métier déjà produits ; ne pas rejouer
+une opération dont le résultat est incertain.
+
+## INFRA-2026-12-10-002 — Autorisation Google WIF du worker BullMQ
+
+### Métadonnées et périmètre
+
+10 décembre 2026, validation à 00 h 26 min 39 s, Africa/Kinshasa. Opérateur :
+assistant, après accord explicite de l'équipe pour cette modification ciblée.
+Environnement : production. Type : IAM Google / accès intercloud.
+Statut : **permissions appliquées et relues ; worker toujours arrêté**.
+Cette opération résout le premier prérequis de l'entrée 001 ; elle ne constitue
+pas une autorisation d'appliquer le plan Terraform ni de reprendre des campagnes.
+
+### Modification réalisée
+
+Projet Google `zwanga-512110` (`243495792368`), pool `zwanga-aws-prod`, provider
+AWS `ecs-fargate`. Le compte de service ciblé est celui référencé par le
+paramètre SSM `STORE_GOOGLE_CLIENT_EMAIL` de production.
+
+1. La condition du provider accepte désormais uniquement les sessions des
+   deux rôles suivants, toujours dans le compte AWS `046374119247` :
+   `zwanga-api-production-ECSTaskRole` et `zwanga-api-production-JobsRole`.
+   Le préfixe exact de chaque rôle se termine par `/` ; aucun joker n'a été ajouté.
+2. Le rôle worker a été ajouté au binding `roles/iam.workloadIdentityUser`
+   du compte de service, avec le principal exact :
+
+   ```text
+   principalSet://iam.googleapis.com/projects/243495792368/locations/global/workloadIdentityPools/zwanga-aws-prod/attribute.aws_role/zwanga-api-production-JobsRole
+   ```
+
+La condition complète du provider après modification est :
+
+```text
+assertion.account == '046374119247' && (assertion.arn.startsWith('arn:aws:sts::046374119247:assumed-role/zwanga-api-production-ECSTaskRole/') || assertion.arn.startsWith('arn:aws:sts::046374119247:assumed-role/zwanga-api-production-JobsRole/'))
+```
+
+### Vérification et impacts
+
+- Avant écriture : identité AWS, existence du rôle worker, références SSM,
+  provider actif, condition précédente et mapping contrôlés. Toute différence
+  inattendue aurait interrompu l'opération.
+- Après écriture : condition relue à l'identique ; compte AWS et mapping
+  d'attributs conservés. Le binding API reste présent.
+- Comparaison de toutes les autorisations directes du compte de service :
+  seul le principal worker a été ajouté ; aucun autre membre, rôle ou condition
+  n'a changé. Pas de nouvelle clé privée, ni de nouveaux droits Play/GCS.
+- Service ECS jobs relu : révision `:5`, **0 tâche souhaitée, 0 en cours**.
+- Aucun `terraform apply`, déploiement, changement SSM, migration SQL, campagne
+  ou import Store n'a été exécuté. Aucune nouvelle capacité facturable démarrée.
+- `operators.tfvars` conserve le candidat à un worker et le flag API `false` ;
+  seul son commentaire de prérequis a été actualisé dans cette étape.
+
+La relecture IAM ne remplace pas un échange réel de jeton depuis une tâche
+worker. La propagation IAM, l'authentification effective et les droits métier
+Google Play/GCS restent à contrôler lors de la mise en service approuvée.
+
+### Suite et retour arrière
+
+Vérifier d'abord les campagnes SMS et imports manuels en attente, puis obtenir
+l'accord de démarrage. Revalider le candidat Terraform de l'entrée 001 avant
+application si l'état ou la configuration ont changé ; garder la bascule API
+désactivée pendant les premiers contrôles du worker. L'archivage et l'arbitrage
+Didit restent hors de cette activation.
+
+Pour révoquer seulement cet ajout, retirer le principal worker du binding
+`roles/iam.workloadIdentityUser`, puis rétablir la condition API seule de
+l'entrée 001. Relire préalablement l'état pour préserver toute modification
+ultérieure ; ne jamais remplacer la politique IAM entière ni supprimer le
+principal API. Si des workers sont alors actifs, coordonner l'arrêt des imports
+avant révocation. Aucune révocation n'a été exécutée dans cette intervention.
+
+Références : [condition du provider AWS](https://cloud.google.com/sdk/gcloud/reference/iam/workload-identity-pools/providers/update-aws)
+et [ajout ciblé d'un binding](https://cloud.google.com/sdk/gcloud/reference/iam/service-accounts/add-iam-policy-binding).
+
+## INFRA-2026-12-10-001 — Plan du premier worker BullMQ, activation non effectuée
+
+### Métadonnées et objectif
+
+10 décembre 2026, Africa/Kinshasa. Opérateur : assistant, à la demande de
+l'équipe. Environnement : production. Statut : **planifié, non appliqué**.
+Types : Terraform, observabilité, vérification IAM en lecture seule.
+Objectif : préparer un seul worker après la livraison applicative, sans
+basculer les crons API et sans déclencher de traitements pendant cette intervention.
+
+### État vérifié et configuration locale
+
+- API `zwanga-api-production-api:51` : 2 tâches souhaitées/en cours,
+  déploiement `COMPLETED`.
+- Worker `zwanga-api-production-jobs:5` : 0 tâche souhaitée/en cours,
+  déploiement `COMPLETED`. Une définition déployée ne prouve pas qu'un worker tourne.
+- Contrôle précédent, revalidé pendant la préparation : l'API et la révision
+  worker `:5` ont la même image ECR épinglée par digest.
+- `operators.tfvars` (fichier opérateur local ignoré par Git) prépare désormais
+  `background_jobs_desired_count=1`, avec `enable_background_jobs_infra=true`
+  et **`enable_background_jobs=false`**. Cette modification n'a pas été appliquée.
+- Aucun changement de `.env`, de valeur SSM, de permission IAM, de campagne ou
+  de configuration Google n'a été effectué.
+
+### Plan complet sauvegardé et relu sans divulgation de secrets
+
+Depuis `infra-aws`, avec Terraform 1.14.6 sous WSL :
+
+```bash
+terraform validate
+terraform plan -input=false -lock-timeout=30s -detailed-exitcode \
+  -var-file=operators.tfvars -out=jobs-first-worker-20261210.tfplan
+```
+
+Le plan a été généré le 10 décembre à 00 h 17 min 24 s, heure de Kinshasa
+(`2026-12-09T23:17:24Z`). Résultat : **16 ajouts, 1 modification, 1 suppression**.
+Le contrôle JSON a été fait en mémoire, en n'affichant que les noms des
+ressources, les actions et les attributs techniques non sensibles.
+
+| Ressource | Changement prévu |
+| --- | --- |
+| Alarmes `jobs_heartbeat`, `jobs_backlog`, `jobs_failed` | Création de 15 alarmes : heartbeat et deux alarmes pour chacune des sept files |
+| `aws_ecs_service.jobs[0]` | Seul `desired_count` passe de 0 à 1 ; la définition de tâche reste explicitement `zwanga-api-production-jobs:5` |
+| `aws_ecs_task_definition.jobs[0]` | Remplacement du template Terraform `:3`, pour ajouter 15 références SSM Stores ; ce n'est pas le remplacement de la révision `:5` utilisée par le service |
+| Service API, RDS, Redis applicatif, Valkey BullMQ, paramètre SSM `BULLMQ_ENABLED` | Aucun changement ; le flag reste `false` |
+
+Le template Terraform conserve son image `:latest`, mais le plan ne le fait
+**pas** utiliser au service : celui-ci reste sur `:5`, épinglée par la CI.
+Ne pas remplacer manuellement cette révision par le nouveau template.
+
+Le plan contient potentiellement les secrets et l'état : il est couvert par
+`.gitignore`, ne doit être ni commité, ni joint à un ticket, ni partagé en JSON brut.
+Empreinte SHA-256 du candidat :
+`A943B71E2D3B53EE27BC4DE1EB2FED00F47CB98D24F8ECB48ADD6F44F677564F`.
+
+### Prérequis bloquant la mise en service
+
+1. **Google WIF : rôle worker non autorisé, constat confirmé.** Le provider
+   est actif, mais sa condition impose le compte AWS `046374119247` et le
+   préfixe STS `assumed-role/zwanga-api-production-ECSTaskRole/` uniquement.
+   Le binding `roles/iam.workloadIdentityUser` du compte de service Google ne
+   contient également que ce rôle API. `zwanga-api-production-JobsRole` est
+   absent des deux contrôles. Après accord explicite, ajouter uniquement ce
+   rôle aux deux niveaux, en conservant le rôle API et la restriction de compte.
+   Ne pas ouvrir l'accès à tous les rôles AWS et ne pas créer de clé privée.
+   Les droits Google Play/GCS métier et l'échange réel depuis le worker restent
+   à vérifier ; une configuration IAM cohérente ne certifie pas tous les imports.
+2. **Reprise métier : inventaire des campagnes non réalisé.** Le précontrôle SSM
+   a relevé `SMS_MARKETING_ENABLED=true` et `SMS_MARKETING_PROVIDER_CONFIRMED=true`.
+   Examiner les campagnes programmées/en cours et leurs destinataires avant
+   démarrage. Le repli API peut déjà les traiter ; démarrer le worker n'est pas
+   un test à vide. `STORE_SYNC_ENABLED=false` n'arrête pas les imports manuels
+   déjà en attente lorsque `STORE_MANAGEMENT_ENABLED=true`.
+3. **Didit : garder les protections en place.** Le précontrôle SSM a relevé
+   `DIDIT_KYC_ARCHIVE_ENABLED=false` et `DIDIT_ADMIN_REVIEW_ENABLED=false`.
+   La présente étape ne les active pas.
+
+### Validation, impacts et suite
+
+- `terraform validate` : valide, zéro erreur et zéro avertissement.
+- `terraform fmt -check operators.tfvars` : valide après formatage local.
+- `node --test test/background-jobs-infra.test.cjs` : **11 tests réussis**.
+- Plan complet : code de sortie 2 (changements présents), `applyable=true`,
+  `complete=true`, `errored=false`. Aucun `apply`, démarrage ou envoi réalisé.
+- Impact après application seulement : un worker Fargate 0,25 vCPU / 1 Gio,
+  son IPv4 et 15 alarmes ajoutent des coûts. Aucun nouveau Redis, changement
+  de capacité API/RDS, migration SQL ou arrêt de service n'est prévu par ce plan.
+  Le worker pourra cependant écrire les données métier de ses traitements.
+
+Après résolution des prérequis et approbation, revérifier le plan si l'état
+ou les fichiers ont changé, puis appliquer le candidat explicitement approuvé.
+Contrôler les logs, la santé, le heartbeat, les sept files et les résultats
+métier. Ce n'est qu'ensuite qu'un autre plan pourra activer
+`enable_background_jobs=true`, suivi du renouvellement progressif des tâches API.
+Surveiller alors au moins 30 minutes : retards métier, échecs, SQL et latence API.
+
+### Retour arrière
+
+Avant toute bascule API, remettre le nombre souhaité de workers à zéro via
+un nouveau plan revu ; garder le repli API actif. Après bascule, remettre d'abord
+le flag API à `false`, renouveler et vérifier les tâches API, puis arrêter le
+worker. Ne supprimer ni les tables métier ni le Valkey ; ne pas rejouer un SMS
+dont le résultat est incertain. La suspension des traitements n'annule pas
+les effets métier déjà exécutés.
+
 ## INFRA-2026-12-09-001 — Préparation des imports Stores dans le worker BullMQ
 
 ### Métadonnées et objectif

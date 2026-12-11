@@ -215,7 +215,9 @@ const METRICS = [
     unit: 'provider_percentage',
     aggregation: 'none',
     description:
-      'Taux journalier Android Vitals ; ne pas additionner ni moyenner sans pondération.',
+      name === 'slowStartRate'
+        ? 'Taux journalier séparé par type COLD/WARM/HOT, dans les données détaillées uniquement ; ni total global ni alerte sans type de démarrage.'
+        : 'Taux journalier Android Vitals ; ne pas additionner ni moyenner sans pondération.',
   })),
 ];
 const OFFICIAL_NAMES: Record<string, string> = {

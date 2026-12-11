@@ -20,7 +20,12 @@ import {
 } from 'class-validator';
 import { CASE_STATES, DOCUMENT_OPTIONS, SERVICE_CODES } from './pro-service.types';
 import type { CaseState, ServiceCode } from './pro-service.types';
+import { DocumentPackSelectionDto } from './document-pack.dto';
+import { DOCUMENT_PACK_CODES } from './document-pack.types';
+import type { DocumentPackCode } from './document-pack.types';
 export class ApplicationDto {
+  @IsOptional() @IsIn(DOCUMENT_PACK_CODES) documentVehicleType?: DocumentPackCode;
+  @IsOptional() @ValidateNested() @Type(() => DocumentPackSelectionDto) documentPack?: DocumentPackSelectionDto;
   @IsString() @MinLength(3) @MaxLength(180) fullName: string;
   @IsString() @Matches(/^\+?[\d ()-]{8,20}$/) phone: string;
   @IsString() @MaxLength(180) vehicleDescription: string;

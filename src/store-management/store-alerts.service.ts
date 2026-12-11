@@ -13,6 +13,7 @@ import {
 import { StorePageDto } from './store.dto';
 import { STORE_PLATFORMS, day } from './store.types';
 import { METRIC_CATALOG } from './store.reports';
+import { GOOGLE_SLOW_START_RATE } from './google-vitals-dimensions';
 import { storeAudit } from './store-operations.service';
 
 export function metricAlert(
@@ -129,8 +130,10 @@ export class StoreAlertsService {
                 `SELECT date::text,SUM(value)::text AS value FROM store_metrics WHERE platform=$1 AND "appId"=$2 AND metric=$3
               AND (platform<>'google' OR dataset NOT LIKE 'installs%' OR dataset='installs')
               AND (platform<>'google' OR dataset NOT LIKE '%MetricSet_by_version')
+              AND metric<>$4
               AND date>=current_date-interval '14 days' AND date<current_date GROUP BY date ORDER BY date DESC LIMIT 2`,
-                [platform, appId, rule.metric],
+                // A threshold without a startType must not sum COLD/WARM/HOT.
+                [platform, appId, rule.metric, GOOGLE_SLOW_START_RATE],
               );
               // Compare consecutive provider days only; missing/private data is never zero.
               if (

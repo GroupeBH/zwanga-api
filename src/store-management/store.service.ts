@@ -31,6 +31,7 @@ import {
 import { storePermissions } from './store.permissions';
 import { METRIC_CATALOG } from './store.reports';
 import { STORE_DATA_TASKS, storeSourceDiagnostics } from './store-diagnostics';
+import { GOOGLE_SLOW_START_RATE } from './google-vitals-dimensions';
 import {
   StoreIntegration,
   StoreReviewWorkflow,
@@ -421,7 +422,7 @@ export class StoreService {
         order: { platform: 'ASC' },
       });
     const generation = revisions.map((r) => r.updatedAt.getTime()).join(':');
-    const key = `store:dashboard:v3:${generation}:${this.config.appId('google')}:${this.config.appId('apple')}:${range.from}:${range.to}:${query.platform ?? ''}:${query.country ?? ''}:${query.version ?? ''}`;
+    const key = `store:dashboard:v4:${generation}:${this.config.appId('google')}:${this.config.appId('apple')}:${range.from}:${range.to}:${query.platform ?? ''}:${query.country ?? ''}:${query.version ?? ''}`;
     const cached = await this.cache.get<unknown>(key);
     if (cached) return cached;
     const seriesQuery = this.repository.db
@@ -443,6 +444,12 @@ export class StoreService {
     seriesQuery.andWhere(query.version
       ? "(m.platform<>'google' OR m.dataset NOT LIKE '%MetricSet')"
       : "(m.platform<>'google' OR m.dataset NOT LIKE '%MetricSet_by_version')");
+    // Google requires COLD/WARM/HOT for this rate. No meaningful global rate
+    // can be obtained by summing (or averaging) those overlapping populations.
+    // Preserve all dimensions through metrics(); omit from dimensionless charts.
+    seriesQuery.andWhere('m.metric <> :dimensionedRate', {
+      dimensionedRate: GOOGLE_SLOW_START_RATE,
+    });
     if (query.country)
       seriesQuery.andWhere("m.dimension::jsonb->>'country'=:country", {
         country: query.country,
@@ -572,6 +579,7 @@ export class StoreService {
       attribution: 'aggregate_only',
       cohortOutcome: 'current_state_of_users_registered_in_period',
       notes: [
+        'Les taux de démarrage lent Google restent séparés par type COLD/WARM/HOT dans les données détaillées ; aucun total global ni moyenne artificielle dans les séries.',
         'Les jours absents sont indisponibles, pas des zéros. Des rapports peuvent être incomplets ou soumis à des seuils de confidentialité.',
         'Google : fuseau du rapport (Vitals America/Los_Angeles). Apple : fuseau du rapport. Cohortes Zwanga : UTC.',
         'Pas de suivi individuel du store vers Zwanga, ni de conversion causale. Les cohortes incluent les comptes passagers/conducteurs encore présents en base.',

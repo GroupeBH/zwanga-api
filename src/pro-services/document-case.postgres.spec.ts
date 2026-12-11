@@ -4,10 +4,14 @@ import { DataSource, EntitySchema } from 'typeorm';
 import { IsolatedPostgres } from '../../test/isolated-postgres';
 import { User } from '../users/entities/user.entity';
 import { AddProServices1780000041000 } from '../database/migrations/1780000041000-AddProServices';
+import { DocumentPackEstimates1780000165000 } from '../database/migrations/1780000165000-DocumentPackEstimates';
 import { PRO_SERVICE_ENTITIES, ProServiceCase, ProServiceEvent } from './pro-service.entities';
 import { ProServiceStore } from './pro-service.store';
 import { ProServiceWorkflow } from './pro-service.workflow';
 import { UpdateDocumentCaseDto } from './pro-service.dto';
+import { ProServiceConfiguration } from './pro-service.configuration';
+import { defaultDocumentPacks } from './document-pack.defaults';
+import { calculateDocumentPack } from './document-pack.calculation';
 
 const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
 (bin ? describe : describe.skip)('one persistent document dossier per account on isolated PostgreSQL', () => {
@@ -24,15 +28,71 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     await db.initialize();
     await db.query('CREATE TABLE users (id uuid PRIMARY KEY, "isActive" boolean NOT NULL DEFAULT true, status text NOT NULL DEFAULT \'active\', "isPhoneVerified" boolean NOT NULL DEFAULT true)');
     const runner = db.createQueryRunner();
-    try { await new AddProServices1780000041000().up(runner); } finally { await runner.release(); }
+    try { await new AddProServices1780000041000().up(runner); await new DocumentPackEstimates1780000165000().up(runner); } finally { await runner.release(); }
     store = new ProServiceStore(db); workflow = new ProServiceWorkflow(store);
   }, 120000);
   afterAll(() => cluster.stop(), 40000);
   beforeEach(async () => {
+    await db.query('UPDATE pro_service_offerings SET "documentPackConfig" = NULL');
     await db.query('TRUNCATE pro_service_events, pro_service_documents, pro_service_ledger, pro_service_cases, users');
     await db.query('INSERT INTO users(id) VALUES($1),($2)', [owner, other]);
   }, 30000);
   const find = (id: string) => db.getRepository(ProServiceCase).findOneByOrFail({ id });
+  const packPayload = () => ({ ...payload(), application: { ...application,
+    documentPack: { code: 'moto' as const, version: 1 },
+    documents: [...new Set(calculateDocumentPack(defaultDocumentPacks(), 'moto').documents.map(d => d.code))],
+  } });
+  it('stores server prices, replays a lost reply after repricing, and never modifies old quotes', async () => {
+    const body = packPayload(), { id } = await store.create(body, owner);
+    const before = await find(id);
+    expect(before.application.documentPackEstimate?.totalMinor).toBe(55381);
+    const configuration = new ProServiceConfiguration(store), config = defaultDocumentPacks();
+    config.creditRateBps = 3000;
+    await configuration.updateDocumentPacks(other, { expectedVersion: 1, config });
+    await expect(store.create(body, owner)).resolves.toEqual({ id });
+    await expect(store.create({ ...body, application: { ...body.application, documentPack: undefined } }, owner)).rejects.toThrow('déjà été utilisée');
+    await expect(store.create({ ...body, submissionKey: randomUUID() }, other)).rejects.toThrow('changé');
+    expect((await find(id)).application).toEqual(before.application);
+    expect((await find(id)).quote).toBeNull();
+    expect(await db.query('SELECT * FROM pro_service_ledger')).toEqual([]);
+  });
+  it('serializes competing admin price updates, audits one change, and keeps terms unchanged', async () => {
+    const configuration = new ProServiceConfiguration(store);
+    const before = await store.catalogue(true);
+    const changes = await Promise.allSettled([1, 2].map(() => configuration.updateDocumentPacks(other, { expectedVersion: 1, config: defaultDocumentPacks() })));
+    expect(changes.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    expect(changes.filter(r => r.status === 'rejected')).toHaveLength(1);
+    expect((await store.catalogue(true)).map(p => p.terms)).toEqual(before.map(p => p.terms));
+    expect(await db.getRepository(ProServiceEvent).countBy({ action: 'document_packs_updated' })).toBe(1);
+    const publicData = await store.documentPacks();
+    expect(publicData).not.toHaveProperty('config'); expect(publicData).not.toHaveProperty('analysis'); expect(publicData.items).toHaveLength(4);
+    expect((await store.documentPacks(true)).config?.version).toBe(2);
+  });
+  it('preserves a committed pack when adding documents, including a durable update replay', async () => {
+    const body = packPayload(), { id } = await store.create(body, owner);
+    await db.getRepository(ProServiceCase).update(id, { status: 'accepted', acceptedAt: new Date(), acceptedQuoteVersion: 1, quote: { version: 1, totalMinor: 55381 } as any });
+    const before = await find(id);
+    const dto = { mutationId: randomUUID(), expectedUpdatedAt: before.updatedAt.toISOString(), contactConsent: true,
+      application: { ...body.application, documents: [...body.application.documents, 'attestation-perte'] } };
+    await store.updateDocumentCase(id, owner, dto); await store.updateDocumentCase(id, owner, dto);
+    const after = await find(id);
+    expect(after.application.documentPackEstimate).toEqual(before.application.documentPackEstimate);
+    expect(after.quote).toEqual(before.quote); expect(after.status).toBe('accepted');
+    await expect(store.updateDocumentCase(id, owner, { ...dto, mutationId: randomUUID(), expectedUpdatedAt: after.updatedAt.toISOString(),
+      application: { ...dto.application, documentPack: undefined, documents: [...dto.application.documents, 'carte-rose'] } })).rejects.toThrow('sans modifier');
+  });
+  it('refreshes an uncommitted pack only through an explicit new selection and keeps one dossier', async () => {
+    const body = packPayload(), { id } = await store.create(body, owner), before = await find(id);
+    const configuration = new ProServiceConfiguration(store), config = defaultDocumentPacks(); config.creditRateBps = 3000;
+    await configuration.updateDocumentPacks(other, { expectedVersion: 1, config });
+    const dto = { mutationId: randomUUID(), expectedUpdatedAt: before.updatedAt.toISOString(), contactConsent: true,
+      application: { ...body.application, documentPack: { code: 'moto' as const, version: 2 } } };
+    await store.updateDocumentCase(id, owner, dto);
+    expect((await find(id)).application.documentPackEstimate?.version).toBe(2);
+    expect((await find(id)).application.documentPackEstimate?.totalMinor).toBeGreaterThan(55381);
+    await expect(store.create({ ...body, submissionKey: randomUUID() }, owner)).rejects.toThrow();
+    expect(await db.getRepository(ProServiceCase).count()).toBe(1);
+  });
   const edit = (item: ProServiceCase, overrides: Partial<UpdateDocumentCaseDto> = {}) => ({
     mutationId: randomUUID(), expectedUpdatedAt: item.updatedAt.toISOString(), contactConsent: true,
     application: { ...application, documents: ['carte-rose', 'assurance-auto'] }, ...overrides,

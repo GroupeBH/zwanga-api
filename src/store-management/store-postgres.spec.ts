@@ -289,6 +289,62 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       await repository.enqueue({ ...job('analytics-key', 'analytics_request'), platform: 'apple', appId: '123', input: { from: '1970-01-01', to: '1970-01-01', accessType: 'ONGOING' } });
       await expect(repository.enqueue({ ...job('analytics-key', 'analytics_request'), platform: 'apple', appId: '123', input: { from: '1970-01-01', to: '1970-01-01', accessType: 'ONE_TIME_SNAPSHOT' } })).rejects.toThrow();
     });
+    it('stores start-type rates idempotently without creating a dimensionless dashboard total', async () => {
+      await repository.enqueue(job('slow-start', 'vitals'));
+      const claimed = (await repository.claim('google', 'com.test'))!;
+      const batch = { partitions: [false, true].map(byVersion => ({
+        dataset: 'slowStartRateMetricSet' + (byVersion ? '_by_version' : ''),
+        date: '2026-01-01', revision: '2026-01-03',
+        points: ['COLD', 'WARM', 'HOT'].map((startType, index) => ({
+          date: '2026-01-01', metric: 'google.slowStartRate', value: index + 1,
+          dimension: JSON.stringify({ ...(byVersion ? { version: '182' } : {}), startType }),
+        })),
+      })) };
+      await repository.apply(claimed, batch);
+      await repository.apply(claimed, batch);
+      expect(await db.getRepository(StoreMetric).count()).toBe(6);
+      const service = downloadService();
+      const filter = { from: '2026-01-01', to: '2026-01-02', platform: 'google' as const };
+      for (const version of [undefined, '182']) {
+        const board = await service.dashboard({ ...filter, version }) as any;
+        expect(board.series).toEqual([]);
+        expect(board.notes.join(' ')).toContain('COLD/WARM/HOT');
+      }
+      const detail = await service.metrics({ ...filter, version: '182', page: 1, limit: 25 });
+      expect(detail.total).toBe(3);
+      expect(detail.items.map(p => JSON.parse(p.dimension).startType).sort()).toEqual(['COLD', 'HOT', 'WARM']);
+      // A complete correction replaces this dataset/day, not other breakdowns.
+      await repository.apply(claimed, { partitions: [{ ...batch.partitions[1], revision: '2026-01-04',
+        points: [{ ...batch.partitions[1].points[0], value: 0.5 }] }] });
+      const corrected = await service.metrics({ ...filter, version: '182', page: 1, limit: 25 });
+      expect(corrected.total).toBe(1);
+      expect(Number(corrected.items[0].value)).toBe(0.5);
+      expect(await db.getRepository(StoreMetric).count()).toBe(4);
+    });
+    it('does not generate false start-type threshold alerts while other rate alerts still fire', async () => {
+      const config = new StoreConfig(new ConfigService({ STORE_MANAGEMENT_ENABLED: 'true', STORE_GOOGLE_PACKAGE_NAME: 'com.test' }));
+      const alerts = new StoreAlertsService(config, repository, new StoreAccess(db, config));
+      const [{ date }] = await db.query("SELECT (current_date-1)::text AS date");
+      const ruleRepo = db.getRepository(StoreAlertRule);
+      const rules = await ruleRepo.save(['google.slowStartRate', 'google.crashRate'].map(metric => ({
+        name: metric, platform: 'google' as const, type: 'metric_above', metric, threshold: 4,
+        severity: 'warning', enabled: true, recipients: [], email: false,
+      })));
+      await db.getRepository(StoreMetric).insert([
+        ...['COLD', 'WARM', 'HOT'].map(startType => ({
+          platform: 'google' as const, appId: 'com.test', dataset: 'slowStartRateMetricSet',
+          date, metric: 'google.slowStartRate', dimension: JSON.stringify({ startType }), value: '2',
+        })),
+        { platform: 'google', appId: 'com.test', dataset: 'crashRateMetricSet',
+          date, metric: 'google.crashRate', dimension: '{}', value: '5' },
+      ]);
+      await alerts.evaluate();
+      await alerts.evaluate();
+      const events = await db.getRepository(StoreAlertEvent).find();
+      expect(events).toHaveLength(1);
+      expect(events[0].ruleId).toBe(rules.find(r => r.metric === 'google.crashRate')!.id);
+      expect(events[0].emailState).toBe('not_requested');
+    });
     const downloadService = (
       cache: unknown = {
         get: jest.fn().mockResolvedValue(undefined),

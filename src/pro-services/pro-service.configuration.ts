@@ -8,10 +8,35 @@ import { ProServiceEvent, ProServiceOffering } from './pro-service.entities';
 import { OfferingUpdateDto } from './pro-service.dto';
 import { ProServiceStore } from './pro-service.store';
 import { DOCUMENT_OPTIONS, ServiceCode } from './pro-service.types';
+import { UpdateDocumentPacksDto } from './document-pack.dto';
+import { validateDocumentPacks, calculateDocumentPack } from './document-pack.calculation';
+import { defaultDocumentPacks } from './document-pack.defaults';
+import { documentPackAnalysis } from './document-pack.analysis';
 
 @Injectable()
 export class ProServiceConfiguration {
   constructor(private readonly store: ProServiceStore) {}
+  previewDocumentPacks(dto: UpdateDocumentPacksDto) {
+    validateDocumentPacks(dto.config);
+    return { config: dto.config, version: dto.config.version,
+      items: dto.config.packs.map(p => calculateDocumentPack(dto.config, p.code)), analysis: documentPackAnalysis(dto.config) };
+  }
+  updateDocumentPacks(actorId: string, dto: UpdateDocumentPacksDto) {
+    const config = { ...dto.config, version: dto.expectedVersion + 1 };
+    validateDocumentPacks(config);
+    return this.store.db.transaction(async manager => {
+      const offering = await manager.getRepository(ProServiceOffering).createQueryBuilder('offering')
+        .addSelect('offering.documentPackConfig').where('offering.code = :code', { code: 'documents' })
+        .setLock('pessimistic_write').getOne();
+      if (!offering) throw new NotFoundException('Service introuvable.');
+      if ((offering.documentPackConfig ?? defaultDocumentPacks()).version !== dto.expectedVersion || dto.config.version !== dto.expectedVersion)
+        throw new ConflictException('Les packs ont changé. Rechargez la configuration avant de modifier.');
+      offering.documentPackConfig = config;
+      await manager.save(offering);
+      await this.store.audit(manager, null, actorId, 'document_packs_updated', { config });
+      return this.previewDocumentPacks({ config, expectedVersion: config.version });
+    });
+  }
   update(code: string, actorId: string, dto: OfferingUpdateDto) {
     return this.store.db.transaction(async (manager) => {
       const offering = await manager.findOne(ProServiceOffering, {

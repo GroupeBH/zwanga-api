@@ -1,3 +1,4 @@
+import type { DocumentPackEstimate, DocumentPackSelection } from './document-pack.types';
 export const SERVICE_CODES = [
   'documents',
   'vehicles',
@@ -30,8 +31,14 @@ export const DOCUMENT_OPTIONS = [
   ['controle-technique', 'Contrôle technique'],
   ['autorisation-transport', 'Autorisation de transport'],
   ['assurance-auto', 'Assurance automobile'],
+  ['fiche-enregistrement', 'Fiche d’enregistrement'],
+  ['taxe-stationnement', 'Taxe de stationnement'],
 ] as const;
 export interface ServiceApplication {
+  documentVehicleType?: DocumentPackSelection['code'];
+  documentPack?: DocumentPackSelection;
+  /** Server snapshot only; never accepted from an application DTO. */
+  documentPackEstimate?: DocumentPackEstimate;
   fullName: string;
   phone: string;
   vehicleDescription: string;
