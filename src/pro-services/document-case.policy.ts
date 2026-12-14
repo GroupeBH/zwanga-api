@@ -7,7 +7,8 @@ export function canEditDocumentCase(item: Pick<ProServiceCase, 'serviceCode' | '
   return item.serviceCode === 'documents';
 }
 
-export function documentCaseEditMode(item: Pick<ProServiceCase, 'status' | 'acceptedAt' | 'acceptedQuoteVersion'>): 'full' | 'add_documents' {
+export function documentCaseEditMode(item: Pick<ProServiceCase, 'status' | 'acceptedAt' | 'acceptedQuoteVersion'>): 'full' | 'add_documents' | 'renewal' {
+  if (item.status === 'completed') return 'renewal';
   return item.acceptedAt || item.acceptedQuoteVersion != null || ['accepted', 'processing', 'ready', 'completed'].includes(item.status)
     ? 'add_documents' : 'full';
 }

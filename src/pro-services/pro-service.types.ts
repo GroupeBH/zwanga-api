@@ -35,6 +35,8 @@ export const DOCUMENT_OPTIONS = [
   ['taxe-stationnement', 'Taxe de stationnement'],
 ] as const;
 export interface ServiceApplication {
+  /** Server-created linkage; never accepted from application DTOs. */
+  relatedDocumentCaseId?: string;
   documentVehicleType?: DocumentPackSelection['code'];
   documentPack?: DocumentPackSelection;
   /** Server snapshot only; never accepted from an application DTO. */
@@ -55,6 +57,8 @@ export interface ServiceTerms {
   validatedAt: string;
 }
 export interface ServiceQuote {
+  costBreakdown?: { documents: { code: string; amountMinor: number }[]; feesMinor: number };
+  repaymentInstructions?: string;
   version: number;
   currency: 'CDF' | 'USD';
   totalMinor: number;

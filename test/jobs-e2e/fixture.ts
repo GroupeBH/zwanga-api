@@ -196,7 +196,7 @@ export class JobsE2eFixture {
   // Only the routing provider is simulated; claims, expiry and notifications are SQL.
   readonly maps = {
     getDirections: jest.fn(async () => ({
-      routes: [{ legs: [{ distance: 29999 }] }],
+      routes: [{ legs: [{ distance: 24999 }] }],
     })),
   };
   readonly reviewTime = new Date('2030-01-15T10:00:00Z');
@@ -244,6 +244,7 @@ export class JobsE2eFixture {
         "droppedOffConfirmedByPassenger" boolean DEFAULT false,"droppedOffConfirmedAt" timestamp,
         "arrivalPrompt" jsonb,"updatedAt" timestamp DEFAULT now(),"paymentStatus" text DEFAULT 'pending',
         "paymentAmount" numeric DEFAULT 5000,"cashReceivedAt" timestamp);
+      CREATE TABLE trip_requests(id uuid PRIMARY KEY,"tripId" varchar,"passengerId" uuid NOT NULL,status text,"updatedAt" timestamp);
       CREATE TABLE subscriptions(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"userId" uuid,status text,"startDate" timestamptz,"endDate" timestamptz);`);
     for (const migration of [
       new CanonicalPhoneIdentity1780000119000(),

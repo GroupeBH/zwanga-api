@@ -926,14 +926,18 @@ integration(
         profileNameReminderFingerprint: null,
       });
     });
-    it('expires an old short road trip through BullMQ and durable SQL without dropoff, payment or duplicate notifications', async () => {
+    it('expires old short and empty trips through BullMQ and durable SQL without dropoff, payment or duplicate notifications', async () => {
       const tripId = randomUUID(),
         bookingId = randomUUID(),
-        boundaryId = randomUUID();
+        boundaryId = randomUUID(),
+        emptyId = randomUUID(),
+        emptyBoundaryId = randomUUID();
       const age = 24 * 60 * 60 * 1000;
       for (const [id, departure] of [
         [tripId, new Date(f.reviewTime.getTime() - age - 1)],
         [boundaryId, new Date(f.reviewTime.getTime() - age)],
+        [emptyId, new Date(f.reviewTime.getTime() - 5 * 3600000 - 1)],
+        [emptyBoundaryId, new Date(f.reviewTime.getTime() - 5 * 3600000)],
       ]) {
         await f.db.query(
           `INSERT INTO trips(id,"driverId",status,"departureDate","startedAt","departurePoint","arrivalPoint")
@@ -945,6 +949,10 @@ integration(
         `INSERT INTO bookings(id,"tripId","passengerId",status,"pickedUp","arrivalPrompt")
         VALUES($1,$2,$3,'accepted',true,'{"state":"pending"}')`,
         [bookingId, tripId, f.passenger],
+      );
+      await f.db.query(
+        `INSERT INTO bookings("tripId","passengerId",status) VALUES($1,$2,'pending')`,
+        [boundaryId, f.passenger],
       );
       try {
         f.maps.getDirections.mockClear();
@@ -959,7 +967,7 @@ integration(
           status: 'expired',
           expiredAt: f.reviewTime,
           completedAt: null,
-          expiryRoadDistanceMeters: 29999,
+          expiryRoadDistanceMeters: 24999,
         });
         const [booking] = await f.db.query(
           'SELECT * FROM bookings WHERE id=$1',
@@ -984,6 +992,26 @@ integration(
             ])
           )[0].status,
         ).toBe('ongoing');
+        expect(
+          (
+            await f.db.query('SELECT status FROM trips WHERE id=$1', [
+              emptyBoundaryId,
+            ])
+          )[0].status,
+        ).toBe('ongoing');
+        expect(
+          (
+            await f.db.query(
+              'SELECT status,"expirationReason","expiryRoadDistanceMeters","completedAt" FROM trips WHERE id=$1',
+              [emptyId],
+            )
+          )[0],
+        ).toMatchObject({
+          status: 'expired',
+          expirationReason: 'empty_ongoing_trip_over_5h',
+          expiryRoadDistanceMeters: null,
+          completedAt: null,
+        });
         const replay = await expiryQueue.add(expiryQueue.name, { version: 1 });
         await until(async () => (await replay.getState()) === 'completed');
         expect(f.maps.getDirections).toHaveBeenCalledTimes(1);
@@ -996,13 +1024,23 @@ integration(
           [f.driver, f.passenger].sort(),
         );
         expect(notices.every((n: any) => n.status === 'pending')).toBe(true);
+        const emptyNotices = await f.db.query(
+          'SELECT "userId",status FROM notifications WHERE "eventKey" LIKE $1',
+          [`trip-expiry:v1:${emptyId}:%`],
+        );
+        expect(emptyNotices).toEqual([{ userId: f.driver, status: 'pending' }]);
       } finally {
         await stopWorker();
         // Own disposable fixture IDs only; leave no candidates for the standalone smoke worker.
-        await f.db.query('DELETE FROM bookings WHERE id=$1', [bookingId]);
-        await f.db.query('DELETE FROM trips WHERE id IN ($1,$2)', [
+        await f.db.query('DELETE FROM bookings WHERE "tripId" IN ($1,$2)', [
           tripId,
           boundaryId,
+        ]);
+        await f.db.query('DELETE FROM trips WHERE id IN ($1,$2,$3,$4)', [
+          tripId,
+          boundaryId,
+          emptyId,
+          emptyBoundaryId,
         ]);
       }
     });
@@ -1090,14 +1128,22 @@ integration(
         // Backend-first rollout: neither HTTP retries nor BullMQ may apply an
         // existing uncertain arbitration while the compatible admin is absent.
         f.config.set('DIDIT_ADMIN_REVIEW_ENABLED', 'false');
-        await expect(invoke(definitions, 'retryDiditReview', {
-          kycId: kyc.id,
-          operationId: input.operationId,
-        })).rejects.toMatchObject({ status: 503 });
+        await expect(
+          invoke(definitions, 'retryDiditReview', {
+            kycId: kyc.id,
+            operationId: input.operationId,
+          }),
+        ).rejects.toMatchObject({ status: 503 });
         await startWorker();
-        const pausedWakeup = await reviewQueue.add(reviewQueue.name, { version: 1 });
-        await until(async () => (await pausedWakeup.getState()) === 'completed');
-        expect((await f.reviewRepository.operation(input.operationId))?.state).toBe('pending');
+        const pausedWakeup = await reviewQueue.add(reviewQueue.name, {
+          version: 1,
+        });
+        await until(
+          async () => (await pausedWakeup.getState()) === 'completed',
+        );
+        expect(
+          (await f.reviewRepository.operation(input.operationId))?.state,
+        ).toBe('pending');
         expect(f.reviewWrites.length).toBe(writeCount + 1);
         expect(await notices()).toHaveLength(0);
         f.config.set('DIDIT_ADMIN_REVIEW_ENABLED', 'true');

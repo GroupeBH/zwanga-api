@@ -24,6 +24,7 @@ import {
   validateQuote,
 } from './pro-service.policy';
 import { ProServiceStore } from './pro-service.store';
+import { validateDocumentQuoteDetails } from './document-quote.details';
 
 @Injectable()
 export class ProServiceWorkflow {
@@ -47,6 +48,7 @@ export class ProServiceWorkflow {
         throw new ConflictException(
           'Ce service accepte seulement les demandes pour le moment.',
         );
+      validateDocumentQuoteDetails(dto, item.application.documents);
       const offering = await manager.findOneByOrFail(ProServiceOffering, {
         code: item.serviceCode,
       });

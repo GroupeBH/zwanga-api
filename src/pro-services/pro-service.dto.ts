@@ -68,7 +68,18 @@ export class RetainedDocumentDto {
   @IsString() @MinLength(2) @MaxLength(60) code: string;
   @IsString() @MinLength(2) @MaxLength(160) label: string;
 }
+export class DocumentQuoteLineDto {
+  @IsString() @IsIn(DOCUMENT_OPTIONS.map(([code]) => code)) code: string;
+  @IsInt() @Min(0) @Max(1_000_000_000) amountMinor: number;
+}
+export class DocumentQuoteCostsDto {
+  @IsArray() @ArrayMaxSize(DOCUMENT_OPTIONS.length)
+  @ValidateNested({ each: true }) @Type(() => DocumentQuoteLineDto) documents: DocumentQuoteLineDto[];
+  @IsInt() @Min(0) @Max(1_000_000_000) feesMinor: number;
+}
 export class QuoteServiceDto {
+  @IsOptional() @ValidateNested() @Type(() => DocumentQuoteCostsDto) costBreakdown?: DocumentQuoteCostsDto;
+  @IsOptional() @IsString() @MinLength(10) @MaxLength(2000) repaymentInstructions?: string;
   @IsIn(['CDF', 'USD']) currency: 'CDF' | 'USD';
   @IsInt() @Min(1) @Max(1_000_000_000) totalMinor: number;
   @IsInt() @Min(0) @Max(1_000_000_000) depositMinor: number;

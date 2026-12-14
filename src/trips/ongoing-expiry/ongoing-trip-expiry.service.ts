@@ -22,6 +22,14 @@ export class OngoingTripExpiryService {
     const candidates = await this.repository.claim(now);
     for (const candidate of candidates) {
       try {
+        if (candidate.rule === 'empty') {
+          if (await this.repository.expireEmpty(candidate, now)) expired++;
+          else {
+            await this.repository.defer(candidate, now);
+            deferred++;
+          }
+          continue;
+        }
         let meters = NaN;
         if (
           validRoutePoint(candidate.departurePoint) &&

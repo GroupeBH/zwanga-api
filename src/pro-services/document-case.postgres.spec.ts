@@ -14,7 +14,7 @@ import { defaultDocumentPacks } from './document-pack.defaults';
 import { calculateDocumentPack } from './document-pack.calculation';
 
 const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
-(bin ? describe : describe.skip)('one persistent document dossier per account on isolated PostgreSQL', () => {
+(bin ? describe : describe.skip)('document dossiers, continuations and concurrency on isolated PostgreSQL', () => {
   const cluster = new IsolatedPostgres(bin!);
   let db: DataSource, store: ProServiceStore, workflow: ProServiceWorkflow;
   const owner = randomUUID(), other = randomUUID();
@@ -38,6 +38,24 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     await db.query('INSERT INTO users(id) VALUES($1),($2)', [owner, other]);
   }, 30000);
   const find = (id: string) => db.getRepository(ProServiceCase).findOneByOrFail({ id });
+  it('persists itemization and repayment instructions in the quoted JSON, scoped to its owner and frozen after acceptance', async () => {
+    const { id } = await store.create(payload(), owner);
+    const dto = { currency: 'USD' as const, totalMinor: 10000, depositMinor: 1000,
+      providerName: 'Synthetic provider', description: 'Synthetic document service', validUntil: '2040-01-01T12:00:00Z',
+      installments: [{ dueDate: '2040-02-01T12:00:00Z', amountMinor: 9000 }], retainedDocuments: [],
+      costBreakdown: { documents: [{ code: 'carte-rose', amountMinor: 8500 }], feesMinor: 1500 },
+      repaymentInstructions: 'Test channel only. Validate each receipt.' };
+    await workflow.quote(id, other, dto);
+    expect((await store.detail(id, owner)).quote).toMatchObject(dto);
+    await expect(store.detail(id, other)).rejects.toThrow();
+    await expect(workflow.quote(id, other, { ...dto, costBreakdown: { ...dto.costBreakdown,
+      documents: [{ code: 'nouveau-permis', amountMinor: 8500 }] } })).rejects.toThrow('Détail du devis');
+    const before = (await find(id)).quote;
+    await db.getRepository(ProServiceCase).update(id, { status: 'accepted', acceptedAt: new Date(), acceptedQuoteVersion: 1 });
+    await expect(workflow.quote(id, other, dto)).rejects.toThrow('plus recevoir');
+    expect((await find(id)).quote).toEqual(before);
+    expect(await db.query('SELECT * FROM pro_service_ledger')).toEqual([]);
+  });
   const packPayload = () => ({ ...payload(), application: { ...application,
     documentPack: { code: 'moto' as const, version: 1 },
     documents: [...new Set(calculateDocumentPack(defaultDocumentPacks(), 'moto').documents.map(d => d.code))],
@@ -112,7 +130,7 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     await store.create(payload(), other);
     expect(await db.getRepository(ProServiceCase).count()).toBe(2);
   });
-  it.each(['submitted', 'reviewing', 'needs_info', 'quoted', 'accepted', 'processing', 'ready', 'completed', 'rejected', 'cancelled'] as const)(
+  it.each(['submitted', 'reviewing', 'needs_info', 'quoted', 'accepted', 'processing', 'ready', 'rejected', 'cancelled'] as const)(
     'never creates a second dossier after status %s', async status => {
       const { id } = await store.create(payload(), owner);
       await db.getRepository(ProServiceCase).update(id, { status });
@@ -123,13 +141,16 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
   );
   it.each(['rejected', 'cancelled', 'needs_info', 'quoted'] as const)('updates the same %s dossier and invalidates old acceptance without losing quote history', async status => {
     const { id } = await store.create(payload(), owner);
-    await db.getRepository(ProServiceCase).update(id, { status, quote: { version: 3 } as any });
+    await db.getRepository(ProServiceCase).update(id, { status, quote: { version: 3 } as any, customerMessage: 'Ancien message de décision' });
     const item = await find(id); const dto = edit(item);
     await store.updateDocumentCase(id, owner, dto);
     const updated = await find(id);
     expect(updated).toMatchObject({ id, status: 'submitted', quote: { version: 3 }, acceptedAt: null,
       application: { ...dto.application, documents: ['assurance-auto', 'carte-rose'] } });
     expect(updated.updatedAt.getTime()).toBeGreaterThan(item.updatedAt.getTime());
+    expect(updated.customerMessage).toBe('');
+    const receipt = await db.getRepository(ProServiceEvent).findOneByOrFail({ caseId: id, action: 'application_updated' });
+    expect(receipt.detail.previousCustomerMessage).toBe('Ancien message de décision');
     await expect(workflow.accept(id, owner, { quoteVersion: 3, consent: true })).rejects.toThrow('changé ou a expiré');
     expect(await db.getRepository(ProServiceCase).count()).toBe(1);
   });
@@ -153,7 +174,7 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     const failure = result.find(value => value.status === 'rejected') as PromiseRejectedResult;
     expect(failure.reason.getResponse()).toMatchObject({ code: 'DOCUMENT_REQUEST_CHANGED' });
   });
-  it.each(['accepted', 'processing', 'ready', 'completed'] as const)('only adds documents in %s without changing contract, money or custody', async status => {
+  it.each(['accepted', 'processing', 'ready'] as const)('creates a supplement in %s without changing contract, money or custody', async status => {
     const { id } = await store.create(payload(), owner);
     await db.getRepository(ProServiceCase).update(id, { status, acceptedAt: new Date(), acceptedQuoteVersion: 2, quote: { version: 2 } as any });
     await db.query(`INSERT INTO pro_service_ledger("caseId",kind,"amountMinor",currency,reference,evidence,"recordedBy") VALUES($1,'funding',100,'CDF','test-ref','test-proof',$2)`, [id, owner]);
@@ -161,13 +182,71 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     const item = await find(id), dto = edit(item);
     await expect(store.updateDocumentCase(id, owner, { ...dto, application: { ...dto.application, documents: ['assurance-auto'] } })).rejects.toThrow('sans modifier');
     await expect(store.updateDocumentCase(id, owner, { ...dto, application: { ...dto.application, phone: '+0000000001' } })).rejects.toThrow('sans modifier');
-    await store.updateDocumentCase(id, owner, dto);
-    expect(await find(id)).toMatchObject({ status, quote: item.quote, acceptedAt: item.acceptedAt, acceptedQuoteVersion: 2,
-      application: { ...dto.application, documents: ['assurance-auto', 'carte-rose'] } });
+    const child = await store.updateDocumentCase(id, owner, dto);
+    expect(child.id).not.toBe(id);
+    expect(await find(id)).toEqual(item);
+    expect(await find(child.id)).toMatchObject({ status: 'submitted', acceptedAt: null, quote: null,
+      application: { documents: ['assurance-auto'], relatedDocumentCaseId: id } });
+    await expect(store.updateDocumentCase(id, owner, dto)).resolves.toEqual(child);
     expect(await db.query('SELECT kind,"amountMinor" FROM pro_service_ledger')).toEqual([{ kind: 'funding', amountMinor: 100 }]);
     expect(await db.query('SELECT status FROM pro_service_documents')).toEqual([{ status: 'held' }]);
     const event = await db.getRepository(ProServiceEvent).findOneByOrFail({ caseId: id, action: 'application_updated' });
-    expect(event.detail).toMatchObject({ editMode: 'add_documents', addedDocuments: ['assurance-auto'], invalidatedQuoteVersion: null });
+    expect(event.detail).toMatchObject({ editMode: 'add_documents', addedDocuments: ['assurance-auto'], resultCaseId: child.id, invalidatedQuoteVersion: null });
+  });
+  it('quotes a supplement independently, preserves its link through edits and never changes the parent quote', async () => {
+    const { id } = await store.create(payload(), owner);
+    await db.getRepository(ProServiceCase).update(id, { status: 'accepted', acceptedAt: new Date(), quote: { version: 1 } as any });
+    const parent = await find(id);
+    const child = await store.updateDocumentCase(id, owner, edit(parent));
+    const before = await find(child.id);
+    await store.updateDocumentCase(child.id, owner, edit(before, { application: { ...application, documents: ['assurance-auto'], description: 'Précision du complément' } }));
+    await workflow.quote(child.id, other, { currency: 'CDF', totalMinor: 10000, depositMinor: 10000,
+      providerName: 'Prestataire test', description: 'Document complémentaire uniquement',
+      validUntil: new Date(Date.now() + 86400000).toISOString(), installments: [], retainedDocuments: [] });
+    expect(await find(child.id)).toMatchObject({ status: 'quoted', quote: { version: 1, totalMinor: 10000 }, application: { relatedDocumentCaseId: id } });
+    expect(await find(id)).toEqual(parent);
+    expect(await db.query('SELECT * FROM pro_service_ledger')).toEqual([]);
+  });
+  it('renews the same document after completion without overwriting the original dossier', async () => {
+    const { id } = await store.create(payload(), owner);
+    await db.getRepository(ProServiceCase).update(id, { status: 'completed', acceptedAt: new Date() });
+    const parent = await find(id);
+    const dto = edit(parent, { application });
+    const child = await store.updateDocumentCase(id, owner, dto);
+    expect(await find(child.id)).toMatchObject({ status: 'submitted', acceptedAt: null, application: { documents: ['carte-rose'], relatedDocumentCaseId: id } });
+    expect(await find(id)).toEqual(parent);
+    await expect(store.updateDocumentCase(id, owner, dto)).resolves.toEqual(child);
+    expect((await store.currentDocumentCase(owner)).request?.id).toBe(child.id);
+    await expect(store.create(payload(), owner)).rejects.toBeInstanceOf(ConflictException);
+  });
+  it('allows a fresh request after completion while serializing new concurrent submissions', async () => {
+    const { id } = await store.create(payload(), owner);
+    await db.getRepository(ProServiceCase).update(id, { status: 'completed' });
+    const results = await Promise.allSettled([store.create(payload(), owner), store.create(payload(), owner)]);
+    expect(results.filter(value => value.status === 'fulfilled')).toHaveLength(1);
+    expect(await db.getRepository(ProServiceCase).count()).toBe(2);
+  });
+  it('different continuation keys cannot create duplicate pending dossiers', async () => {
+    const { id } = await store.create(payload(), owner);
+    await db.getRepository(ProServiceCase).update(id, { status: 'accepted', acceptedAt: new Date() });
+    const parent = await find(id);
+    const results = await Promise.allSettled([store.updateDocumentCase(id, owner, edit(parent)), store.updateDocumentCase(id, owner, edit(parent))]);
+    expect(results.filter(value => value.status === 'fulfilled')).toHaveLength(1);
+    const error = results.find(value => value.status === 'rejected') as PromiseRejectedResult;
+    expect(error.reason.getResponse()).toMatchObject({ code: 'DOCUMENT_REQUEST_ALREADY_EXISTS' });
+    expect(await find(id)).toEqual(parent);
+    expect(await db.getRepository(ProServiceCase).count()).toBe(2);
+  });
+  it('rolls back the entire continuation when its source receipt cannot be saved', async () => {
+    const { id } = await store.create(payload(), owner);
+    await db.getRepository(ProServiceCase).update(id, { status: 'accepted', acceptedAt: new Date() });
+    const parent = await find(id);
+    await db.query(`ALTER TABLE pro_service_events ADD CONSTRAINT fail_continuation_audit CHECK(action <> 'application_updated')`);
+    try {
+      await expect(store.updateDocumentCase(id, owner, edit(parent))).rejects.toMatchObject({ code: '23514' });
+      expect(await find(id)).toEqual(parent);
+      expect(await db.getRepository(ProServiceCase).count()).toBe(1);
+    } finally { await db.query('ALTER TABLE pro_service_events DROP CONSTRAINT fail_continuation_audit'); }
   });
   it('protects ownership, active accounts and other services', async () => {
     const { id } = await store.create(payload(), owner); const dto = edit(await find(id));

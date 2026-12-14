@@ -5,7 +5,11 @@ import { IsolatedPostgres } from '../../../test/isolated-postgres';
 import { Notification } from '../../notifications/entities/notification.entity';
 import { OngoingTripExpiry1780000155000 } from '../../database/migrations/1780000155000-OngoingTripExpiry';
 import { TypeOrmOngoingTripExpiryRepository } from './typeorm-ongoing-trip-expiry.repository';
-import { ONGOING_EXPIRY_AGE_MS } from './ongoing-trip-expiry.policy';
+import {
+  EMPTY_ONGOING_EXPIRY_AGE_MS,
+  ONGOING_EXPIRY_AGE_MS,
+} from './ongoing-trip-expiry.policy';
+import { lockTripBookingCreation } from '../../bookings/bookable-trip-transaction';
 
 const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
 const now = new Date('2026-12-06T12:00:00Z');
@@ -53,7 +57,7 @@ const now = new Date('2026-12-06T12:00:00Z');
         "droppedOffConfirmedByPassenger" boolean DEFAULT false,"droppedOffConfirmedAt" timestamp,
         "arrivalPrompt" jsonb DEFAULT '{"state":"pending"}',"updatedAt" timestamp DEFAULT now(),
         "paymentStatus" text DEFAULT 'pending',"paymentAmount" numeric DEFAULT 5000,"cashReceivedAt" timestamp);
-      CREATE TABLE trip_requests(id uuid PRIMARY KEY,"tripId" varchar,status text DEFAULT 'driver_selected',"updatedAt" timestamp);`);
+      CREATE TABLE trip_requests(id uuid PRIMARY KEY,"tripId" varchar,"passengerId" uuid NOT NULL,status text DEFAULT 'driver_selected',"updatedAt" timestamp);`);
       const runner = db.createQueryRunner();
       try {
         await runner.startTransaction();
@@ -74,6 +78,7 @@ const now = new Date('2026-12-06T12:00:00Z');
         status?: string;
         request?: boolean;
         missingPoint?: boolean;
+        empty?: boolean;
       } = {},
     ) {
       const id = randomUUID(),
@@ -94,15 +99,16 @@ const now = new Date('2026-12-06T12:00:00Z');
           options.missingPoint ?? false,
         ],
       );
-      await db.query(
-        'INSERT INTO bookings(id,"tripId","passengerId") VALUES($1,$2,$3)',
-        [bookingId, id, passengerId],
-      );
+      if (!options.empty)
+        await db.query(
+          'INSERT INTO bookings(id,"tripId","passengerId") VALUES($1,$2,$3)',
+          [bookingId, id, passengerId],
+        );
       if (requestId)
-        await db.query('INSERT INTO trip_requests(id,"tripId") VALUES($1,$2)', [
-          requestId,
-          id,
-        ]);
+        await db.query(
+          'INSERT INTO trip_requests(id,"tripId","passengerId") VALUES($1,$2,$3)',
+          [requestId, id, passengerId],
+        );
       return { id, driverId, passengerId, bookingId, requestId };
     }
     async function state(id: string) {
@@ -126,12 +132,15 @@ const now = new Date('2026-12-06T12:00:00Z');
     it('expires trip, unresolved booking and its request atomically without dropoff or financial writes', async () => {
       const f = await seed({ request: true });
       const [candidate] = await repository.claim(now);
-      expect(await repository.expire(candidate, 29999, now)).toBe(true);
+      expect(
+        await repository.expire(candidate, 24999, new Date(now.getTime() - 1)),
+      ).toBe(false);
+      expect(await repository.expire(candidate, 24999, now)).toBe(true);
       const { trip, booking } = await state(f.id);
       expect(trip).toMatchObject({
         status: 'expired',
         completedAt: null,
-        expiryRoadDistanceMeters: 29999,
+        expiryRoadDistanceMeters: 24999,
         expirationReason: 'short_ongoing_trip_over_24h',
         expiredAt: now,
       });
@@ -161,12 +170,12 @@ const now = new Date('2026-12-06T12:00:00Z');
           (n) => n.status === 'pending' && n.data.type === 'trip_expired',
         ),
       ).toBe(true);
-      expect(await repository.expire(candidate, 29999, now)).toBe(false);
+      expect(await repository.expire(candidate, 24999, now)).toBe(false);
       expect(
         await repository.claim(new Date(now.getTime() + 3600000)),
       ).toHaveLength(0);
     });
-    it.each([30000, 30001, 0, NaN])(
+    it.each([25000, 29999, 30000, 0, NaN])(
       'repository rejects noneligible road distance %s',
       async (meters) => {
         const f = await seed();
@@ -204,6 +213,210 @@ const now = new Date('2026-12-06T12:00:00Z');
       const previous = (await state(f.id)).booking;
       expect(await repository.expire(candidate, 12000, now)).toBe(true);
       expect((await state(f.id)).booking).toEqual(previous);
+    });
+    it('claims empty rides strictly after 5 h regardless of road distance or coordinates', async () => {
+      const f = await seed({
+        age: EMPTY_ONGOING_EXPIRY_AGE_MS + 1,
+        empty: true,
+        missingPoint: true,
+      });
+      await seed({ age: EMPTY_ONGOING_EXPIRY_AGE_MS, empty: true });
+      await seed({ age: EMPTY_ONGOING_EXPIRY_AGE_MS - 1, empty: true });
+      for (const status of ['upcoming', 'completed', 'cancelled'])
+        await seed({
+          age: EMPTY_ONGOING_EXPIRY_AGE_MS + 1,
+          empty: true,
+          status,
+        });
+      const candidates = await repository.claim(now);
+      expect(candidates).toHaveLength(1);
+      expect(candidates[0]).toMatchObject({ id: f.id, rule: 'empty' });
+      expect(
+        await repository.expireEmpty(
+          candidates[0],
+          new Date(now.getTime() - 1),
+        ),
+      ).toBe(false);
+      expect(await repository.expireEmpty(candidates[0], now)).toBe(true);
+      expect((await state(f.id)).trip).toMatchObject({
+        status: 'expired',
+        expiredAt: now,
+        completedAt: null,
+        expiryRoadDistanceMeters: null,
+        expirationReason: 'empty_ongoing_trip_over_5h',
+      });
+      const notifications = await db.query('SELECT * FROM notifications');
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0]).toMatchObject({
+        userId: f.driverId,
+        status: 'pending',
+        data: { type: 'trip_expired', reason: 'empty_ongoing_trip_over_5h' },
+      });
+      expect(await repository.expireEmpty(candidates[0], now)).toBe(false);
+    });
+    it.each(['pending', 'accepted', 'boarding_uncertain'])(
+      'protects a %s booking before boarding from the 5 h rule',
+      async (status) => {
+        const f = await seed({ age: EMPTY_ONGOING_EXPIRY_AGE_MS + 1 });
+        await db.query(
+          'UPDATE bookings SET status=$2,"pickedUp"=false WHERE id=$1',
+          [f.bookingId, status],
+        );
+        expect(await repository.claim(now)).toHaveLength(0);
+      },
+    );
+    it('protects an onboard passenger from the 5 h rule', async () => {
+      await seed({ age: EMPTY_ONGOING_EXPIRY_AGE_MS + 1 });
+      expect(await repository.claim(now)).toHaveLength(0);
+    });
+    it('fails closed on a missing linked request, but allows a cancelled request without passengers', async () => {
+      const f = await seed({
+        age: EMPTY_ONGOING_EXPIRY_AGE_MS + 1,
+        empty: true,
+        request: true,
+      });
+      await db.query('DELETE FROM trip_requests WHERE id=$1', [f.requestId]);
+      expect(await repository.claim(now)).toHaveLength(0);
+      // Legacy varchar references must not make the entire batch fail its UUID cast.
+      await db.query('UPDATE trips SET "tripRequestId"=$2 WHERE id=$1', [
+        f.id,
+        'legacy-invalid',
+      ]);
+      expect(await repository.claim(now)).toHaveLength(0);
+      await db.query('UPDATE trips SET "tripRequestId"=$2 WHERE id=$1', [
+        f.id,
+        f.requestId,
+      ]);
+      await db.query(
+        'INSERT INTO trip_requests(id,"tripId","passengerId",status) VALUES($1,$2,$3,$4)',
+        [f.requestId, f.id, f.passengerId, 'cancelled'],
+      );
+      const [candidate] = await repository.claim(now);
+      expect(await repository.expireEmpty(candidate, now)).toBe(true);
+      expect(
+        (await db.query('SELECT "userId" FROM notifications')).map(
+          (n) => n.userId,
+        ),
+      ).toEqual([f.driverId]);
+    });
+    it.each(['rejected', 'cancelled', 'expired', 'no_show', 'completed'])(
+      'does not count a historical %s booking as an active passenger',
+      async (status) => {
+        const f = await seed({ age: EMPTY_ONGOING_EXPIRY_AGE_MS + 1 });
+        await db.query(
+          'UPDATE bookings SET status=$2,"pickedUp"=false WHERE id=$1',
+          [f.bookingId, status],
+        );
+        const previous = (await state(f.id)).booking;
+        const [candidate] = await repository.claim(now);
+        expect(await repository.expireEmpty(candidate, now)).toBe(true);
+        expect((await state(f.id)).booking).toEqual(previous);
+        expect(await db.query('SELECT * FROM notifications')).toHaveLength(1);
+      },
+    );
+    it.each(['pending', 'offers_received', 'driver_selected'])(
+      'protects a linked %s request even without its booking',
+      async (status) => {
+        const f = await seed({
+          age: EMPTY_ONGOING_EXPIRY_AGE_MS + 1,
+          empty: true,
+          request: true,
+        });
+        await db.query('UPDATE trip_requests SET status=$2 WHERE id=$1', [
+          f.requestId,
+          status,
+        ]);
+        expect(await repository.claim(now)).toHaveLength(0);
+      },
+    );
+    it('notifies the request passenger at 24 h even if their booking is missing', async () => {
+      const f = await seed({ empty: true, request: true });
+      const [candidate] = await repository.claim(now);
+      expect(candidate.rule).toBe('short');
+      expect(await repository.expireEmpty(candidate, now)).toBe(false);
+      expect(await repository.expire(candidate, 12000, now)).toBe(true);
+      expect(
+        (await db.query('SELECT "userId" FROM notifications'))
+          .map((n) => n.userId)
+          .sort(),
+      ).toEqual([f.driverId, f.passengerId].sort());
+    });
+    it('uses the actual start, not an old planned departure, with fallback for legacy rides', async () => {
+      const recent = await seed({ empty: true });
+      await db.query('UPDATE trips SET "startedAt"=$2 WHERE id=$1', [
+        recent.id,
+        now,
+      ]);
+      const legacy = await seed({
+        age: EMPTY_ONGOING_EXPIRY_AGE_MS + 1,
+        empty: true,
+      });
+      await db.query('UPDATE trips SET "startedAt"=NULL WHERE id=$1', [
+        legacy.id,
+      ]);
+      const [candidate] = await repository.claim(now);
+      expect(candidate.id).toBe(legacy.id);
+      expect(await repository.expireEmpty(candidate, now)).toBe(true);
+      expect((await state(recent.id)).trip.status).toBe('ongoing');
+    });
+    it('does not apply the 24 h rule to an empty candidate that just gained a passenger', async () => {
+      const f = await seed({
+        empty: true,
+        age: EMPTY_ONGOING_EXPIRY_AGE_MS + 1,
+      });
+      const [candidate] = await repository.claim(now);
+      await db.query(
+        'INSERT INTO bookings(id,"tripId","passengerId") VALUES($1,$2,$3)',
+        [f.bookingId, f.id, f.passengerId],
+      );
+      expect(await repository.expireEmpty(candidate, now)).toBe(false);
+      expect(await repository.expire(candidate, 12000, now)).toBe(false);
+      expect((await state(f.id)).trip.status).toBe('ongoing');
+      expect(await db.query('SELECT * FROM notifications')).toHaveLength(0);
+    });
+    it('rechecks passenger presence after a concurrent booking commits under the admission gate', async () => {
+      const f = await seed({ empty: true });
+      const [candidate] = await repository.claim(now);
+      const runner = db.createQueryRunner();
+      await runner.startTransaction();
+      let expiry: Promise<boolean> | undefined;
+      try {
+        await lockTripBookingCreation(runner.manager, f.id);
+        await runner.query(
+          'INSERT INTO bookings(id,"tripId","passengerId") VALUES($1,$2,$3)',
+          [f.bookingId, f.id, f.passengerId],
+        );
+        expiry = repository.expireEmpty(candidate, now);
+        // Observe real contention, not just two promises that happen to run serially.
+        let waiting = false;
+        const deadline = Date.now() + 800;
+        while (!waiting && Date.now() < deadline) {
+          [{ waiting }] = await db.query(`SELECT EXISTS (
+            SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted
+          ) AS waiting`);
+          if (!waiting) await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect(waiting).toBe(true);
+        await runner.commitTransaction();
+        expect(await expiry).toBe(false);
+        expect((await state(f.id)).trip.status).toBe('ongoing');
+        expect(await db.query('SELECT * FROM notifications')).toHaveLength(0);
+      } finally {
+        if (runner.isTransactionActive) await runner.rollbackTransaction();
+        await expiry?.catch(() => {});
+        await runner.release();
+      }
+    });
+    it('has one winner and one notification when empty and short expiry compete', async () => {
+      const f = await seed({ empty: true });
+      const [candidate] = await repository.claim(now);
+      const outcomes = await Promise.all([
+        repository.expireEmpty(candidate, now),
+        repository.expire(candidate, 12000, now),
+      ]);
+      expect(outcomes.sort()).toEqual([false, true]);
+      expect((await state(f.id)).trip.status).toBe('expired');
+      expect(await db.query('SELECT * FROM notifications')).toHaveLength(1);
     });
     it('fences stale GPS saves from reopening/finishing the expired trip or validating a dropoff', async () => {
       const f = await seed();
@@ -269,23 +482,29 @@ const now = new Date('2026-12-06T12:00:00Z');
         await repository.claim(new Date(now.getTime() + 60 * 60000)),
       ).toHaveLength(1);
     });
-    it('rolls the expiration back if the notification outbox write fails', async () => {
-      const f = await seed();
-      const [candidate] = await repository.claim(now);
-      await db.query(
-        `ALTER TABLE notifications ADD CONSTRAINT fail_expiry_test CHECK(title <> 'Trajet expiré')`,
-      );
-      try {
-        await expect(repository.expire(candidate, 12000, now)).rejects.toThrow(
-          'fail_expiry_test',
-        );
-        expect((await state(f.id)).trip.status).toBe('ongoing');
-        expect((await state(f.id)).booking.status).toBe('accepted');
-      } finally {
+    it.each([false, true])(
+      'rolls the expiration back if the notification outbox write fails (empty=%s)',
+      async (empty) => {
+        const f = await seed({ empty });
+        const [candidate] = await repository.claim(now);
         await db.query(
-          'ALTER TABLE notifications DROP CONSTRAINT fail_expiry_test',
+          `ALTER TABLE notifications ADD CONSTRAINT fail_expiry_test CHECK(title <> 'Trajet expiré')`,
         );
-      }
-    });
+        try {
+          await expect(
+            empty
+              ? repository.expireEmpty(candidate, now)
+              : repository.expire(candidate, 12000, now),
+          ).rejects.toThrow('fail_expiry_test');
+          expect((await state(f.id)).trip.status).toBe('ongoing');
+          if (!empty)
+            expect((await state(f.id)).booking.status).toBe('accepted');
+        } finally {
+          await db.query(
+            'ALTER TABLE notifications DROP CONSTRAINT fail_expiry_test',
+          );
+        }
+      },
+    );
   },
 );

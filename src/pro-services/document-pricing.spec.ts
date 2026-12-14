@@ -15,6 +15,15 @@ import { ProServicesController } from './pro-services.controller';
 import { ProServiceOffering } from './pro-service.entities';
 
 describe('document-first indicative pricing', () => {
+  it('returns each price and the total from the same tariff version, with missing prices explicit', () => {
+    const config = defaultDocumentPacks();
+    const selected = ['nouveau-permis', 'renouvellement-permis'];
+    const estimate = estimateSelectedDocuments(config, selected, 'moto');
+    expect(estimate.items).toEqual(documentPriceRanges(config, 'moto').items.filter(line => selected.includes(line.code)));
+    expect(estimate.items[1].price).toBeNull();
+    expect(estimate.financedTotal).toBeNull();
+    expect(estimate.version).toBe(config.version);
+  });
   it('uses existing tariffs, groups annex fees and never treats missing vehicle tariffs as zero', () => {
     const config = defaultDocumentPacks();
     const prices = documentPriceRanges(config);

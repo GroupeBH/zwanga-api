@@ -4,7 +4,8 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { DataSource, EntityManager } from 'typeorm';
+import { DataSource, EntityManager, Not } from 'typeorm';
+import { createDocumentContinuation } from './document-case.continuation';
 import { User, UserStatus } from '../users/entities/user.entity';
 import {
   ProServiceCase,
@@ -154,9 +155,13 @@ export class ProServiceStore {
     return { request: item ? { id: item.id, status: item.status, canEdit: canEditDocumentCase(item) } : null };
   }
   async assertNoDocumentCase(manager: EntityManager, ownerId: string) {
-    const item = await this.findDocumentCase(manager, ownerId);
+    const item = await manager.findOne(ProServiceCase, {
+      where: { ownerId, serviceCode: 'documents', status: Not('completed') },
+      order: { createdAt: 'DESC', id: 'DESC' },
+    });
     if (item) throw new ConflictException({
       code: 'DOCUMENT_REQUEST_ALREADY_EXISTS',
+      existingCaseId: item.id,
       message: 'Vous avez déjà une demande de documents. Modifiez votre demande existante.',
     });
   }
@@ -175,7 +180,7 @@ export class ProServiceStore {
       if (replay) {
         if (!sameApplication(replay.detail.application as any, application))
           throw new ConflictException('Cette référence de modification a déjà été utilisée.');
-        return { id };
+        return { id: typeof replay.detail.resultCaseId === 'string' ? replay.detail.resultCaseId : id };
       }
       if (!canEditDocumentCase(item)) throw new ConflictException({
         code: 'DOCUMENT_REQUEST_NOT_EDITABLE',
@@ -192,23 +197,27 @@ export class ProServiceStore {
             original.documents.some(code => !application.documents.includes(code)) || !addedDocuments.length)
           throw new ConflictException('Pour ce dossier engagé ou terminé, ajoutez un document sans modifier les informations déjà validées.');
       }
-      if (editMode === 'add_documents' ||
-          (application.documentPack && JSON.stringify(application.documentPack) === JSON.stringify(item.application.documentPack) &&
-            JSON.stringify(application.documents) === JSON.stringify([...item.application.documents].sort()))) {
+      if (editMode === 'add_documents' || editMode === 'renewal')
+        return createDocumentContinuation(this, manager, item, application, dto, addedDocuments);
+      if (application.documentPack && JSON.stringify(application.documentPack) === JSON.stringify(item.application.documentPack) &&
+            JSON.stringify(application.documents) === JSON.stringify([...item.application.documents].sort())) {
         if (item.application.documentPackEstimate) application.documentPackEstimate = item.application.documentPackEstimate;
       } else if (application.documentPack) {
         const { config } = await this.documentPackConfig(manager, true);
         application.documentPackEstimate = selectDocumentPack(config, application.documentPack, application.documents);
       }
+      const previousCustomerMessage = item.customerMessage;
+      if (item.application.relatedDocumentCaseId) application.relatedDocumentCaseId = item.application.relatedDocumentCaseId;
       item.application = application;
       if (editMode === 'full') item.status = 'submitted';
+      item.customerMessage = '';
       // Keep the last quote for audit/version monotonicity, but it cannot be
       // accepted until a new quote is issued against this revised application.
       item.updatedAt = new Date(Math.max(Date.now(), item.updatedAt.getTime() + 1));
       await manager.save(item);
       await this.audit(manager, id, ownerId, 'application_updated', {
         mutationId: dto.mutationId, application, previousStatus,
-        editMode, addedDocuments,
+        editMode, addedDocuments, previousCustomerMessage,
         invalidatedQuoteVersion: editMode === 'full' ? item.quote?.version ?? null : null, contactConsent: true,
       });
       return { id };

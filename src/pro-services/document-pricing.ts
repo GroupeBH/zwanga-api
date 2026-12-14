@@ -116,6 +116,12 @@ export function estimateSelectedDocuments(
     currency: 'USD' as const,
     months: 12 as const,
     documents: [...documents].sort(),
+    // Same configuration snapshot as the total: no second catalogue read/race.
+    items: [...documents].sort().map(code => ({
+      code,
+      label: DOCUMENT_OPTIONS.find(([known]) => known === code)![1],
+      price: bounds.has(code) ? range(bounds.get(code)!, fx) : null,
+    })),
     complete: missingCodes.length === 0,
     missingCodes,
     // Missing prices are NOT zero: no total is advertised until all are priced.
