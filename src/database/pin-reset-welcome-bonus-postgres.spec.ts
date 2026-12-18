@@ -84,10 +84,13 @@ const bin = process.env.PIN_RESET_TEST_POSTGRES_BIN;
             tableName: 'users',
             columns: {
               id: { type: 'uuid', primary: true },
+              phone: { type: 'text' },
               role: { type: 'text' },
               status: { type: 'text' },
               isActive: { type: 'boolean' },
               password: { type: 'text', nullable: true, select: false },
+              googleId: { type: 'text', nullable: true },
+              appleId: { type: 'text', nullable: true },
               refreshToken: { type: 'text', nullable: true, select: false },
               accessToken: { type: 'text', nullable: true, select: false },
               lastPinResetTokenHash: {
@@ -102,8 +105,10 @@ const bin = process.env.PIN_RESET_TEST_POSTGRES_BIN;
       await db.initialize();
       await db.query(`CREATE EXTENSION "uuid-ossp";
       CREATE TABLE users (id uuid PRIMARY KEY, role text DEFAULT 'driver', status text DEFAULT 'active',
+        phone text NOT NULL DEFAULT '+243900000000',
         "isActive" boolean DEFAULT true, password text DEFAULT 'old-hash', "lastLoginAt" timestamp,
-        "refreshToken" text DEFAULT 'old-refresh', "accessToken" text DEFAULT 'old-access');
+        "refreshToken" text DEFAULT 'old-refresh', "accessToken" text DEFAULT 'old-access',
+        "googleId" text DEFAULT 'synthetic-google', "appleId" text DEFAULT 'synthetic-apple');
       CREATE TABLE kyc_documents (id uuid PRIMARY KEY DEFAULT uuid_generate_v4(), "userId" uuid REFERENCES users(id),
         status text DEFAULT 'approved', "createdAt" timestamp DEFAULT now());
       CREATE TABLE wallet_accounts (id uuid PRIMARY KEY DEFAULT uuid_generate_v4(), "userId" uuid REFERENCES users(id),
@@ -387,7 +392,9 @@ const bin = process.env.PIN_RESET_TEST_POSTGRES_BIN;
       const token = `${id}.${randomBytes(32).toString('base64url')}`;
       const hash = createHash('sha256').update(token).digest('hex');
       const values = new Map([[`auth:pin-reset:${id}`, hash]]);
+      const resetProtection = jest.fn().mockResolvedValue(0);
       const redis = {
+        getClient: () => ({ eval: resetProtection }),
         get: jest.fn(async (key: string) => values.get(key) ?? null),
         consumeIfValueMatches: jest.fn(
           async (key: string, expected: string) => {
@@ -412,6 +419,7 @@ const bin = process.env.PIN_RESET_TEST_POSTGRES_BIN;
         service,
         redis,
         values,
+        resetProtection,
         dto: { resetToken: token, newPin: '5678' },
       };
     }
@@ -437,6 +445,9 @@ const bin = process.env.PIN_RESET_TEST_POSTGRES_BIN;
       expect(await bcrypt.compare(winningPin, row.password)).toBe(true);
       expect(row.accessToken).toBeNull();
       expect(row.refreshToken).toBeNull();
+      expect(row.googleId).toBeNull();
+      expect(row.appleId).toBeNull();
+      expect(f.resetProtection).toHaveBeenCalledTimes(3);
       await expect(f.service.resetPin(f.dto)).rejects.toBeInstanceOf(
         BadRequestException,
       );
@@ -445,6 +456,20 @@ const bin = process.env.PIN_RESET_TEST_POSTGRES_BIN;
       expect(JSON.parse(JSON.stringify(publicUser))).not.toHaveProperty(
         'lastPinResetTokenHash',
       );
+    });
+
+    it('rolls back recovery and keeps the proof if clearing login lockouts fails', async () => {
+      const id = await historicalUser('CDF');
+      const f = auth(id);
+      f.resetProtection.mockRejectedValueOnce(new Error('Redis unavailable'));
+      await expect(f.service.resetPin(f.dto)).rejects.toMatchObject({ status: 503 });
+      const [row] = await db.query('SELECT * FROM users WHERE id=$1', [id]);
+      expect(row.password).toBe('old-hash');
+      expect(row.lastPinResetTokenHash).toBeNull();
+      expect(row.googleId).toBe('synthetic-google');
+      expect(f.values.has(`auth:pin-reset:${id}`)).toBe(true);
+      expect(f.redis.consumeIfValueMatches).not.toHaveBeenCalled();
+      await expect(f.service.resetPin(f.dto)).resolves.toHaveProperty('message');
     });
 
     it('rolls back PIN and replay marker together on a real deferred COMMIT failure', async () => {
@@ -462,6 +487,8 @@ const bin = process.env.PIN_RESET_TEST_POSTGRES_BIN;
         const [row] = await db.query('SELECT * FROM users WHERE id=$1', [id]);
         expect(row.password).toBe('old-hash');
         expect(row.lastPinResetTokenHash).toBeNull();
+        expect(row.googleId).toBe('synthetic-google');
+        expect(row.appleId).toBe('synthetic-apple');
       } finally {
         await db.query(
           'DROP TRIGGER test_pin_failure ON users; DROP FUNCTION test_reject_pin()',

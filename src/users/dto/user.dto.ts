@@ -65,7 +65,7 @@ export class UpdateProfileDto {
   @IsOptional()
   gender?: UserGender | null;
 
-  @ApiProperty({ required: false })
+  @ApiProperty({ required: false, description: 'Compatibilité : seul le numéro actuel est accepté. Contactez le support pour changer de numéro.' })
   @IsString()
   @IsOptional()
   phone?: string;

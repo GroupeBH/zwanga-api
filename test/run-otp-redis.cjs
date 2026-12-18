@@ -41,7 +41,9 @@ async function main() {
   }
   if (await client.ping() !== 'PONG') throw new Error('Isolated Redis failed to start.');
   const child = spawn(process.execPath, [join(root, 'node_modules/jest/bin/jest.js'), '--runInBand', '--runTestsByPath',
-    'src/otp/mobishastra-otp.redis.spec.ts'], {
+    'src/otp/mobishastra-otp.redis.spec.ts', 'src/otp/otp-isolation.redis.spec.ts',
+    'src/auth/login-attempt.redis.spec.ts', 'src/admin/shared-limits.redis.spec.ts',
+    'src/payments/payment-failover.redis.spec.ts'], {
     cwd: root, windowsHide: true, stdio: 'inherit', env: minimalEnvironment({
       NODE_ENV: 'test', TZ: 'UTC', AWS_EC2_METADATA_DISABLED: 'true',
       OTP_TEST_REDIS_PORT: String(port), OTP_TEST_REDIS_PASSWORD: password,

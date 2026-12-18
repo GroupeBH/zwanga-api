@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { BookingsService } from './bookings.service';
+import { DestinationExitQuotesService } from './destination-changes/destination-exit-quotes.service';
 import { AcceptBookingDto, BookingInvitationResponseDto } from './dto/booking.dto';
 import { PassengerInterruptionPreviewDto } from './dto/interruption-preview.dto';
 import { HistoryPageQuery } from '../common/history-page';
@@ -24,6 +25,7 @@ import { Auth } from '../auth/decorators/auth.decorator';
 import { SensitiveThrottle } from '../common/decorators/sensitive-throttle.decorator';
 import { InitiatePaymentDto } from '../payments/dto/payment.dto';
 import {
+  CancelPassengerTripInterruptionDto,
   RejectTripInterruptionDto,
   RequestTripInterruptionDto,
 } from '../trips/dto/trip-interruption.dto';
@@ -32,7 +34,8 @@ import {
 @UseInterceptors(BookingResponseInterceptor)
 @Controller('bookings')
 export class BookingsController {
-  constructor(private readonly bookingsService: BookingsService, private readonly rideDeclarations: RideDeclarationsService) { }
+  constructor(private readonly bookingsService: BookingsService, private readonly rideDeclarations: RideDeclarationsService,
+    private readonly exitQuotes: DestinationExitQuotesService) { }
 
   // Older clients use these URLs and obey the same stage-specific authorization.
   private async declareLegacy(id: string, userId: string, stage: 'pickup' | 'dropoff', actor: 'driver' | 'passenger') {
@@ -209,8 +212,12 @@ export class BookingsController {
     @Request() req,
     @Param('id') id: string,
     @Body() dto: PassengerInterruptionPreviewDto,
+    @Query('purpose') purpose?: string,
   ) {
-    return this.bookingsService.previewPassengerInterruptionFare(id, req.user.userId, dto.coordinates);
+    if (purpose === 'early_stop') {
+      return this.bookingsService.estimatePassengerStop(id, req.user.userId);
+    }
+    return this.exitQuotes.preview(id, req.user.userId, dto.coordinates);
   }
 
   @Post(':id/interruption-request')
@@ -236,10 +243,12 @@ export class BookingsController {
   @Auth()
   @SensitiveThrottle(10, 60000)
   @ApiOperation({ summary: 'Cancel a pending passenger interruption request' })
-  async cancelTripInterruption(@Request() req, @Param('id') id: string) {
+  async cancelTripInterruption(@Request() req, @Param('id') id: string,
+    @Body() dto: CancelPassengerTripInterruptionDto) {
     return this.bookingsService.cancelPassengerTripInterruption(
       id,
       req.user.userId,
+      dto?.requestId,
     );
   }
 

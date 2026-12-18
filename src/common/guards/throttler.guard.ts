@@ -1,7 +1,8 @@
 import { ExecutionContext, Injectable } from '@nestjs/common';
 import { ThrottlerException, ThrottlerGuard } from '@nestjs/throttler';
-import { createHash } from 'crypto';
 import { ACCOUNT_THROTTLE_KEY } from '../decorators/account-throttle.decorator';
+import { loginPhone } from '../../auth/login-phone';
+import { LOGIN_ACCOUNT_LIMIT, LOGIN_ACCOUNT_WINDOW_MS, loginAccountLimitKey } from '../../auth/login-account-limits';
 
 @Injectable()
 export class IpThrottlerGuard extends ThrottlerGuard {
@@ -18,15 +19,16 @@ export class IpThrottlerGuard extends ThrottlerGuard {
     if (this.reflector.getAllAndOverride<boolean>(ACCOUNT_THROTTLE_KEY,
       [context.getHandler(), context.getClass()])) {
       const { req, res } = this.getRequestResponse(context);
-      const phone = typeof req.body?.phone === 'string' ? req.body.phone.replace(/\D/g, '') : '';
+      // Guards precede ValidationPipe. Validate the raw type here and use the
+      // same canonical identity as authentication, across every login endpoint.
+      const phone = loginPhone(req.body?.phone);
       if (phone) {
-        const fingerprint = createHash('sha256').update(phone).digest('hex');
-        for (const [window, limit] of [[900_000, 20], [86_400_000, 60]]) {
-          const count = await this.storageService.increment(`login:${window}:${fingerprint}`, window);
-          if (count.totalHits > limit) {
-            res.header('Retry-After', count.timeToExpire);
-            throw new ThrottlerException('Trop de tentatives. Réessayez plus tard ou réinitialisez votre PIN.');
-          }
+        // The shared progressive failure gate remains active in AuthService.
+        // Raw requests must not impose a 24-hour account lock on a victim.
+        const count = await this.storageService.increment(loginAccountLimitKey(phone), LOGIN_ACCOUNT_WINDOW_MS);
+        if (count.totalHits > LOGIN_ACCOUNT_LIMIT) {
+          res.header('Retry-After', count.timeToExpire);
+          throw new ThrottlerException('Trop de tentatives. Réessayez plus tard ou réinitialisez votre PIN.');
         }
       }
     }

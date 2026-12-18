@@ -53,6 +53,13 @@ export class RequestTripInterruptionDto {
   coordinates?: TripInterruptionCoordinatesDto | null;
 }
 
+export class CancelPassengerTripInterruptionDto {
+  @ApiProperty({ required: false, description: 'Exact pending request shown to the passenger' })
+  @IsUUID()
+  @IsOptional()
+  requestId?: string;
+}
+
 export class ConfirmDriverTripInterruptionDto {
   @ApiProperty({ required: false })
   @IsUUID()

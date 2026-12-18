@@ -4,6 +4,7 @@ import { DataSource } from 'typeorm';
 import { lockTripBookingCreation } from '../../bookings/bookable-trip-transaction';
 import { enqueueTransactionalNotifications } from '../../notifications/transactional-notification';
 import { OngoingTripExpiryRepository } from './ongoing-trip-expiry.repository';
+import { deferUnsafeOngoingExpiry } from './ongoing-expiry-review';
 import {
   isShortRoadDistance,
   ONGOING_EXPIRY_AGE_MS,
@@ -29,6 +30,12 @@ const emptyTripPredicate = `NOT EXISTS (
     AND r.status IN ('cancelled','expired')
 ))`;
 
+// Only an explicit pause can enter the expiry flow from "upcoming". A new
+// publication must never be mistaken for a stopped journey.
+const trackedState = `(t.status='ongoing' OR (t.status='upcoming' AND
+  t."startedAt" IS NOT NULL AND t."ongoingExpiryAnchorAt" IS NOT NULL))`;
+const ageAnchor = 'COALESCE(t."ongoingExpiryAnchorAt",t."startedAt",t."departureDate")';
+
 @Injectable()
 export class TypeOrmOngoingTripExpiryRepository extends OngoingTripExpiryRepository {
   constructor(private readonly db: DataSource) {
@@ -40,9 +47,9 @@ export class TypeOrmOngoingTripExpiryRepository extends OngoingTripExpiryReposit
     return this.db.query(
       `WITH candidates AS (
       SELECT t.id, CASE WHEN ${emptyTripPredicate} THEN 'empty' ELSE 'short' END AS rule
-      FROM trips t WHERE t.status='ongoing' AND t."expiredAt" IS NULL
-        AND COALESCE(t."startedAt",t."departureDate") < $6::timestamp
-        AND (COALESCE(t."startedAt",t."departureDate") < $1::timestamp OR (${emptyTripPredicate}))
+      FROM trips t WHERE ${trackedState} AND t."expiredAt" IS NULL
+        AND ${ageAnchor} < $6::timestamp
+        AND (${ageAnchor} < $1::timestamp OR (${emptyTripPredicate}))
         AND t."ongoingExpiryNextCheckAt" <= $2
       ORDER BY t."ongoingExpiryNextCheckAt", t.id LIMIT $3 FOR UPDATE OF t SKIP LOCKED
     ), claimed AS (UPDATE trips t SET "ongoingExpiryNextCheckAt"=$4, "ongoingExpiryLease"=$5
@@ -50,7 +57,8 @@ export class TypeOrmOngoingTripExpiryRepository extends OngoingTripExpiryReposit
       RETURNING t.id,t."driverId",t."tripRequestId",
         ST_AsGeoJSON(t."departurePoint")::json AS "departurePoint",
         ST_AsGeoJSON(t."arrivalPoint")::json AS "arrivalPoint",
-        t."departureDate"::text AS "departureVersion", t."startedAt"::text AS "startVersion",
+        t."departureDate"::text AS "departureVersion", ${ageAnchor}::text AS "startVersion",
+        t.status AS "runStatus",
         t."ongoingExpiryLease" AS lease,c.rule) SELECT * FROM claimed`,
       [
         new Date(now.getTime() - ONGOING_EXPIRY_AGE_MS).toISOString(),
@@ -66,8 +74,8 @@ export class TypeOrmOngoingTripExpiryRepository extends OngoingTripExpiryReposit
   async defer(candidate: OngoingExpiryCandidate, now: Date): Promise<void> {
     // Provider failures, incomplete routes and long rides stay untouched. Retry hourly.
     await this.db.query(
-      `UPDATE trips SET "ongoingExpiryNextCheckAt"=$3,"ongoingExpiryLease"=NULL
-      WHERE id=$1 AND "ongoingExpiryLease"=$2 AND status='ongoing'`,
+      `UPDATE trips t SET "ongoingExpiryNextCheckAt"=$3,"ongoingExpiryLease"=NULL
+      WHERE id=$1 AND "ongoingExpiryLease"=$2 AND ${trackedState}`,
       [candidate.id, candidate.lease, new Date(now.getTime() + 60 * 60_000)],
     );
   }
@@ -107,10 +115,10 @@ export class TypeOrmOngoingTripExpiryRepository extends OngoingTripExpiryReposit
         );
       await lockTripBookingCreation(manager, candidate.id);
       const [trip] = await manager.query(
-        `SELECT id FROM trips WHERE id=$1
-        AND status='ongoing' AND "expiredAt" IS NULL AND "ongoingExpiryLease"=$2
-        AND COALESCE("startedAt","departureDate") < $3::timestamp AND "departureDate"=$4::timestamp
-        AND "startedAt" IS NOT DISTINCT FROM $5::timestamp
+        `SELECT id FROM trips t WHERE id=$1
+        AND ${trackedState} AND t.status=$10 AND "expiredAt" IS NULL AND "ongoingExpiryLease"=$2
+        AND ${ageAnchor} < $3::timestamp AND "departureDate"=$4::timestamp
+        AND ${ageAnchor} = $5::timestamp
         AND "tripRequestId" IS NOT DISTINCT FROM $6::varchar
         AND CASE WHEN $9 THEN true ELSE (
           ST_Equals("departurePoint"::geometry,ST_SetSRID(ST_GeomFromGeoJSON($7),4326))
@@ -126,6 +134,7 @@ export class TypeOrmOngoingTripExpiryRepository extends OngoingTripExpiryReposit
           JSON.stringify(candidate.departurePoint),
           JSON.stringify(candidate.arrivalPoint),
           empty,
+          candidate.runStatus ?? 'ongoing',
         ],
       );
       if (!trip) return false;
@@ -134,6 +143,7 @@ export class TypeOrmOngoingTripExpiryRepository extends OngoingTripExpiryReposit
         'SELECT id FROM bookings WHERE "tripId"=$1 ORDER BY id FOR UPDATE',
         [candidate.id],
       );
+      if (await deferUnsafeOngoingExpiry(manager, candidate, now)) return false;
       if (empty) {
         const [confirmed] = await manager.query(
           `SELECT t.id FROM trips t WHERE t.id=$1 AND (${emptyTripPredicate})`,
@@ -180,8 +190,8 @@ export class TypeOrmOngoingTripExpiryRepository extends OngoingTripExpiryReposit
             title: 'Trajet expiré',
             body:
               (empty
-                ? 'Ce trajet est resté en cours plus de 5 heures sans réservation ni demande active.'
-                : 'Ce trajet de moins de 25 km est resté en cours plus de 24 heures.') +
+                ? 'Ce trajet est resté ouvert plus de 5 heures sans réservation ni demande active.'
+                : 'Ce trajet de moins de 25 km est resté ouvert plus de 24 heures.') +
               ' Il a été expiré sans valider de dépose ni déclencher de paiement. Contactez le support en cas de besoin.',
             data: {
               type: 'trip_expired',
@@ -191,7 +201,8 @@ export class TypeOrmOngoingTripExpiryRepository extends OngoingTripExpiryReposit
           })),
         );
       }
-      // No completedAt, arrival receipt, fare, settlement, refund or external transport.
+      // No arrival, capture or refund. Cash SQL triggers may release an UNBOARDED
+      // reservation's commission hold; boarded/paid bookings were fenced above.
       return true;
     });
   }

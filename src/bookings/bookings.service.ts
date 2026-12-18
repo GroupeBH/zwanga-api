@@ -15,6 +15,8 @@ import { AutomaticRideProgressService } from './progression/automatic-ride-progr
 import { RideAwarenessService } from './progression/ride-awareness.service';
 import { AutomaticRideEffectsService, type AutomaticRideEffectSteps } from './progression/automatic-ride-effects.service';
 import { RideProgressNotificationsService } from './notifications/ride-progress-notifications.service';
+import { RideAlertChanges } from '../notifications/ride-alert-changes';
+import { enqueueTransactionalNotification } from '../notifications/transactional-notification';
 import { AutomaticBoardingService } from './progression/automatic-boarding.service';
 import { AutomaticBoardingAbsenceService } from './progression/automatic-boarding-absence.service';
 import { AutomaticTripCompletionService } from './progression/automatic-trip-completion.service';
@@ -64,6 +66,7 @@ import {
   Logger,
   ForbiddenException,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
@@ -71,6 +74,7 @@ import type { RideStage } from '../ride-declarations/ride-declaration.model';
 import { hasRideDispute } from '../ride-declarations/ride-declaration.model';
 import { assertPassengerCanConfirmRide } from '../ride-declarations/ride-confirmation-mode';
 import { canPayNearArrival, EARLY_PAYMENT_DISTANCE_METERS } from './near-arrival-payment';
+import { hasArrivalPaymentEvidence } from './payments/arrival-payment-evidence';
 import type { HistoryPageQuery } from '../common/history-page';
 import { BookingReadsService } from './queries/booking-reads.service';
 import {
@@ -95,7 +99,8 @@ import {
   TripInterruptionStatus,
 } from '../trips/entities/trip-interruption.entity';
 import { RequestTripInterruptionDto } from '../trips/dto/trip-interruption.dto';
-import { calculateInterruptionFare, InterruptionFareQuote } from './interruption-fare';
+import { calculateInterruptionFare, InterruptionFareQuote, MINIMUM_INTERRUPTION_FARE_CDF } from './interruption-fare';
+import { capturePassengerInterruptionEvidence, assertPassengerInterruptionEvidence, freshInterruptionFix } from './passenger-interruption-evidence';
 import { User } from '../users/entities/user.entity';
 import { KycStatus } from '../users/entities/kyc-document.entity';
 import {
@@ -195,6 +200,7 @@ export class BookingsService implements OnModuleInit {
     private readonly rideNotifications: RideProgressNotificationsService,
     private readonly automaticEffects: AutomaticRideEffectsService,
     private readonly bookingPayments: BookingPaymentsService,
+    @Optional() private readonly rideAlertChanges?: RideAlertChanges,
   ) {}
 
   onModuleInit() {
@@ -640,6 +646,7 @@ export class BookingsService implements OnModuleInit {
   async cancelPassengerTripInterruption(
     bookingId: string,
     passengerId: string,
+    requestId?: string,
   ): Promise<Booking> {
     const booking = await this.bookingRepository.findOne({
       where: { id: bookingId, passengerId },
@@ -653,7 +660,7 @@ export class BookingsService implements OnModuleInit {
     const request = await this.passengerTripInterruptionRepository.findOne({
       where: {
         bookingId,
-        status: TripInterruptionStatus.PENDING,
+        ...(requestId ? { id: requestId } : { status: TripInterruptionStatus.PENDING }),
       },
     });
 
@@ -661,12 +668,33 @@ export class BookingsService implements OnModuleInit {
       throw new NotFoundException("Aucune demande d'interruption en attente");
     }
 
-    const cancelled = await this.passengerTripInterruptionRepository.update(
-      { id: request.id, status: TripInterruptionStatus.PENDING },
-      { status: TripInterruptionStatus.CANCELLED, cancelledAt: new Date() },
-    );
-    if (!cancelled.affected) throw new ConflictException('La demande a déjà été traitée. Actualisez la course.');
+    // Retrying a lost acknowledgement never cancels a replacement request.
+    if (requestId && request.status === TripInterruptionStatus.CANCELLED) {
+      await this.invalidateBookingCaches(booking);
+      this.rideAlertChanges?.enqueue({ kind: 'booking', id: booking.id, terminal: false });
+      return this.findOne(booking.id);
+    }
+    if (request.status !== TripInterruptionStatus.PENDING || booking.status !== BookingStatus.ACCEPTED ||
+        booking.trip.status !== TripStatus.ACTIVE || this.hasBookingBeenDroppedOffForTripEnd(booking)) {
+      throw new ConflictException('La demande a déjà été traitée. Actualisez la course.');
+    }
+    await this.dataSource.transaction(async manager => {
+      await manager.query("SET LOCAL lock_timeout = '3s'");
+      const cancelled = await manager.update(PassengerTripInterruptionRequest,
+        { id: request.id, bookingId, status: TripInterruptionStatus.PENDING },
+        { status: TripInterruptionStatus.CANCELLED, cancelledAt: new Date() });
+      if (!cancelled.affected) throw new ConflictException('La demande a déjà été traitée. Actualisez la course.');
+      // Persist once with the cancellation; no provider call while holding the row lock.
+      await enqueueTransactionalNotification(manager, {
+        eventKey: `passenger-interruption:${request.id}:cancelled`, userId: booking.trip.driverId,
+        title: 'Demande d’arrêt annulée', body: 'Le passager a retiré sa demande d’arrêt. Le trajet continue.',
+        data: { type: 'passenger_trip_interruption_cancelled', role: 'driver',
+          bookingId, tripId: booking.tripId, requestId: request.id },
+      });
+    });
     await this.invalidateBookingCaches(booking);
+    // Non-terminal hint: refresh both accounts without ringing or cancelling the ride.
+    this.rideAlertChanges?.enqueue({ kind: 'booking', id: booking.id, terminal: false });
 
     return this.findOne(booking.id);
   }
@@ -702,9 +730,7 @@ export class BookingsService implements OnModuleInit {
     }
 
     // Quote outside locks; both exit paths then serialize on trip -> booking -> request.
-    const location = request.requestedLocation ?? booking.trip.currentLocation;
-    const quote = await this.previewPassengerInterruptionFare(booking.id, booking.passengerId,
-      location ? { latitude: location.coordinates[1], longitude: location.coordinates[0] } : undefined);
+    const { quote, evidence } = await this.preparePassengerInterruptionFare(booking.id, booking.passengerId);
     const applied = await this.dataSource.transaction(async manager => {
       await manager.query("SET LOCAL lock_timeout = '3s'");
       await lockTripBookingCreation(manager, booking.tripId);
@@ -718,10 +744,10 @@ export class BookingsService implements OnModuleInit {
       if (current.status === BookingStatus.COMPLETED && pending.status === TripInterruptionStatus.COMPLETED) return false;
       if (trip.status !== TripStatus.ACTIVE || current.status !== BookingStatus.ACCEPTED ||
           pending.status !== TripInterruptionStatus.PENDING || !this.hasBookingBeenPickedUpForRideProgress(current) ||
-          this.hasBookingBeenDroppedOffForTripEnd(current) || current.activeStopStartedAt ||
-          JSON.stringify(pending.requestedLocation ?? trip.currentLocation) !== JSON.stringify(location))
+          this.hasBookingBeenDroppedOffForTripEnd(current) || current.activeStopStartedAt)
         throw new ConflictException('La course a changé. Actualisez avant de confirmer la dépose.');
       current.trip = trip;
+      assertPassengerInterruptionEvidence(current, evidence);
       await this.applyDriverInterruptionFare(current, quote, manager);
       pending.status = TripInterruptionStatus.COMPLETED;
       pending.confirmedAt = new Date();
@@ -787,6 +813,10 @@ export class BookingsService implements OnModuleInit {
     passengerId: string,
     coordinates?: RequestTripInterruptionDto['coordinates'],
   ) {
+    return (await this.preparePassengerInterruptionFare(bookingId, passengerId, coordinates)).quote;
+  }
+
+  private async readPassengerInterruptionBooking(bookingId: string, passengerId: string) {
     const booking = await this.bookingRepository.findOne({
       where: { id: bookingId, passengerId },
       relations: ['trip'],
@@ -802,21 +832,62 @@ export class BookingsService implements OnModuleInit {
         'Le montant peut être estimé uniquement pendant votre trajet, après embarquement.',
       );
     }
-    const location =
-      this.buildInterruptionPoint(coordinates, booking.trip) ??
-      booking.trip.currentLocation ??
-      booking.passengerCurrentLocation ??
-      null;
-    // Same inputs and policy as the actual passenger-requested interruption.
-    // In particular, old bookings must not be repriced using a subsequently edited trip.
-    const fare = await this.calculateDistanceBasedFareAdjustment(
-      booking,
-      location,
-    );
-    if (!fare)
+    return booking;
+  }
+
+  /** Display only. No settlement evidence and no destination exit quote are created. */
+  async estimatePassengerStop(bookingId: string, passengerId: string) {
+    const booking = await this.readPassengerInterruptionBooking(bookingId, passengerId);
+    const now = Date.now();
+    const driver = freshInterruptionFix(booking.trip.currentLocation, booking.trip.lastLocationUpdateAt, now);
+    const fix = driver ?? freshInterruptionFix(booking.passengerCurrentLocation, booking.passengerLastLocationUpdateAt, now);
+    const waitingFeeAmount = this.chargedWaitingFee(booking);
+    if (fix) {
+      const quote = await this.calculatePassengerInterruptionQuote(booking, fix.location);
+      if (quote) {
+        return { ...quote, waitingFeeAmount, estimateSource: driver ? 'driver' as const : 'passenger' as const };
+      }
+    }
+
+    const amount = Number(booking.paymentAmount ?? this.resolveBookingPaymentAmount(booking, booking.trip));
+    if (!Number.isFinite(amount) || amount < 0) {
+      throw new BadRequestException('Le tarif de la réservation est indisponible.');
+    }
+    return {
+      bookingId: booking.id,
+      isEstimate: true,
+      estimateSource: 'range' as const,
+      currency: 'CDF' as const,
+      originalPassengerAmount: amount,
+      prepaidAmount: booking.paymentStatus === BookingPaymentStatus.SUCCEEDED ? amount : 0,
+      minimumAmount: Math.min(amount, MINIMUM_INTERRUPTION_FARE_CDF + waitingFeeAmount),
+      waitingFeeAmount,
+    };
+  }
+
+  /** Internal quote plus server-side evidence. Never accept evidence from HTTP. */
+  async preparePassengerInterruptionFare(
+    bookingId: string,
+    passengerId: string,
+    coordinates?: RequestTripInterruptionDto['coordinates'],
+  ) {
+    const booking = await this.readPassengerInterruptionBooking(bookingId, passengerId);
+    // Keep legacy coordinate validation, but never use these coordinates to price the ride.
+    if (coordinates) this.buildInterruptionPoint(coordinates, booking.trip);
+    const evidence = capturePassengerInterruptionEvidence(booking);
+    const quote = await this.calculatePassengerInterruptionQuote(booking, evidence.location);
+    if (!quote)
       throw new BadRequestException(
         'Le montant ne peut pas encore être calculé. La position ou la distance est indisponible.',
       );
+    return { evidence, quote };
+  }
+
+  private async calculatePassengerInterruptionQuote(booking: Booking, location: Point) {
+    // Same inputs and policy as the actual passenger-requested interruption.
+    // In particular, old bookings must not be repriced using a subsequently edited trip.
+    const fare = await this.calculateDistanceBasedFareAdjustment(booking, location);
+    if (!fare) return null;
     const quote = calculateInterruptionFare(
       fare.originalAmount,
       Number(
@@ -829,7 +900,7 @@ export class BookingsService implements OnModuleInit {
     );
     return {
       ...quote,
-      bookingId,
+      bookingId: booking.id,
       isEstimate: true,
       prepaidAmount:
         booking.paymentStatus === BookingPaymentStatus.SUCCEEDED
@@ -838,13 +909,11 @@ export class BookingsService implements OnModuleInit {
     };
   }
 
-  async quoteDriverInterruptionFare(bookingId: string, location: Point | null) {
-    const booking = await this.bookingRepository.findOne({
-      where: { id: bookingId },
-      relations: ['trip'],
-    });
+  async quoteDriverInterruptionFare(
+    booking: Booking,
+    location: Point | null,
+  ): Promise<Omit<InterruptionFareQuote, 'id' | 'requestId' | 'bookingId'>> {
     if (
-      !booking ||
       booking.status !== BookingStatus.ACCEPTED ||
       !this.hasBookingBeenPickedUpForRideProgress(booking)
     ) {
@@ -863,12 +932,12 @@ export class BookingsService implements OnModuleInit {
       this.calculateRouteDistanceMeters(
         origin,
         destination,
-        `interruption ${bookingId}: planned`,
+        `interruption ${booking.id}: planned`,
       ),
       this.calculateRouteDistanceMeters(
         origin,
         location,
-        `interruption ${bookingId}: travelled`,
+        `interruption ${booking.id}: travelled`,
       ),
     ]);
     if (
@@ -902,7 +971,7 @@ export class BookingsService implements OnModuleInit {
 
   async applyDriverInterruptionFare(
     booking: Booking,
-    quote: InterruptionFareQuote,
+    quote: Omit<InterruptionFareQuote, 'id' | 'requestId'>,
     manager: EntityManager,
   ) {
     if (
@@ -983,123 +1052,6 @@ export class BookingsService implements OnModuleInit {
     return saved;
   }
 
-  async completeBookingByTripInterruption(
-    bookingId: string,
-    interruptionLocation?: Point | null,
-  ): Promise<Booking> {
-    const booking = await this.bookingRepository.findOne({
-      where: { id: bookingId },
-      relations: ['trip', 'trip.driver', 'passenger'],
-    });
-
-    if (!booking) {
-      throw new NotFoundException('Réservation non trouvée');
-    }
-
-    if (this.hasBookingBeenDroppedOffForTripEnd(booking)) {
-      return booking;
-    }
-
-    if (booking.status !== BookingStatus.ACCEPTED) {
-      throw new BadRequestException(
-        'Seule une réservation acceptée peut être interrompue',
-      );
-    }
-
-    if (!this.hasBookingBeenPickedUpForRideProgress(booking)) {
-      throw new BadRequestException(
-        'La prise en charge du passager doit être confirmée avant interruption',
-      );
-    }
-
-    if (
-      booking.paymentTransactionId &&
-      [BookingPaymentStatus.PENDING, BookingPaymentStatus.INITIATED].includes(
-        booking.paymentStatus,
-      )
-    ) {
-      throw new BadRequestException(
-        'Un paiement est déjà en cours. Attendez sa confirmation avant de terminer cette réservation.',
-      );
-    }
-
-    const fareAdjustment = await this.calculateDistanceBasedFareAdjustment(
-      booking,
-      interruptionLocation ??
-        booking.passengerCurrentLocation ??
-        booking.trip.currentLocation,
-    );
-
-    if (fareAdjustment) {
-      const previousPassengerAmount = this.roundMoney(
-        Number(booking.paymentAmount ?? fareAdjustment.originalAmount),
-      );
-      booking.originalPaymentAmount = fareAdjustment.originalAmount;
-      booking.grossPaymentAmount = fareAdjustment.finalAmount;
-      booking.plannedDistanceMeters = fareAdjustment.plannedDistanceMeters;
-      booking.travelledDistanceMeters = fareAdjustment.travelledDistanceMeters;
-      booking.pricePerKilometer = fareAdjustment.pricePerKilometer;
-      booking.fareAdjustmentAmount = fareAdjustment.adjustmentAmount;
-      booking.fareAdjustedAt = booking.fareAdjustedAt ?? new Date();
-      booking.paymentAmount = fareAdjustment.passengerAmount;
-      booking.zwangaSubsidyAmount = this.roundMoney(
-        fareAdjustment.finalAmount - fareAdjustment.passengerAmount,
-      );
-      booking.passengerPaymentRate =
-        fareAdjustment.finalAmount > 0
-          ? fareAdjustment.passengerAmount / fareAdjustment.finalAmount
-          : null;
-      // Keep the agreed passenger fare: do not apply the subsidy a second time.
-      booking.interruptionFareLocked = true;
-      booking.paymentCurrency =
-        booking.paymentCurrency || this.getTripPaymentCurrency();
-
-      await this.applyFirstTripSubsidyPolicy(booking, booking.trip);
-      await this.saveBookingWithFirstTripSubsidyRaceFallback(
-        booking,
-        booking.trip,
-      );
-
-      const passengerFareAdjustmentAmount = this.roundMoney(
-        Math.max(
-          0,
-          previousPassengerAmount - Number(booking.paymentAmount ?? 0),
-        ),
-      );
-      if (
-        passengerFareAdjustmentAmount > 0 &&
-        [TripPaymentMode.ELECTRONIC, TripPaymentMode.POINTS].includes(
-          booking.paymentMode,
-        ) &&
-        booking.paymentStatus === BookingPaymentStatus.SUCCEEDED
-      ) {
-        await this.walletService.creditBookingFareAdjustment(
-          booking,
-          passengerFareAdjustmentAmount,
-        );
-      }
-    }
-
-    const now = new Date();
-    booking.pickedUp = true;
-    booking.pickedUpAt = booking.pickedUpAt ?? now;
-    booking.pickedUpConfirmedByPassenger = true;
-    booking.pickedUpConfirmedAt = booking.pickedUpConfirmedAt ?? now;
-    booking.pickupDetectionMethod =
-      booking.pickupDetectionMethod ?? 'manual_driver_recovery';
-    booking.droppedOff = true;
-    booking.droppedOffAt = booking.droppedOffAt ?? now;
-    booking.droppedOffConfirmedByPassenger = true;
-    booking.droppedOffConfirmedAt = booking.droppedOffConfirmedAt ?? now;
-    booking.status = BookingStatus.COMPLETED;
-
-    let savedBooking = await this.bookingRepository.save(booking);
-    savedBooking = await this.settlePaymentAfterArrival(savedBooking);
-    await this.touchTripInteraction(savedBooking.tripId);
-    await this.invalidateBookingCaches(savedBooking);
-
-    return savedBooking;
-  }
 
   private async calculateDistanceBasedFareAdjustment(
     booking: Booking,
@@ -1156,7 +1108,9 @@ export class BookingsService implements OnModuleInit {
       booking.passengerDestinationPoint ?? booking.trip.arrivalPoint ?? null;
 
     if (
-      originalAmount <= 0 ||
+      originalAmount < 0 ||
+      (originalAmount === 0 &&
+        (booking.paymentAmount == null || Number(booking.paymentAmount) !== 0)) ||
       !origin ||
       !destination ||
       !interruptionLocation
@@ -1657,6 +1611,8 @@ export class BookingsService implements OnModuleInit {
         const paidBooking = await this.capturePointsPaymentForBooking(
           booking,
           booking.trip,
+          false,
+          passengerId,
         );
         if (paidBooking.status === BookingStatus.COMPLETED) {
           await this.finalizeCompletedBooking(paidBooking);
@@ -1700,6 +1656,8 @@ export class BookingsService implements OnModuleInit {
       savedBooking = await this.capturePointsPaymentForBooking(
         savedBooking,
         savedBooking.trip,
+        false,
+        passengerId,
       );
     }
     await this.invalidateBookingCaches(savedBooking);
@@ -1791,6 +1749,7 @@ export class BookingsService implements OnModuleInit {
     booking: Booking,
     _trip: Trip,
     recoveryOnly = false,
+    payingPassengerId?: string,
   ): Promise<Booking> {
     if (booking.paymentMode !== TripPaymentMode.POINTS) {
       if (recoveryOnly)
@@ -1935,6 +1894,19 @@ export class BookingsService implements OnModuleInit {
         return manager.save(savedFareBooking);
       }
 
+      const receipt = await manager.findOne(Booking, {
+        where: { id: lockedBooking.id },
+        select: { id: true, rideDeclarations: true },
+      });
+      if (!hasArrivalPaymentEvidence(
+        savedFareBooking, receipt?.rideDeclarations ?? {}, payingPassengerId,
+      )) {
+        throw new ConflictException({
+          code: 'PASSENGER_PAYMENT_CONFIRMATION_REQUIRED',
+          message: 'Confirmez le paiement depuis votre réservation. La déclaration du conducteur seule ne permet pas de débiter vos jetons.',
+        });
+      }
+
       await this.walletService.payForBookingWithManager(
         manager,
         savedFareBooking,
@@ -1960,7 +1932,7 @@ export class BookingsService implements OnModuleInit {
     });
   }
 
-  private async settlePaymentAfterArrival(booking: Booking): Promise<Booking> {
+  private async settlePaymentAfterArrival(booking: Booking, payingPassengerId?: string): Promise<Booking> {
     let completedBooking = booking;
     // Transport earns the base token independently of payment/driver settlement.
     await this.walletService.awardBaseLoyaltyForBooking(completedBooking);
@@ -1974,20 +1946,7 @@ export class BookingsService implements OnModuleInit {
       return completedBooking;
     }
 
-    completedBooking.paymentCurrency = this.getTripPaymentCurrency();
-    await this.applyFirstTripSubsidyPolicy(completedBooking, trip);
-    completedBooking = await this.saveBookingWithFirstTripSubsidyRaceFallback(
-      completedBooking,
-      trip,
-    );
-    completedBooking.trip = trip;
-    const amount = Number(completedBooking.paymentAmount ?? 0);
-
-    if (amount <= 0 || completedBooking.paymentMode === TripPaymentMode.CASH) {
-      completedBooking.paymentStatus = BookingPaymentStatus.NOT_REQUIRED;
-      completedBooking.paidAt = null;
-      completedBooking = await this.bookingRepository.save(completedBooking);
-    } else if (
+    if (
       completedBooking.paymentMode === TripPaymentMode.POINTS &&
       completedBooking.paymentStatus !== BookingPaymentStatus.SUCCEEDED
     ) {
@@ -1995,16 +1954,32 @@ export class BookingsService implements OnModuleInit {
         completedBooking = await this.capturePointsPaymentForBooking(
           completedBooking,
           trip,
+          false,
+          payingPassengerId,
         );
       } catch (error) {
-        completedBooking.paymentStatus = BookingPaymentStatus.PENDING;
-        completedBooking.paidAt = null;
-        completedBooking = await this.bookingRepository.save(completedBooking);
+        // A concurrent explicit passenger payment may have won. Never overwrite
+        // it with this evaluator's stale PENDING snapshot after a rejected debit.
+        const latest = await this.bookingRepository.findOne({
+          where: { id: completedBooking.id }, relations: ['trip'],
+        });
+        if (!latest) throw new NotFoundException('Réservation non trouvée');
+        completedBooking = latest;
         this.logger.warn(
           `Paiement en jetons differe apres arrivee pour la reservation ${completedBooking.id}: ${
             error instanceof Error ? error.message : String(error)
           }`,
         );
+      }
+    } else if (completedBooking.paymentMode !== TripPaymentMode.POINTS) {
+      completedBooking.paymentCurrency = this.getTripPaymentCurrency();
+      await this.applyFirstTripSubsidyPolicy(completedBooking, trip);
+      completedBooking = await this.saveBookingWithFirstTripSubsidyRaceFallback(completedBooking, trip);
+      completedBooking.trip = trip;
+      if (Number(completedBooking.paymentAmount ?? 0) <= 0 || completedBooking.paymentMode === TripPaymentMode.CASH) {
+        completedBooking.paymentStatus = BookingPaymentStatus.NOT_REQUIRED;
+        completedBooking.paidAt = null;
+        completedBooking = await this.bookingRepository.save(completedBooking);
       }
     }
 
@@ -2677,7 +2652,7 @@ export class BookingsService implements OnModuleInit {
     booking.status = BookingStatus.COMPLETED;
 
     await this.bookingRepository.save(booking);
-    booking = await this.settlePaymentAfterArrival(booking);
+    booking = await this.settlePaymentAfterArrival(booking, passengerId);
     await this.touchTripInteraction(booking.tripId);
     await this.notifySelectedEmergencyContacts(booking, 'dropoff');
 

@@ -21,6 +21,7 @@ import {
   PaymentTransaction,
 } from './entities/payment-transaction.entity';
 import { PawaPayService } from './pawapay.service';
+import { pawaPayOperations } from './pawapay-configuration';
 import { PaymentsService } from './payments.service';
 import { assertPawaPayId } from './pawapay-snapshot';
 import type { PawaPayPaymentSnapshot } from './pawapay.types';
@@ -58,32 +59,7 @@ export class PawaPayOperationsService {
         : []
       ).map((currency) => ({
         currency: currency.currency,
-        operationTypes: (Array.isArray(currency.operationTypes)
-          ? (currency.operationTypes as Array<Record<string, unknown>>)
-          : []
-        )
-          .map((operation) => {
-            const type =
-              typeof operation.operationType === 'string'
-                ? operation.operationType
-                : ['DEPOSIT', 'PAYOUT'].find((name) => name in operation);
-            if (!type || !['DEPOSIT', 'PAYOUT'].includes(type)) return null;
-            const detail =
-              typeof operation[type] === 'object' && operation[type]
-                ? (operation[type] as Record<string, unknown>)
-                : operation;
-            return {
-              type,
-              status: detail.status,
-              minAmount: detail.minTransactionLimit,
-              maxAmount: detail.maxTransactionLimit,
-              decimalsInAmount: detail.decimalsInAmount,
-              authType: detail.authType,
-              pinPrompt: detail.pinPrompt,
-              pinPromptInstructions: detail.pinPromptInstructions,
-            };
-          })
-          .filter(Boolean),
+        operationTypes: pawaPayOperations(currency.operationTypes),
       })),
     }));
   }

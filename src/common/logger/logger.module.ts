@@ -3,6 +3,10 @@ import { WinstonModule } from 'nest-winston';
 import * as winston from 'winston';
 import { ConfigService } from '@nestjs/config';
 import { join } from 'path';
+import {
+  applicationConsoleFormat,
+  applicationLogFormat,
+} from './logger.formats';
 
 @Global()
 @Module({
@@ -18,27 +22,13 @@ import { join } from 'path';
 
         return {
           level: logLevel,
-          format: winston.format.combine(
-            winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
-            winston.format.errors({ stack: true }),
-            winston.format.splat(),
-            winston.format.json(),
-          ),
+          format: applicationLogFormat(),
           defaultMeta: { service: 'zwanga-backend' },
           transports: [
             // Console transport
             new winston.transports.Console({
               level: logLevel,
-              format: winston.format.combine(
-                winston.format.colorize(),
-                winston.format.printf(
-                  ({ timestamp, level, message, context, ...meta }) => {
-                    const contextStr = context ? `[${context}]` : '';
-                    const metaStr = Object.keys(meta).length ? JSON.stringify(meta) : '';
-                    return `${timestamp} ${level} ${contextStr} ${message} ${metaStr}`;
-                  },
-                ),
-              ),
+              format: applicationConsoleFormat(),
             }),
             // File transport for errors
             new winston.transports.File({
@@ -72,4 +62,3 @@ import { join } from 'path';
   exports: [WinstonModule],
 })
 export class LoggerModule {}
-

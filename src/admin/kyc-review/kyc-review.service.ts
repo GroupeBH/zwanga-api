@@ -6,6 +6,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { matchesDiditWorkflow } from '../../users/didit-decision.policy';
 import { KycReviewRepository, ReviewOperation } from './kyc-review.repository';
 import {
   DiditReviewTransport,
@@ -114,7 +115,8 @@ export class KycReviewService {
         summary,
         reviewVersion: reviewVersion(kyc, summary),
         fresh: true,
-        canDecide: reviewable.includes(summary.status ?? ''),
+        canDecide: this.arbitrationEnabled() && reviewable.includes(summary.status ?? '') &&
+          matchesDiditWorkflow(this.config, payload, kyc.diditWorkflowId),
         archive,
         history,
         files: media.map((file, index) => ({ kind: file.kind, index })),
@@ -190,12 +192,14 @@ export class KycReviewService {
     } else {
       const kyc = await this.repository.document(kycId);
       await this.repository.assertCurrent(kyc, adminId);
+      const payload = await this.didit.decision(kyc.diditSessionId!);
       const summary = reviewSummary(
-        await this.didit.decision(kyc.diditSessionId!),
+        payload,
         kyc.diditSessionId!,
         kyc.userId,
       );
       if (
+        !matchesDiditWorkflow(this.config, payload, kyc.diditWorkflowId) ||
         !reviewable.includes(summary.status ?? '') ||
         reviewVersion(kyc, summary) !== input.reviewVersion
       )
@@ -246,6 +250,8 @@ export class KycReviewService {
       if (kyc.diditSessionId !== op.sessionId)
         throw new ReviewProviderError('KYC_SESSION_REPLACED', false);
       let payload = await this.didit.decision(op.sessionId);
+      if (!matchesDiditWorkflow(this.config, payload, kyc.diditWorkflowId))
+        throw new ReviewProviderError('DIDIT_WORKFLOW_MISMATCH', false);
       let summary = reviewSummary(payload, op.sessionId, op.userId);
       const desired = op.approved ? 'Approved' : 'Declined';
       if (summary.status !== desired || !op.providerAttemptedAt) {
@@ -265,6 +271,8 @@ export class KycReviewService {
           providerReviewComment(op),
         );
         payload = await this.didit.decision(op.sessionId);
+        if (!matchesDiditWorkflow(this.config, payload, kyc.diditWorkflowId))
+          throw new ReviewProviderError('DIDIT_WORKFLOW_MISMATCH', false);
         summary = reviewSummary(payload, op.sessionId, op.userId);
       }
       if (summary.status !== desired)

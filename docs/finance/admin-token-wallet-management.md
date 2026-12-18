@@ -18,7 +18,8 @@ L'interface appelait trois contrats inexistants. Les deux lectures recevaient un
 - `GET /admin/wallets/ledger` renvoie les écritures paginées, filtrables par type.
 - `POST /admin/wallets/:userId/adjustments` applique un crédit ou un débit exceptionnel, audité et idempotent.
 - Les lectures sont ouvertes aux rôles `admin` et `super_admin`.
-- L'ajustement manuel est réservé au rôle `super_admin`.
+- L'ajustement manuel est réservé au rôle `super_admin`, avec un OTP financier
+  à usage unique lié à la cible, au montant, au motif et au `requestId`.
 - Les champs secrets de l'utilisateur et les payloads FlexPay ne sont jamais renvoyés.
 
 ## Contrats HTTP
@@ -60,6 +61,11 @@ Authorization: Bearer <jeton-admin-ou-super-admin>
 Le filtre `type` doit appartenir à l'énumération `WalletLedgerEntryType`. Une valeur inconnue produit une réponse `400`.
 
 ### Ajustement manuel
+
+Depuis le correctif local du 14 décembre 2026, demander d'abord un OTP avec
+`action: "wallet_adjustment"`, `targetId: userId` et ce corps comme `payload`.
+Ajouter ensuite `otpCode` au corps ci-dessous lors de la mutation. Voir le
+[contrat de confirmation financière](admin-finance-step-up.md).
 
 ```http
 POST /api/v1/admin/wallets/7bd.../adjustments

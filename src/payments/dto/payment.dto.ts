@@ -1,4 +1,10 @@
-import { IsEnum, IsOptional, IsString, MaxLength } from 'class-validator';
+import {
+  IsBoolean,
+  IsEnum,
+  IsOptional,
+  IsString,
+  MaxLength,
+} from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 import {
   PaymentMethod,
@@ -68,7 +74,7 @@ export class InitiatePaymentDto {
     enumName: 'PaymentProvider',
     example: PaymentProvider.PAWAPAY,
     description:
-      'Prestataire préféré. Si indisponible, le backend bascule vers l’autre canal Mobile Money.',
+      'Préférence secondaire. Le prestataire principal est défini par le serveur.',
   })
   @IsEnum(PaymentProvider, {
     message: 'Le prestataire de paiement sélectionné est invalide',
@@ -81,6 +87,15 @@ export class InitiatePaymentDto {
   @IsOptional()
   @MaxLength(40)
   pawaPayOperator?: string;
+
+  @ApiProperty({
+    required: false,
+    description:
+      'Conserve l’opérateur choisi après un refus PAYMENT_OPERATOR_MISMATCH. Une recharge exige alors une nouvelle clé d’idempotence.',
+  })
+  @IsBoolean()
+  @IsOptional()
+  pawaPayOperatorConfirmed?: boolean;
 }
 
 export class FlexPayCallbackDto {

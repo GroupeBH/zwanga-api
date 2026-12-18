@@ -14,6 +14,8 @@ export type SmsPermission = (typeof SMS_PERMISSIONS)[number];
 export function permissions(role: string): readonly SmsPermission[] {
   return ['admin', 'super_admin'].includes(role)
     ? SMS_PERMISSIONS
+    : role === 'marketing_manager'
+      ? ['sms.read', 'sms.write', 'sms.send']
     : role === 'marketer'
       ? ['sms.read', 'sms.write']
       : [];

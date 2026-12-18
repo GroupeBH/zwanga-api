@@ -5,7 +5,7 @@ import { assertDriverAccountCanOperate, assertDriverRequirements } from '../../u
 import type { User } from '../../users/entities/user.entity';
 import { getVehicleMaxSeats, type VehicleType } from '../../vehicles/entities/vehicle.entity';
 import type { TripRequest } from '../entities/trip-request.entity';
-import { requestDriverProximitySql } from '../request-proximity';
+import { requestDriverProximitySql, RequestOutOfZoneException } from '../request-proximity';
 import { requestAcceptsVehicle } from '../request-vehicle-types';
 import { driverRequestConflictSql, findDriverRequestConflict } from './driver-schedule-policy';
 import { hasUsableDriverLocation } from './driver-location-policy';
@@ -48,8 +48,7 @@ export async function assertDispatchAcceptance(manager: EntityManager, request: 
   if (new Date(offer.expiresAt).getTime() <= Date.now() || request.departureDateMax.getTime() <= Date.now())
     throw new ConflictException('Cette proposition a expiré ou a déjà été traitée.');
   if (!state) throw new NotFoundException('Conducteur introuvable.');
-  if (!state.nearby)
-    throw new NotFoundException('Cette commande est hors de votre zone de prise en charge. Actualisez votre position.');
+  if (!state.nearby) throw new RequestOutOfZoneException();
   if (state.busy) throw new DriverScheduleConflictException(await findDriverRequestConflict(manager, driverId, request.id));
   if (!hasUsableDriverLocation(presence) || presence.vehicleId !== offer.vehicleId)
     throw new ConflictException('Votre position ou votre véhicule ne sont plus valides. Rouvrez l’application pour actualiser votre position.');

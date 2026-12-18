@@ -6,11 +6,22 @@ import {
 } from './jobs.config';
 import { assertNoEviction, deadline } from './jobs.runtime';
 import { jobMetrics } from './jobs.metrics';
+import { JobFailure } from './job-failure';
 import { SmsDeliveryScheduler } from '../sms-marketing/sms-delivery.scheduler';
 import { KycEvidenceScheduler } from '../users/kyc-evidence/kyc-evidence.scheduler';
 import { ProfileNameReviewScheduler } from '../users/profile-name/profile-name-review.scheduler';
 
 describe('background jobs configuration and cron cutover', () => {
+  it('reports a known failure category without exposing the original exception or job data', () => {
+    const error = new JobFailure(Object.assign(new Error('private'), { code: '40P01' }));
+    expect(error.message).toBe('BACKGROUND_JOB_FAILED');
+    const event = jobMetrics({ event: 'job-failed', category: error.category });
+    expect(event.category).toBe('deadlock');
+    expect(event.Errors).toBe(1);
+    expect(JSON.stringify([error, event])).not.toContain('private');
+    expect(new JobFailure(Object.assign(new Error('private'), { name: 'private' })).category).toBe('unknown');
+    expect(jobMetrics({ event: 'job-failed', category: 'private' } as any)).not.toHaveProperty('category');
+  });
   it('isolates alarm dimensions by environment without serializing unexpected payloads', () => {
     const metric = jobMetrics(
       { event: 'heartbeat', extra: 'synthetic-private-data' } as any,

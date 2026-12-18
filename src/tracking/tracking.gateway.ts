@@ -183,12 +183,17 @@ export class TrackingGateway
     @MessageBody() data: TripSocketDto,
   ) {
     try {
-      await this.tripsService.ensureUserCanTrackTrip(
+      const access = await this.tripsService.ensureUserCanTrackTrip(
         data.tripId,
         client.data.userId,
       );
       assertSocketRoomCapacity(client, `trip:${data.tripId}`);
       await client.join(`trip:${data.tripId}`);
+      if (access.isDriver) {
+        const room = `trip-driver:${data.tripId}`;
+        assertSocketRoomCapacity(client, room);
+        await client.join(room);
+      }
       client.data.tripId = data.tripId;
       await this.evaluateAndEmitAutomaticProgress(client, data.tripId);
     } catch (error) {
@@ -201,6 +206,7 @@ export class TrackingGateway
     @ConnectedSocket() client: Socket,
     @MessageBody() data: TripSocketDto,
   ) {
+    await client.leave(`trip-driver:${data.tripId}`);
     await client.leave(`trip:${data.tripId}`);
   }
 
@@ -293,8 +299,10 @@ export class TrackingGateway
       };
 
       this.server
-        .to(`trip:${location.tripId}`)
+        .to(`trip-driver:${location.tripId}`)
         .emit('passenger_location', payload);
+      // Older clients also rely on an echo of their own sample.
+      client.emit('passenger_location', payload);
       if (location.autoProgress.events.length > 0) {
         this.logAutomaticProgress(
           'passenger_location_update',

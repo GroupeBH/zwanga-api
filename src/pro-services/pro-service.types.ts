@@ -49,6 +49,7 @@ export interface ServiceApplication {
   description: string;
 }
 export interface ServiceTerms {
+  documentContract?: import('./document-contract.dto').DocumentContractConfigDto;
   version: string;
   text: string;
   validationReference: string;
@@ -57,6 +58,9 @@ export interface ServiceTerms {
   validatedAt: string;
 }
 export interface ServiceQuote {
+  intake?: { signedName: string; mention: string; signedAt: string; receipt: string; appointment?: import('./document-intake').Appointment };
+  contractOffer?: import('./document-contract.dto').DocumentContractOfferDto;
+  contract?: import('./document-contract').DocumentContract;
   costBreakdown?: { documents: { code: string; amountMinor: number }[]; feesMinor: number };
   repaymentInstructions?: string;
   version: number;

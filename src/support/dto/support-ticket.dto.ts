@@ -1,11 +1,13 @@
 import { ApiProperty, IntersectionType } from '@nestjs/swagger';
 import { AdminDateRangeDto } from '../../common/pagination/admin-query';
-import { Type } from 'class-transformer';
+import { Type, Transform } from 'class-transformer';
 import {
   IsBoolean,
   IsEnum,
   IsNotEmpty,
-  IsNumber,
+  IsInt,
+  Max,
+  Matches,
   IsOptional,
   IsString,
   IsUUID,
@@ -18,6 +20,20 @@ import {
   SupportTicketStatus,
 } from '../entities/support-ticket.entity';
 
+export class TicketMessagesQueryDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(256)
+  before?: string;
+}
+
 export class CreateSupportTicketDto {
   @ApiProperty({
     description: 'Sujet du ticket',
@@ -27,6 +43,7 @@ export class CreateSupportTicketDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(120)
+  @Matches(/\S/)
   subject: string;
 
   @ApiProperty({
@@ -35,6 +52,8 @@ export class CreateSupportTicketDto {
   })
   @IsString()
   @IsNotEmpty()
+  @Matches(/\S/)
+  @MaxLength(4000)
   message: string;
 
   @ApiProperty({
@@ -59,16 +78,18 @@ export class CreateSupportTicketDto {
 export class ListSupportTicketsQueryDto {
   @ApiProperty({ required: false, default: 1 })
   @Type(() => Number)
-  @IsNumber()
+  @IsInt()
   @IsOptional()
   @Min(1)
+  @Max(1000000)
   page?: number = 1;
 
   @ApiProperty({ required: false, default: 20 })
   @Type(() => Number)
-  @IsNumber()
+  @IsInt()
   @IsOptional()
   @Min(1)
+  @Max(100)
   limit?: number = 20;
 
   @ApiProperty({ required: false, enum: SupportTicketStatus })
@@ -92,6 +113,7 @@ export class ListSupportTicketsQueryDto {
   })
   @IsString()
   @IsOptional()
+  @MaxLength(120)
   search?: string;
 }
 
@@ -113,7 +135,7 @@ export class ListAdminSupportTicketsQueryDto extends IntersectionType(ListSuppor
     description: 'Limiter aux tickets non assignés',
     default: false,
   })
-  @Type(() => Boolean)
+  @Transform(({ obj, key }) => obj[key] === 'true' ? true : obj[key] === 'false' ? false : obj[key])
   @IsBoolean()
   @IsOptional()
   unassignedOnly?: boolean = false;
@@ -123,6 +145,8 @@ export class AddSupportTicketMessageDto {
   @ApiProperty({ description: 'Contenu du message' })
   @IsString()
   @IsNotEmpty()
+  @Matches(/\S/)
+  @MaxLength(4000)
   content: string;
 
   @ApiProperty({
@@ -130,7 +154,7 @@ export class AddSupportTicketMessageDto {
     default: false,
     description: 'Message interne (visible uniquement par les admins)',
   })
-  @Type(() => Boolean)
+  @Transform(({ obj, key }) => obj[key])
   @IsBoolean()
   @IsOptional()
   isInternal?: boolean = false;
@@ -158,6 +182,7 @@ export class UpdateSupportTicketStatusDto {
   })
   @IsString()
   @IsOptional()
+  @MaxLength(4000)
   resolutionSummary?: string;
 
   @ApiProperty({
@@ -166,6 +191,7 @@ export class UpdateSupportTicketStatusDto {
   })
   @IsString()
   @IsOptional()
+  @MaxLength(4000)
   internalNote?: string;
 }
 

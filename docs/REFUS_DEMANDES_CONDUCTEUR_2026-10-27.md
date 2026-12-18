@@ -1,5 +1,34 @@
 # Demandes refusées : visibilité propre à chaque conducteur
 
+## Complément du 18 décembre 2026 — réouverture depuis une ancienne alerte
+
+Le bouton « Refuser » masque la commande pour ce conducteur dès confirmation
+du serveur. Laisser la sonnerie se terminer permet encore de consulter une
+commande disponible, sous réserve des contrôles habituels.
+
+Une invitation déjà expirée pouvait encore renvoyer les coordonnées du trajet
+après un refus enregistré sur la demande. La lecture dans
+`dispatch/dispatch.service.ts` vérifie aussi le couple conducteur et demande
+avant de charger les données du passager. Elle conserve le contrôle du
+destinataire et l’exception pour le conducteur actuellement sélectionné.
+La réponse 404 reste générique pour les liens devenus inaccessibles.
+
+Lorsque seule la proximité empêche l’accès, `request-proximity.ts` et
+`dispatch/dispatch-acceptance.ts` conservent le statut 404 et le message
+existant, avec le code `TRIP_REQUEST_OUT_OF_ZONE`. L’application peut alors
+inviter à actualiser la position et réessayer. Le mobile reconnaît également
+le message de l’ancienne API.
+
+La régression a été reproduite puis corrigée sur une base PostgreSQL/PostGIS
+jetable. Huit scénarios ciblés de `dispatch-postgres.spec.ts` passent,
+dont le refus après expiration de la sonnerie, le refus immédiat, la
+concurrence et la visibilité des autres conducteurs. Ce complément réutilise
+la table des refus existante et ne nécessite aucune migration supplémentaire.
+La vérification locale ne permet pas d’attribuer un incident précis à un
+conducteur en production.
+
+## Historique du 27 octobre 2026
+
 Date : 2026-10-27. Périmètre : application mobile et dépôt voisin `zwanga-backend`.
 
 ## Problème constaté

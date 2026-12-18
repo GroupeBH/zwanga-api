@@ -152,6 +152,7 @@ export class BookingPaymentsService {
       referencePrefix: 'TRIP',
       preferredProvider: dto.preferredProvider,
       pawaPayOperator: dto.pawaPayOperator,
+      pawaPayOperatorConfirmed: dto.pawaPayOperatorConfirmed,
     });
 
     const savedBooking = await this.applyPaymentToBooking(

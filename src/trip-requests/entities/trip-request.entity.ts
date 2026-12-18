@@ -4,6 +4,7 @@ import {
   PrimaryGeneratedColumn,
   Column,
   CreateDateColumn,
+  DeleteDateColumn,
   UpdateDateColumn,
   ManyToOne,
   OneToMany,
@@ -168,6 +169,9 @@ export class TripRequest {
 
   @UpdateDateColumn()
   updatedAt: Date;
+
+  @DeleteDateColumn({ type: 'timestamptz', nullable: true, select: false })
+  deletedAt: Date | null;
 
   @OneToMany(() => DriverOffer, (offer) => offer.tripRequest)
   driverOffers: DriverOffer[];

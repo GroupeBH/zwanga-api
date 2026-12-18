@@ -138,7 +138,6 @@ describe('User gender', () => {
       {} as any,
       {} as any,
       {} as any,
-      {} as any,
     );
 
     const result = await service.updateProfile('user-1', {

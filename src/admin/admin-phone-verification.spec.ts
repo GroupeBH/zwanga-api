@@ -33,7 +33,7 @@ describe('Manual phone verification', () => {
     expect(f.logger.warn).toHaveBeenCalledWith({ event: 'admin.phone.manually_verified', actorUserId: 'admin', targetUserId: 'user', reason: input.reason });
   });
 
-  it.each([UserRole.PASSENGER, UserRole.DRIVER, UserRole.MARKETER])('denies a %s actor', async (role) => {
+  it.each([UserRole.PASSENGER, UserRole.DRIVER, UserRole.MARKETER, UserRole.MARKETING_MANAGER])('denies a %s actor', async (role) => {
     const f = fixture({ ...admin, role });
     await expect(f.service.verifyUserPhone('user', 'admin', input)).rejects.toBeInstanceOf(ForbiddenException);
     expect(f.repository.update).not.toHaveBeenCalled();
@@ -45,7 +45,7 @@ describe('Manual phone verification', () => {
     expect(f.repository.update).not.toHaveBeenCalled();
   });
 
-  it.each([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETER])('requires a super-admin for a back-office target (%s)', async (role) => {
+  it.each([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETER, UserRole.MARKETING_MANAGER])('requires a super-admin for a back-office target (%s)', async (role) => {
     const f = fixture(admin, { ...user, role });
     await expect(f.service.verifyUserPhone('user', 'admin', input)).rejects.toBeInstanceOf(ForbiddenException);
     expect(f.repository.update).not.toHaveBeenCalled();

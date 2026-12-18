@@ -12,7 +12,9 @@ import {
   Request,
   Res,
   StreamableFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { ExportConcurrencyInterceptor } from './export-concurrency.interceptor';
 import { ApiTags, ApiOperation, ApiQuery } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { AdminService } from './admin.service';
@@ -148,7 +150,7 @@ export class AdminController {
 
   @Get('stats')
   @Auth()
-  @Roles(UserRole.ADMIN, UserRole.MARKETER)
+  @Roles(UserRole.ADMIN, UserRole.MARKETER, UserRole.MARKETING_MANAGER)
   @SensitiveThrottle(30, 60000)
   @ApiOperation({ summary: 'Platform counts for the marketing dashboard' })
   getMarketingStats(@Request() req: AuthenticatedAdminRequest) {
@@ -203,6 +205,7 @@ export class AdminController {
   }
 
   @Get('users/export')
+  @UseInterceptors(ExportConcurrencyInterceptor)
   @Auth()
   @Roles(UserRole.ADMIN)
   @SensitiveThrottle(10, 60000)
@@ -273,7 +276,7 @@ export class AdminController {
   @SensitiveThrottle(5, 60000)
   @ApiOperation({
     summary:
-      'Create a marketer account. A super admin can also create an administrator account.',
+      'Create a marketer account. A super admin can also create an administrator or marketing manager.',
   })
   async createAdminAccount(
     @Request() req: AuthenticatedAdminRequest,
@@ -339,6 +342,7 @@ export class AdminController {
   }
 
   @Get('wallets/export')
+  @UseInterceptors(ExportConcurrencyInterceptor)
   @Auth()
   @Roles(UserRole.ADMIN)
   @SensitiveThrottle(10, 60000)
@@ -366,6 +370,7 @@ export class AdminController {
   }
 
   @Get('wallets/ledger/export')
+  @UseInterceptors(ExportConcurrencyInterceptor)
   @Auth()
   @Roles(UserRole.ADMIN)
   @SensitiveThrottle(10, 60000)
@@ -399,6 +404,7 @@ export class AdminController {
   }
 
   @Get('payments/export')
+  @UseInterceptors(ExportConcurrencyInterceptor)
   @Auth()
   @Roles(UserRole.ADMIN)
   @SensitiveThrottle(10, 60000)
@@ -415,7 +421,8 @@ export class AdminController {
 
   @Post('wallets/:userId/adjustments')
   @Auth()
-  @Roles(UserRole.ADMIN)
+  @Roles(UserRole.SUPER_ADMIN)
+  @RequireFinanceOtp('wallet_adjustment')
   @SensitiveThrottle(5, 60000)
   @ApiOperation({ summary: 'Apply an audited token balance adjustment' })
   async adjustWallet(
@@ -446,6 +453,7 @@ export class AdminController {
   }
 
   @Get('referrals/accounts/export')
+  @UseInterceptors(ExportConcurrencyInterceptor)
   @Auth()
   @Roles(UserRole.ADMIN)
   @SensitiveThrottle(10, 60000)
@@ -473,6 +481,7 @@ export class AdminController {
   }
 
   @Get('referrals/rewards/export')
+  @UseInterceptors(ExportConcurrencyInterceptor)
   @Auth()
   @Roles(UserRole.ADMIN)
   @SensitiveThrottle(10, 60000)
@@ -506,6 +515,7 @@ export class AdminController {
   }
 
   @Get('referrals/withdrawals/export')
+  @UseInterceptors(ExportConcurrencyInterceptor)
   @Auth()
   @Roles(UserRole.ADMIN)
   @SensitiveThrottle(10, 60000)
@@ -601,6 +611,7 @@ export class AdminController {
   }
 
   @Get('users/:userId/referrals/export')
+  @UseInterceptors(ExportConcurrencyInterceptor)
   @Auth()
   @Roles(UserRole.ADMIN)
   @SensitiveThrottle(10, 60000)
@@ -704,6 +715,7 @@ export class AdminController {
   }
 
   @Get('trips/export')
+  @UseInterceptors(ExportConcurrencyInterceptor)
   @Auth()
   @Roles(UserRole.ADMIN)
   @SensitiveThrottle(10, 60000)
@@ -777,6 +789,7 @@ export class AdminController {
   }
 
   @Get('bookings/export')
+  @UseInterceptors(ExportConcurrencyInterceptor)
   @ApiQuery({ name: 'search', required: false, description: 'Same passenger search as the list; all matching rows are exported', schema: { type: 'string', maxLength: 160 } })
   @Auth()
   @Roles(UserRole.ADMIN)
@@ -840,6 +853,7 @@ export class AdminController {
   }
 
   @Get('trip-requests/export')
+  @UseInterceptors(ExportConcurrencyInterceptor)
   @Auth()
   @Roles(UserRole.ADMIN)
   @SensitiveThrottle(10, 60000)

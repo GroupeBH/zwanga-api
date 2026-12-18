@@ -7,7 +7,7 @@ describe('tracking acknowledgements', () => {
     const bookings = { updatePassengerLocation: jest.fn(), queueAutomaticRideProgressForTrip: jest.fn().mockResolvedValue(undefined), evaluateAutomaticRideProgressForTrip: jest.fn().mockResolvedValue({ events: [] }) };
     const gateway = new TrackingGateway(trips as any, bookings as any, {} as any, { get: () => '0' } as any, {} as any, {} as any);
     const emit = jest.fn();
-    gateway.server = { to: () => ({ emit }) } as any;
+    gateway.server = { to: jest.fn(() => ({ emit })) } as any;
     return { trips, bookings, gateway, emit, client: { data: { userId: 'synthetic-user' }, emit: jest.fn() } as any };
   };
   const data = { tripId: 'trip', coordinates: [15.3, -4.3] as [number, number], recordedAt: '2026-10-04T10:00:10.000Z' };
@@ -25,6 +25,8 @@ describe('tracking acknowledgements', () => {
         : await env.gateway.handleDriverLocationUpdate(env.client, data);
       expect(response).toMatchObject({ success: true, status: superseded ? 'superseded' : 'accepted', tripId: data.tripId, recordedAt: data.recordedAt, updatedAt });
       expect(env.emit).toHaveBeenCalledWith(passenger ? 'passenger_location' : 'driver_location', expect.objectContaining({ updatedAt }));
+      expect(env.gateway.server.to).toHaveBeenCalledTimes(1);
+      expect(env.gateway.server.to).toHaveBeenCalledWith(passenger ? 'trip-driver:trip' : 'trip:trip');
       if (passenger) expect(response).toHaveProperty('bookingId', 'booking');
     });
   }

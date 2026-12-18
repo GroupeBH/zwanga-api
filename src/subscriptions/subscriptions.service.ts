@@ -206,44 +206,6 @@ export class SubscriptionsService implements OnModuleInit {
 
     this.ensurePaymentMethodIsUsable(dto);
 
-    const activeSubscription = await this.getActiveSubscription(user.id);
-    if (activeSubscription) {
-      const activePayment =
-        await this.findPaymentForSubscription(activeSubscription);
-      this.logger.log(
-        `Subscription payment skipped because user already has an active subscription: userId=${user.id}, subscriptionId=${activeSubscription.id}`,
-      );
-      const response = this.buildPaymentResponse(
-        activeSubscription,
-        activePayment,
-      );
-      this.logSubscriptionPaymentResponse(
-        'Subscription payment skipped active subscription',
-        response,
-      );
-      return response;
-    }
-
-    const reusablePayment = await this.findReusablePendingSubscriptionPayment(
-      user.id,
-    );
-    if (reusablePayment) {
-      this.logger.log(
-        `Reusing pending subscription payment: userId=${user.id}, subscriptionId=${reusablePayment.subscription.id}, paymentId=${reusablePayment.payment.id}, orderNumber=${reusablePayment.payment.orderNumber ?? 'none'}`,
-      );
-      const response = this.buildPaymentResponse(
-        reusablePayment.subscription,
-        reusablePayment.payment,
-      );
-      this.logSubscriptionPaymentResponse(
-        'Subscription payment reused pending transaction',
-        response,
-      );
-      return response;
-    }
-
-    await this.cancelPendingSubscriptions(user.id);
-
     const subscriptionPrice = this.getSubscriptionPrice();
     const startDate = new Date();
     const endDate = this.calculateEndDate(startDate);
@@ -266,16 +228,11 @@ export class SubscriptionsService implements OnModuleInit {
       isTrial: false,
     });
 
-    let savedSubscription =
-      await this.subscriptionRepository.save(subscription);
-    let payment: PaymentTransaction;
-
-    try {
-      payment = await this.paymentsService.initiatePayment({
+    const claim = await this.paymentsService.initiateSubscriptionPayment(
+      {
         userId: user.id,
         purpose: PaymentPurpose.SUBSCRIPTION_PRO,
         relatedEntityType: 'subscription',
-        relatedEntityId: savedSubscription.id,
         method: dto.paymentMethod,
         phone: dto.phone,
         amount: subscriptionPrice,
@@ -288,28 +245,18 @@ export class SubscriptionsService implements OnModuleInit {
         referencePrefix: 'SUB',
         preferredProvider: dto.preferredProvider,
         pawaPayOperator: dto.pawaPayOperator,
-      });
-    } catch (error) {
-      const errorMessage = this.getErrorMessage(error);
-      savedSubscription.status = SubscriptionStatus.PAYMENT_FAILED;
-      await this.subscriptionRepository.save(savedSubscription);
-      this.logger.error(
-        `Subscription payment initiation failed: subscriptionId=${savedSubscription.id}, userId=${user.id}, method=${dto.paymentMethod}, message=${errorMessage}`,
-        this.getErrorStack(error),
-      );
-      throw error;
-    }
-
-    savedSubscription.paymentReference = payment.reference;
-    savedSubscription.paymentTransactionId = payment.id;
-    savedSubscription =
-      await this.subscriptionRepository.save(savedSubscription);
-
-    this.logger.log(
-      `Subscription payment initialized: ${savedSubscription.id} for user ${userId}, amount ${subscriptionPrice} ${savedSubscription.currency}, payment ${payment.id}`,
+        pawaPayOperatorConfirmed: dto.pawaPayOperatorConfirmed,
+      },
+      subscription,
     );
-
-    const response = this.buildPaymentResponse(savedSubscription, payment);
+    // Never write a replay's stale pending/failed snapshot over an initiation.
+    // A confirmed success can always be settled idempotently.
+    const current =
+      claim.payment &&
+      (claim.created || claim.payment.status === PaymentStatus.SUCCEEDED)
+        ? await this.applyPaymentToSubscription(claim.subscription, claim.payment)
+        : claim.subscription;
+    const response = this.buildPaymentResponse(current, claim.payment);
     this.logSubscriptionPaymentResponse(
       'Subscription payment initialized',
       response,
@@ -357,6 +304,18 @@ export class SubscriptionsService implements OnModuleInit {
         status: In([PaymentStatus.PENDING, PaymentStatus.INITIATED]),
       } });
       if (pendingPayment) throw new BadRequestException('Un paiement Pro est déjà en cours. Vérifiez son statut avant de payer en jetons.');
+      const pendingElectronicSubscription = await manager.findOne(Subscription, {
+        where: {
+          userId: user.id,
+          status: SubscriptionStatus.PENDING,
+          currency: Not(In(['PTS', 'POINTS'])),
+        },
+      });
+      if (pendingElectronicSubscription) {
+        throw new BadRequestException(
+          'Un abonnement Pro est en cours de vérification. Contactez le support avant de repayer.',
+        );
+      }
 
       // Recover a pre-fix debit with its ORIGINAL amount; never silently charge it again.
       const pending = await manager.find(Subscription, {
@@ -795,107 +754,6 @@ export class SubscriptionsService implements OnModuleInit {
     }
   }
 
-  private async findReusablePendingSubscriptionPayment(
-    userId: string,
-  ): Promise<{
-    subscription: Subscription;
-    payment: PaymentTransaction;
-  } | null> {
-    const pendingSubscriptions = await this.subscriptionRepository.find({
-      where: { userId, status: SubscriptionStatus.PENDING },
-      relations: ['paymentTransaction'],
-      order: { createdAt: 'DESC' },
-    });
-
-    for (const subscription of pendingSubscriptions) {
-      const payment = await this.findPaymentForSubscription(subscription);
-      if (!payment) {
-        subscription.status = SubscriptionStatus.CANCELLED;
-        await this.subscriptionRepository.save(subscription);
-        continue;
-      }
-
-      if (payment.status === PaymentStatus.SUCCEEDED) {
-        const activatedSubscription = await this.activatePaidSubscription(
-          subscription,
-          payment,
-        );
-        return { subscription: activatedSubscription, payment };
-      }
-
-      if (payment.status === PaymentStatus.FAILED) {
-        subscription.status = SubscriptionStatus.PAYMENT_FAILED;
-        await this.subscriptionRepository.save(subscription);
-        continue;
-      }
-
-      if (payment.status === PaymentStatus.CANCELLED) {
-        subscription.status = SubscriptionStatus.CANCELLED;
-        await this.subscriptionRepository.save(subscription);
-        continue;
-      }
-
-      if (this.isRecentPayment(payment)) {
-        return { subscription, payment };
-      }
-
-      subscription.status = SubscriptionStatus.CANCELLED;
-      await this.subscriptionRepository.save(subscription);
-      this.logger.log(
-        `Stale pending subscription cancelled before new payment: subscriptionId=${subscription.id}, paymentId=${payment.id}, userId=${userId}`,
-      );
-    }
-
-    return null;
-  }
-
-  private async findPaymentForSubscription(
-    subscription: Subscription,
-  ): Promise<PaymentTransaction | null> {
-    if (subscription.paymentTransaction) {
-      return subscription.paymentTransaction;
-    }
-
-    if (!subscription.paymentTransactionId) {
-      return null;
-    }
-
-    try {
-      return await this.paymentsService.findTransactionById(
-        subscription.paymentTransactionId,
-        subscription.userId,
-      );
-    } catch (error) {
-      this.logger.warn(
-        `Subscription payment transaction missing: subscriptionId=${subscription.id}, paymentTransactionId=${subscription.paymentTransactionId}, message=${this.getErrorMessage(error)}`,
-      );
-      return null;
-    }
-  }
-
-  private async cancelPendingSubscriptions(userId: string): Promise<void> {
-    await this.subscriptionRepository.update(
-      { userId, status: SubscriptionStatus.PENDING },
-      { status: SubscriptionStatus.CANCELLED },
-    );
-  }
-
-  private isRecentPayment(payment: PaymentTransaction): boolean {
-    const openStatuses = new Set<string>([
-      PaymentStatus.PENDING,
-      PaymentStatus.INITIATED,
-    ]);
-
-    if (!openStatuses.has(payment.status)) {
-      return false;
-    }
-
-    const createdAtMs = new Date(payment.createdAt).getTime();
-    return (
-      Number.isFinite(createdAtMs) &&
-      Date.now() - createdAtMs <= this.getPendingPaymentReuseWindowMs()
-    );
-  }
 
   private async findSubscriptionForPayment(
     payment: PaymentTransaction,
@@ -1231,12 +1089,6 @@ export class SubscriptionsService implements OnModuleInit {
     return this.getNumberConfig('SUBSCRIPTION_DOCUMENT_FUNDING_LIMIT', 50000);
   }
 
-  private getPendingPaymentReuseWindowMs(): number {
-    return this.getNumberConfig(
-      'SUBSCRIPTION_PENDING_PAYMENT_REUSE_MS',
-      30 * 60 * 1000,
-    );
-  }
 
   private getSubscriptionCurrency(): string {
     return DRIVER_FINANCE.currency;

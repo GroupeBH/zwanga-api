@@ -37,6 +37,7 @@ import { Notification } from '../notifications/entities/notification.entity';
 import { isProfileNameReviewDeliverable } from '../users/profile-name/profile-name-delivery';
 import { User } from '../users/entities/user.entity';
 import { AdminController } from '../admin/admin.controller';
+import { RedisService } from '../common/services/redis.service';
 import { AdminService } from '../admin/admin.service';
 import { AdminReferralsService } from '../admin/admin-referrals.service';
 import { TripStatementService } from '../admin/trip-statement.service';
@@ -243,6 +244,7 @@ integration(
           AdminController,
         ],
         providers: [
+          { provide: RedisService, useValue: {} },
           E2eStrategy,
           { provide: APP_GUARD, useClass: JwtAuthGuard },
           { provide: APP_GUARD, useClass: RolesGuard },
@@ -926,15 +928,17 @@ integration(
         profileNameReminderFingerprint: null,
       });
     });
-    it('expires old short and empty trips through BullMQ and durable SQL without dropoff, payment or duplicate notifications', async () => {
+    it('expires eligible trips and defers boarded passengers through BullMQ without dropoff, payment or duplicate notifications', async () => {
       const tripId = randomUUID(),
         bookingId = randomUUID(),
+        boardedId = randomUUID(),
         boundaryId = randomUUID(),
         emptyId = randomUUID(),
         emptyBoundaryId = randomUUID();
       const age = 24 * 60 * 60 * 1000;
       for (const [id, departure] of [
         [tripId, new Date(f.reviewTime.getTime() - age - 1)],
+        [boardedId, new Date(f.reviewTime.getTime() - age - 1)],
         [boundaryId, new Date(f.reviewTime.getTime() - age)],
         [emptyId, new Date(f.reviewTime.getTime() - 5 * 3600000 - 1)],
         [emptyBoundaryId, new Date(f.reviewTime.getTime() - 5 * 3600000)],
@@ -947,8 +951,13 @@ integration(
       }
       await f.db.query(
         `INSERT INTO bookings(id,"tripId","passengerId",status,"pickedUp","arrivalPrompt")
-        VALUES($1,$2,$3,'accepted',true,'{"state":"pending"}')`,
+        VALUES($1,$2,$3,'accepted',false,'{"state":"pending"}')`,
         [bookingId, tripId, f.passenger],
+      );
+      await f.db.query(
+        `INSERT INTO bookings("tripId","passengerId",status,"pickedUp","arrivalPrompt")
+        VALUES($1,$2,'accepted',true,'{"state":"pending"}')`,
+        [boardedId, f.passenger],
       );
       await f.db.query(
         `INSERT INTO bookings("tripId","passengerId",status) VALUES($1,$2,'pending')`,
@@ -975,7 +984,7 @@ integration(
         );
         expect(booking).toMatchObject({
           status: 'expired',
-          pickedUp: true,
+          pickedUp: false,
           droppedOff: false,
           droppedOffAt: null,
           droppedOffConfirmedByPassenger: false,
@@ -1014,7 +1023,36 @@ integration(
         });
         const replay = await expiryQueue.add(expiryQueue.name, { version: 1 });
         await until(async () => (await replay.getState()) === 'completed');
-        expect(f.maps.getDirections).toHaveBeenCalledTimes(1);
+        expect(f.maps.getDirections).toHaveBeenCalledTimes(2);
+        const [boarded] = await f.db.query(
+          `SELECT t.status, t."expiredAt", t."completedAt", b.status AS booking,
+            b."pickedUp", b."droppedOff", b."paymentStatus", b."arrivalPrompt"
+          FROM trips t JOIN bookings b ON b."tripId"=t.id WHERE t.id=$1`,
+          [boardedId],
+        );
+        expect(boarded).toEqual({
+          status: 'ongoing',
+          expiredAt: null,
+          completedAt: null,
+          booking: 'accepted',
+          pickedUp: true,
+          droppedOff: false,
+          paymentStatus: 'pending',
+          arrivalPrompt: { state: 'pending' },
+        });
+        const reviews = await f.db.query(
+          `SELECT "userId", data->>'type' AS type FROM notifications
+          WHERE "eventKey" LIKE $1 OR "eventKey" LIKE $2`,
+          [
+            `trip-expiry-review:v1:${boardedId}:%`,
+            `trip-expiry:v1:${boardedId}:%`,
+          ],
+        );
+        expect(reviews.map((n: any) => n.userId).sort()).toEqual(
+          [f.driver, f.passenger].sort(),
+        );
+        for (const review of reviews)
+          expect(review.type).toBe('trip_expiry_review_required');
         const notices = await f.db.query(
           'SELECT "userId",status FROM notifications WHERE "eventKey" LIKE $1',
           [`trip-expiry:v1:${tripId}:%`],
@@ -1032,15 +1070,17 @@ integration(
       } finally {
         await stopWorker();
         // Own disposable fixture IDs only; leave no candidates for the standalone smoke worker.
-        await f.db.query('DELETE FROM bookings WHERE "tripId" IN ($1,$2)', [
+        await f.db.query('DELETE FROM bookings WHERE "tripId" IN ($1,$2,$3)', [
           tripId,
           boundaryId,
+          boardedId,
         ]);
-        await f.db.query('DELETE FROM trips WHERE id IN ($1,$2,$3,$4)', [
+        await f.db.query('DELETE FROM trips WHERE id IN ($1,$2,$3,$4,$5)', [
           tripId,
           boundaryId,
           emptyId,
           emptyBoundaryId,
+          boardedId,
         ]);
       }
     });

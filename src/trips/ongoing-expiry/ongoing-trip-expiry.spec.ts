@@ -180,9 +180,17 @@ describe('short ongoing trip expiration', () => {
       service.tripRepository = {
         findOne: jest.fn().mockResolvedValue({ id: 'trip', status }),
       };
-      await expect(
-        service.update('trip', 'driver', { status: next }),
-      ).rejects.toThrow('réservée au traitement automatique');
+      const update = service.update('trip', 'driver', { status: next });
+      if (status === TripStatus.EXPIRED) {
+        await expect(update).rejects.toMatchObject({
+          status: 400,
+          response: { code: 'TRIP_NOT_EDITABLE' },
+        });
+      } else {
+        await expect(update).rejects.toThrow(
+          'réservée au traitement automatique',
+        );
+      }
     },
   );
 });

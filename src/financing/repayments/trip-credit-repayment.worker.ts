@@ -128,6 +128,16 @@ export class TripCreditRepaymentWorker {
         driverTotal = 0n;
       for (const candidate of settled ? credits : []) {
         const c = await this.store.contract(m, candidate.id, undefined, true);
+        // Selection is not authority: a return or mandate revocation may have
+        // committed while this worker waited for the contract lock.
+        if (
+          c.status !== 'active' ||
+          ['returned', 'rejected'].includes(c.deliveryState) ||
+          c.mandateRevokedAt ||
+          !c.mandateUntil ||
+          new Date(c.mandateUntil) <= new Date()
+        )
+          continue;
         // A shared trip can have several settled bookings. Its fixed charge applies only once.
         const [fixed] = await m.query<{ used: string }[]>(
           `SELECT coalesce(sum(a."fixedMinor"),0)::text AS used

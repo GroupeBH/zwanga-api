@@ -1,4 +1,5 @@
 import { applyAdminList } from '../common/pagination/admin-query';
+import { ticketMessagePage } from './ticket-message-page';
 import {
   BadRequestException,
   ForbiddenException,
@@ -34,6 +35,7 @@ import {
   CreateSupportTicketDto,
   ListAdminSupportTicketsQueryDto,
   ListSupportTicketsQueryDto,
+  TicketMessagesQueryDto,
   UpdateSupportTicketStatusDto,
 } from './dto/support-ticket.dto';
 
@@ -76,6 +78,7 @@ export interface SanitizedSupportTicketSummary {
 export interface SanitizedSupportTicketDetails
   extends SanitizedSupportTicketSummary {
   messages: SanitizedSupportMessage[];
+  nextCursor: string | null;
 }
 
 @Injectable()
@@ -236,6 +239,9 @@ export class SupportService {
 
   /** Reuse the caller's transaction so linked domain records cannot be orphaned. */
   async createTicketInTransaction(manager: EntityManager, userId: string, dto: CreateSupportTicketDto): Promise<SupportTicket> {
+    if (!dto.message?.trim() || Array.from(dto.message).length > 4000) {
+      throw new BadRequestException('Le message doit contenir entre 1 et 4 000 caractères.');
+    }
     const tickets = manager.getRepository(SupportTicket);
     const messages = manager.getRepository(SupportTicketMessage);
     const now = new Date();
@@ -267,8 +273,8 @@ export class SupportService {
     userId: string,
     query: ListSupportTicketsQueryDto,
   ) {
-    const page = query.page ?? 1;
-    const limit = query.limit ?? 20;
+    const page = Math.max(1, Math.trunc(query.page ?? 1));
+    const limit = Math.min(100, Math.max(1, Math.trunc(query.limit ?? 20)));
     const skip = (page - 1) * limit;
 
     const qb = this.ticketRepository
@@ -296,6 +302,7 @@ export class SupportService {
   async getUserTicket(
     userId: string,
     ticketId: string,
+    query: TicketMessagesQueryDto = {},
   ): Promise<SanitizedSupportTicketDetails> {
     const ticket = await this.findTicketWithDetails(ticketId);
 
@@ -303,7 +310,7 @@ export class SupportService {
       throw new ForbiddenException('Vous n’avez pas accès à ce ticket');
     }
 
-    return this.sanitizeTicketDetails(ticket, false);
+    return this.sanitizeTicketDetails(ticket, false, query);
   }
 
   async addUserTicketMessage(
@@ -406,9 +413,9 @@ export class SupportService {
     };
   }
 
-  async getAdminTicket(ticketId: string): Promise<SanitizedSupportTicketDetails> {
+  async getAdminTicket(ticketId: string, query: TicketMessagesQueryDto = {}): Promise<SanitizedSupportTicketDetails> {
     const ticket = await this.findTicketWithDetails(ticketId);
-    return this.sanitizeTicketDetails(ticket, true);
+    return this.sanitizeTicketDetails(ticket, true, query);
   }
 
   async addAdminTicketMessage(
@@ -599,12 +606,7 @@ export class SupportService {
   ): Promise<SupportTicket> {
     const ticket = await this.ticketRepository.findOne({
       where: { id: ticketId },
-      relations: ['user', 'assignedAdmin', 'messages', 'messages.sender'],
-      order: {
-        messages: {
-          createdAt: 'ASC',
-        },
-      },
+      relations: ['user', 'assignedAdmin'],
     });
 
     if (!ticket) {
@@ -651,17 +653,16 @@ export class SupportService {
     };
   }
 
-  private sanitizeTicketDetails(
+  private async sanitizeTicketDetails(
     ticket: SupportTicket,
     isAdminView: boolean,
-  ): SanitizedSupportTicketDetails {
-    const messages = (ticket.messages || [])
-      .filter((message) => isAdminView || !message.isInternal)
-      .map((message) => this.sanitizeSupportMessage(message));
-
+    query: TicketMessagesQueryDto,
+  ): Promise<SanitizedSupportTicketDetails> {
+    const page = await ticketMessagePage(this.messageRepository, ticket.id, isAdminView, query);
     return {
       ...this.sanitizeTicketSummary(ticket),
-      messages,
+      messages: page.messages.map(message => this.sanitizeSupportMessage(message)),
+      nextCursor: page.nextCursor,
     };
   }
 

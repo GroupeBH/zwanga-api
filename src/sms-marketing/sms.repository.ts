@@ -59,7 +59,8 @@ export class SmsRepository {
   }
   async actor(m: EntityManager, id: string, permission: SmsPermission) {
     const [user] = await m.query(
-      `SELECT id,role,phone,"firstName","lastName" FROM users WHERE id=$1
+      `SELECT id,role,phone,"firstName","lastName" FROM users u WHERE id=$1
+      AND (u.role::text<>'marketing_manager' OR (u.status='active' AND (to_jsonb(u)->>'passwordChangeRequired')::boolean=false))
       AND "isActive" AND "deletedAt" IS NULL AND status NOT IN ('inactive','suspended')`,
       [id],
     );
@@ -81,10 +82,10 @@ export class SmsRepository {
       SmsCampaignRow,
       'kind' | 'createdById' | 'launchedById' | 'organizationId'
     >,
-  ): Promise<void> {
+  ): Promise<string> {
     if (c.kind !== 'field') {
-      await this.actor(m, c.launchedById as string, 'sms.send');
-      return;
+      const user = await this.actor(m, c.launchedById as string, 'sms.send');
+      return user.role;
     }
     const [agent] = await m.query<unknown[]>(
       `SELECT 1 FROM partner_members pm
@@ -102,6 +103,7 @@ export class SmsRepository {
         'Vous ne disposez pas de cette autorisation.',
         403,
       );
+    return 'field';
   }
   async lock(
     m: EntityManager,

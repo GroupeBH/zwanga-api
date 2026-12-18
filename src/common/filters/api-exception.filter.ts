@@ -34,6 +34,7 @@ interface HttpExceptionPayload {
   error?: string;
   code?: string;
   message?: ApiErrorMessage;
+  retryAfterSeconds?: unknown;
 }
 
 const REQUEST_ABORTED_MESSAGE =
@@ -74,6 +75,8 @@ export class ApiExceptionFilter implements ExceptionFilter {
     }
 
     response.setHeader('x-request-id', requestId);
+    const retryAfterSeconds = this.retryAfterSeconds(exception);
+    if (retryAfterSeconds !== undefined) response.setHeader('Retry-After', String(retryAfterSeconds));
     const conflict = exception instanceof DriverScheduleConflictException
       ? exception.forDriver((request.user as { userId?: string } | undefined)?.userId) : undefined;
     response.status(descriptor.statusCode).json({
@@ -81,12 +84,22 @@ export class ApiExceptionFilter implements ExceptionFilter {
       error: descriptor.error,
       code: descriptor.code,
       message: descriptor.message,
+      ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
       ...(conflict ? { conflict } : {}),
       method: request.method,
       path: this.getPath(request),
       requestId,
       timestamp: new Date().toISOString(),
     });
+  }
+
+  private retryAfterSeconds(exception: unknown): number | undefined {
+    if (!(exception instanceof HttpException) || exception.getStatus() !== HttpStatus.TOO_MANY_REQUESTS) return;
+    const payload = exception.getResponse();
+    const seconds = typeof payload === 'object' && payload !== null
+      ? (payload as HttpExceptionPayload).retryAfterSeconds : undefined;
+    // Only this bounded scalar is forwarded, never arbitrary exception fields.
+    if (typeof seconds === 'number' && Number.isSafeInteger(seconds) && seconds >= 1 && seconds <= 86400) return seconds;
   }
 
   private describeException(exception: unknown): ErrorDescriptor {

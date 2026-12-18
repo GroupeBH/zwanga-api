@@ -1,5 +1,178 @@
 # Journal détaillé des changements d'infrastructure AWS
 
+## INFRA-2026-12-17-001 — Précontrôle proxy avant nouvelle image (N53, local)
+
+### Métadonnées, contexte et cause
+
+17 décembre 2026, Africa/Kinshasa. Opérateur : Codex. Cible : production.
+Type : CI/CD et sécurité. Statut : **préparé localement, non appliqué**.
+Le nouvel HTTP refuse le démarrage en production sans `TRUSTED_PROXY_CIDRS`.
+Le workflow épinglait seulement l'image dans la dernière définition de tâche :
+une définition antérieure à l'injection Terraform pouvait donc échouer au démarrage.
+
+### Modifications et paramètres
+
+- `pin-task-definition.cjs` appelle `assert-http-task-environment.cjs` avec
+  `--require-trusted-proxy` pour le déploiement API. Vérification avant enregistrement
+  de la définition ECS, migrations et mise à jour du service ; aucune valeur publiée.
+- Le paramètre doit apparaître une fois dans `environment`, sans doublon SSM,
+  avec des IP/CIDR explicites non globaux. Sa correspondance réelle aux sous-réseaux
+  ALB doit encore être revue dans le plan Terraform : le script ne consulte pas AWS.
+- Le worker non HTTP garde son parcours actuel. Aucun secret, droit IAM,
+  dimensionnement ou ressource AWS modifié ; aucun coût AWS ajouté par ce lot.
+- `deploy.yml` exécute aussi les tests du précontrôle et de la politique proxy/ALB.
+
+### Livraison et disponibilité
+
+1. Revoir et approuver un plan Terraform contenant l'injection des CIDR des
+   sous-réseaux ALB, sans appliquer aveuglément les autres changements locaux.
+2. Appliquer ce plan autorisé avec l'image actuellement compatible ; vérifier
+   que la définition API candidate contient l'injection avant la nouvelle image.
+3. Livrer les migrations 166000 à 169000, avec `migrationsTransactionMode: each`.
+   167000 ajoute la contrainte de revue `NOT VALID` (nouveaux changements protégés),
+   169000 valide les lignes existantes dans une transaction distincte.
+   Ne pas imposer `--transaction all` : cela conserverait le verrou initial.
+4. Déployer l'image API/worker puis contrôler ECS, cibles ALB, `/health/live`,
+   `/health` et paiements en attente. Surveiller les erreurs durant le rollout
+   et au moins 15 minutes après sa fin ; aucune observation AWS réalisée ici.
+
+La première phase DDL demande toujours un verrou bref ; `lock_timeout=5s` et
+`statement_timeout=30s` bornent l'attente et la requête, sans garantir zéro latence.
+Le découpage s'appuie sur le mécanisme `NOT VALID` puis `VALIDATE CONSTRAINT`
+documenté dans [PostgreSQL — ALTER TABLE](https://www.postgresql.org/docs/current/sql-altertable.html).
+Si la validation échoue, garder la contrainte existante et relancer après diagnostic.
+Le retour applicatif conserve les colonnes et preuves : aucun `migration:revert`
+des migrations financières 166000/167000/169000. Pas de restauration d'image
+supprimant le contrôle de débit sans revue sécurité.
+
+### Validation et limites
+
+- Précontrôle local et politique proxy/ALB : 6 tests réussis.
+- PostgreSQL isolé : validation de contrainte conservant la création simultanée
+  de paiements réussie ; ce résultat n'est pas une mesure de la charge RDS réelle.
+- Terraform non modifié dans ce lot ; aucun `apply`, `terraform validate`, push,
+  déploiement ECS ou migration de production exécuté. L'ordre opérationnel reste
+  à vérifier sur le plan et la définition de tâche réellement retenus.
+
+## INFRA-2026-12-15-001 — Alerte de revue des paiements N5/N17 (préparée localement)
+
+### Métadonnées, contexte et état initial
+
+15 décembre 2026, Africa/Kinshasa. Opérateur : Codex. Environnement cible :
+production et environnements utilisant ce module Terraform. Type : observabilité.
+Statut : **préparé et validé localement, non appliqué**. Référence : N5/N17 de
+l'audit sécurité. Le backend local enregistre les rapprochements insolubles et
+leur marqueur de log, mais aucune alerte dédiée n'était définie.
+
+### Modifications et ressources prévues
+
+- `payment-reconciliation-monitoring.tf` : un `aws_cloudwatch_log_metric_filter`
+  sur `aws_cloudwatch_log_group.ecs_app` (pas le worker), marqueur textuel
+  `PAYMENT_REVIEW_REQUIRED`, valeur 1 / défaut 0, namespace incluant l'environnement.
+- Une alarme `payment-review-required`, Sum >= 1 pendant 60 s, notBreaching pour
+  les données absentes, vers `aws_sns_topic.alerts` existant. Aucune action OK :
+  le retour à OK ne représente pas la résolution du stock SQL de revues.
+- `README.md`, runbook `docs/finance/payment-reconciliation-review.md` et trois
+  tests de politique ajoutés. UI `zwanga-admin` raccordée séparément, style conservé.
+- **Variables/SSM : aucune. IAM : aucune nouvelle permission.** Pas de nouvelles
+  dimensions contenant des identifiants ou des données personnelles.
+
+### Impacts
+
+Aucune interruption attendue du filtre/alarme seuls ; aucun redimensionnement,
+worker ou réseau changé. Une métrique personnalisée et une alarme CloudWatch
+facturables après application. Aucun coût nouveau engagé par ce travail local.
+La migration backend additive `1780000167000` est un prérequis de l'API, pas une
+action de cette modification Terraform. Aucune donnée de production modifiée.
+
+### Livraison et surveillance
+
+1. Vérifier sauvegarde et migration du lot backend ; appliquer le schéma avant
+   l'API. Ne pas exécuter de migration descendante destructive.
+2. Générer un **nouveau** plan avec les paramètres opérateur habituels, examiner
+   les deux ressources et tout autre changement ; approbation requise avant apply.
+3. Installer la supervision avant l'API pour capter les premières transitions,
+   puis déployer l'admin compatible. Vérifier abonnements SNS confirmés et chaîne
+   de livraison, sans créer de faux paiements pour tester l'alarme.
+4. Examiner immédiatement les pages de revue existantes puis régulièrement :
+   filtre non rétroactif, signal possible manqué entre commit SQL et log, absence
+   de rappel par dossier tant que l'alarme reste ALARM. Pas une alarme de panne
+   du scheduler ; ne remplace pas la supervision de disponibilité.
+
+### Validation et retour arrière
+
+`terraform validate -no-color` : réussi dans WSL. 5 politiques infrastructure
+réussies (dont 3 nouvelles) ; 108 tests admin ciblés et TypeScript admin réussis.
+66 tests backend unitaires/HTTP réexécutés et réussis. `fmt -check` du nouveau
+fichier et contrôle documentaire `HEAD WORKTREE` réussis ; ce dernier exécuté avec
+CRLF retirés du flux en mémoire, sans modifier le script Windows. Diff checks
+backend/admin réussis. Détail et limites consignés dans le runbook.
+Pas de plan, apply, test SNS ou vérification FlexPay réelle dans ce lot.
+
+Retour arrière : garder le schéma et les événements SQL ; retirer l'UI au besoin.
+Toute suppression d'alarme nécessite un nouveau plan approuvé et retire seulement
+la supervision, jamais la dette de traitement. Aucun redébit automatique.
+[Runbook et limites](../../docs/finance/payment-reconciliation-review.md).
+
+## INFRA-2026-12-14-001 — Quotas par client et sondes de vie (préparé localement)
+
+### Métadonnées et justification
+
+14 décembre 2026, Africa/Kinshasa. Opérateur : Codex. Type : sécurité/réseau.
+Statut : **préparé localement, non appliqué**. Référence : audit du 14 décembre,
+N8/N9. Sans proxy déclaré, les clients anonymes partagent l'IP du répartiteur ;
+les profils production imposaient `/health`, diagnostic profond limité en débit.
+
+### Modifications
+
+- `ecs.tf` : `TRUSTED_PROXY_CIDRS` dérivé des CIDR des sous-réseaux publics qui
+  hébergent l'ALB, après les surcharges opérateur. Injection par le paramètre SSM
+  Terraform `ecs_environment`, comme les autres variables du conteneur.
+  En production : `/zwanga-api/production/env/TRUSTED_PROXY_CIDRS` dans SSM,
+  référencé par `valueFrom` dans la définition de tâche ECS backend. Ne pas
+  l'ajouter au mobile ou à l'admin ; le `.env` local ne configure pas ECS.
+- `ssm.tf` : ce nom est réservé et ne peut pas être remplacé par un paramètre
+  externe découvert ou déclaré manuellement. Aucun secret n'est documenté ici.
+- `production.auto.tfvars` et `profiles/capacity-175.tfvars.json` : sonde ALB
+  `/health/live`. `/health` reste le diagnostic de disponibilité DB/Redis/schéma.
+- Le serveur HTTP refuse désormais un démarrage `NODE_ENV=production` sans
+  topologie de proxy explicite. Le worker sans serveur HTTP n'est pas concerné.
+- Staging : Caddy obtient `172.30.77.2` sur le réseau Compose dédié
+  `172.30.77.0/29` (pool dynamique `172.30.77.4/30`). Seule cette adresse est
+  approuvée ; PostgreSQL et Redis restent sur le réseau par défaut. Le paramètre
+  ne peut pas être surchargé par les intégrations SSM de staging.
+
+### Impacts et procédure avant déploiement
+
+Aucune ressource AWS, aucun IAM, aucune donnée ni migration modifiés ici.
+Pas de nouveau service payant ; ajout d'un paramètre runtime SSM. Le changement
+de réseau staging recréera ses conteneurs concernés lors du prochain déploiement.
+
+1. Vérifier que le réseau staging `172.30.77.0/29` n'entre pas en conflit avec les
+   réseaux/routes du serveur avant de déployer sa configuration.
+2. Régénérer et examiner un plan Terraform dans l'environnement choisi. Vérifier
+   la propriété/import éventuel d'un paramètre `TRUSTED_PROXY_CIDRS` déjà créé
+   hors Terraform ; ne pas l'écraser ni l'importer aveuglément.
+3. Appliquer la configuration SSM/tâche et la sonde **avant de déployer l'image
+   exigeant la variable**, ou via une livraison coordonnée. Vérifier la référence
+   SSM dans la définition de tâche réellement utilisée par le workflow.
+4. Déployer les correctifs backend et worker après validation des tests ; suivre
+   la stabilité ECS/ALB, `/health/live`, `/health`, les 429 de connexion et les
+   journaux d'expiration. Aucune activation de fonction métier supplémentaire.
+
+Retour arrière : restaurer l'image précédente en conservant les CIDR valides et
+la sonde de vie. Ne pas supprimer la variable tant qu'une image qui l'exige
+tourne. Ne pas revenir automatiquement aux quotas partagés par IP ALB.
+
+### Validation locale
+
+- 2 contrôles de politique ALB/SSM réussis ; 18 tests unitaires staging réussis.
+- 44 contrôles architecture/BullMQ/infrastructure réussis.
+- Terraform `validate` et état AWS : non vérifiés dans ce lot.
+- TypeScript sans émission réussi ; 82 tests applicatifs ciblés et 215 tests
+  PostgreSQL isolés réussis (3 ignorés). Détail et limites dans le suivi de l'audit.
+
+
 ## INFRA-2026-12-10-006 — Correctifs Android Vitals préparés et testés localement
 
 ### Périmètre et statut

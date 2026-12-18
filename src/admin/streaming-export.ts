@@ -4,6 +4,8 @@ import type { ObjectLiteral, SelectQueryBuilder } from 'typeorm';
 import type { SpreadsheetDownload, SpreadsheetFile } from './spreadsheet';
 
 const PAGE_SIZE = 500;
+export const MAX_ACTIVE_EXPORTS = 2;
+export const EXPORT_DEADLINE_MS = 300_000;
 let activeExports = 0;
 
 // Only for our own buildSpreadsheet output, never imported XML. Reuse the
@@ -28,7 +30,7 @@ export async function streamExport<T>(
   load: (offset: number, limit: number) => Promise<T[]>,
   render: (rows: T[]) => SpreadsheetFile | Promise<SpreadsheetFile>,
 ): Promise<SpreadsheetDownload> {
-  if (activeExports >= 2)
+  if (activeExports >= MAX_ACTIVE_EXPORTS)
     throw new ServiceUnavailableException({
       code: 'EXPORT_BUSY',
       message:
@@ -55,7 +57,7 @@ export async function streamExport<T>(
       try {
         yield Buffer.from(initial.prefix + initial.rows, 'utf8');
         for (let offset = PAGE_SIZE; ; offset += PAGE_SIZE) {
-          if (Date.now() - started > 300_000)
+          if (Date.now() - started > EXPORT_DEADLINE_MS)
             throw new Error('Export deadline exceeded');
           const page = await load(offset, PAGE_SIZE);
           if (page.length) {
@@ -80,7 +82,7 @@ export async function streamExport<T>(
     });
     const timer = setTimeout(
       () => stream.destroy(new Error('Export deadline exceeded')),
-      Math.max(1, 300_000 - (Date.now() - started)),
+      Math.max(1, EXPORT_DEADLINE_MS - (Date.now() - started)),
     );
     timer.unref();
     // A disconnected HTTP client may never attach a pipe/error handler. Keep

@@ -18,6 +18,8 @@ export class CreditPartnersService {
       overview: ['manager', 'accountant', 'collector', 'auditor'],
       review: ['analyst'],
       activate: ['analyst'],
+      refundRead: ['manager', 'accountant', 'auditor'],
+      refundWrite: ['manager', 'accountant'],
     })) {
       try {
         await this.store.authorize(this.store.db.manager, actor, roles);

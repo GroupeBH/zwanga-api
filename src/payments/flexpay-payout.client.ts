@@ -7,6 +7,7 @@ import { HttpService } from '@nestjs/axios';
 import { ConfigService } from '@nestjs/config';
 import { isAxiosError } from 'axios';
 import { firstValueFrom } from 'rxjs';
+import { flexPaySubmissionError, FlexPayPayoutPreparationError } from './flexpay-availability';
 import type {
   FlexPayCheckTransactionResult,
   FlexPayInitiatePayoutInput,
@@ -64,7 +65,11 @@ export class FlexPayPayoutClient {
       ),
     };
     // An auth failure is safe to release: /pay has not been called yet.
-    const authorization = await this.getToken();
+    const authorization = await this.getToken().catch(() => {
+      throw new FlexPayPayoutPreparationError({
+        code: 'PAYOUT_SERVICE_UNAVAILABLE', message: PAYOUT_MESSAGES.configuration,
+      });
+    });
     // Optional for backwards compatibility: validate the merchant balance URL
     // before enabling. This check is NOT a cancellation of an existing transfer.
     if (this.config.get('FLEXPAY_PAYOUT_BALANCE_CHECK_ENABLED') === 'true') {
@@ -72,8 +77,7 @@ export class FlexPayPayoutClient {
       try {
         ({ balances } = await this.checkBalance());
       } catch {
-        // /pay was never called; releasing the local reservation is safe.
-        throw new BadRequestException({ code: 'PAYOUT_BALANCE_UNAVAILABLE', message: PAYOUT_MESSAGES.configuration });
+        throw new FlexPayPayoutPreparationError({ code: 'PAYOUT_BALANCE_UNAVAILABLE', message: PAYOUT_MESSAGES.configuration });
       }
       const matching = balances.filter(balance => balance.currency === currency);
       if (matching.length !== 1) {
@@ -132,7 +136,7 @@ export class FlexPayPayoutClient {
       this.logger.warn(
         `FlexPaie payout acknowledgement unavailable: reference=${input.reference}`,
       );
-      throw new BadGatewayException(PAYOUT_MESSAGES.pending);
+      throw flexPaySubmissionError(error, PAYOUT_MESSAGES.pending);
     }
   }
 

@@ -20,6 +20,8 @@ const enabled = Boolean(
     const phone = '243900000000';
     const key = `otp:challenge:v1:phone_verification:${createHash('sha256').update(phone).digest('hex')}`;
     const budgetKey = `otp:{send-budget}:cooldown:${createHash('sha256').update(phone).digest('hex')}`;
+    const protectedBudgetKey = budgetKey.replace(':cooldown:', ':protected:cooldown:');
+    const accountBudgetKey = budgetKey.replace(':cooldown:', ':account:cooldown:');
     const client = createClient({
       socket: {
         host: '127.0.0.1',
@@ -193,7 +195,7 @@ const enabled = Boolean(
             expect(await client.pTTL(pinKey)).toBeLessThanOrEqual(30000);
         }
         expect(await client.exists(pinKey)).toBe(0);
-        await client.del(budgetKey);
+        await client.del(purpose === 'pin_change' ? accountBudgetKey : budgetKey);
         await otp.sendOtp(phone, purpose);
         await client.pExpire(pinKey, 0);
         expect(await otp.verifyOtp(phone, lastCode(), purpose)).toEqual({
@@ -232,7 +234,7 @@ const enabled = Boolean(
         if (attempt < 4) expect(await client.pTTL(financeKey)).toBeLessThanOrEqual(30000);
       }
       expect(await client.exists(financeKey)).toBe(0);
-      await client.del(budgetKey);
+      await client.del(protectedBudgetKey);
       await otp.sendOtp(phone, 'admin_finance', binding);
       await client.pExpire(financeKey, 0);
       expect(await otp.verifyOtp(phone, lastCode(), 'admin_finance', binding)).toMatchObject({ valid: false });

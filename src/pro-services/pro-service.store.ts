@@ -1,11 +1,13 @@
+import { currentPublication, publicIntake } from './document-intake';
 import {
   BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { DataSource, EntityManager, Not } from 'typeorm';
+import { DataSource, EntityManager, In, Not } from 'typeorm';
 import { createDocumentContinuation } from './document-case.continuation';
+import { hasOutstandingCase, outstandingCases } from './pro-service-commitment';
 import { User, UserStatus } from '../users/entities/user.entity';
 import {
   ProServiceCase,
@@ -58,12 +60,17 @@ export class ProServiceStore {
     const items = await this.db
       .getRepository(ProServiceOffering)
       .find({ order: { code: 'ASC' } });
+    const published = await currentPublication(this.db.manager);
     return items.map((item) => ({
+      ...(item.code === 'documents' && published?.enabled && { intake: publicIntake(published) }),
+      ...(admin && item.code === 'documents' && published && { publication: published }),
       code: item.code,
       name: item.name,
-      description: item.description,
+      description: item.code === 'documents' && published?.enabled
+        ? 'Consultez les prix, joignez vos pièces et signez votre demande avant le rendez-vous.' : item.description,
       availability: item.availability,
       engagementEnabled: Boolean(item.terms),
+      ...(item.terms?.documentContract && { documentContractEnabled: true }),
       documentOptions:
         item.code === 'documents'
           ? DOCUMENT_OPTIONS.map(([code, label]) => ({ code, label }))
@@ -113,6 +120,8 @@ export class ProServiceStore {
           throw new ConflictException(
             'Ce service n’accepte pas de nouvelles demandes.',
           );
+        if (ownerId && dto.serviceCode === 'documents' && (await currentPublication(manager))?.enabled)
+          throw new ConflictException('Actualisez votre application pour joindre les pièces et signer avant envoi.');
         if (application.documentPack) {
           const { config } = await this.documentPackConfig(manager, true);
           application.documentPackEstimate = selectDocumentPack(config, application.documentPack, application.documents);
@@ -150,15 +159,36 @@ export class ProServiceStore {
       order: { createdAt: 'DESC', id: 'DESC' },
     });
   }
-  async currentDocumentCase(ownerId: string) {
-    const item = await this.findDocumentCase(this.db.manager, ownerId);
-    return { request: item ? { id: item.id, status: item.status, canEdit: canEditDocumentCase(item) } : null };
-  }
-  async assertNoDocumentCase(manager: EntityManager, ownerId: string) {
-    const item = await manager.findOne(ProServiceCase, {
-      where: { ownerId, serviceCode: 'documents', status: Not('completed') },
+  private openDocumentCase(manager: EntityManager, ownerId: string, signing: boolean, parentId?: string) {
+    return manager.findOne(ProServiceCase, {
+      where: { ownerId, serviceCode: 'documents', ...(parentId && { id: Not(parentId) }),
+        status: Not(In(signing ? ['completed', 'cancelled', 'rejected'] : ['completed', 'cancelled'])) },
       order: { createdAt: 'DESC', id: 'DESC' },
     });
+  }
+  async currentDocumentCase(ownerId: string) {
+    let item = await this.findDocumentCase(this.db.manager, ownerId);
+    if (!item) return { request: null };
+    const signing = !!(await currentPublication(this.db.manager))?.enabled;
+    // A cancelled file is a history hint, never a substitute for a live
+    // request, a reopened older file or a parent still being repaid.
+    if (item.status === 'cancelled' || (signing && ['rejected','completed'].includes(item.status))) {
+      const active = await this.openDocumentCase(this.db.manager, ownerId, signing) ??
+        await outstandingCases(this.db.manager, ownerId).andWhere('c."serviceCode" = :service', { service: 'documents' })
+          .orderBy('c.createdAt', 'DESC').getOne();
+      if (active) item = active;
+      else if (item.status === 'cancelled')
+        return { request: null, cancelledRequest: { id: item.id, createdAt: item.createdAt } };
+      else return { request: null };
+    }
+    const appointmentState = !item.quote?.intake ? undefined : item.status === 'accepted' ? 'ratified' :
+      item.status !== 'quoted' ? undefined : Date.parse(item.quote.validUntil) <= Date.now() ? 'unavailable' :
+        item.quote.intake.appointment?.state ?? 'waiting';
+    return { request: { id: item.id, status: item.status, ...(appointmentState && { appointmentState }),
+      canEdit: canEditDocumentCase(item, signing) } };
+  }
+  async assertNoDocumentCase(manager: EntityManager, ownerId: string, parentId?: string) {
+    const item = await this.openDocumentCase(manager, ownerId, false, parentId);
     if (item) throw new ConflictException({
       code: 'DOCUMENT_REQUEST_ALREADY_EXISTS',
       existingCaseId: item.id,
@@ -182,6 +212,13 @@ export class ProServiceStore {
           throw new ConflictException('Cette référence de modification a déjà été utilisée.');
         return { id: typeof replay.detail.resultCaseId === 'string' ? replay.detail.resultCaseId : id };
       }
+      // Old clients may replay a saved receipt, but may not bypass a published signature policy.
+      if (item.serviceCode === 'documents') {
+        await manager.findOne(ProServiceOffering, { where: { code: 'documents' }, lock: { mode: 'pessimistic_read' } });
+        if ((await currentPublication(manager))?.enabled || item.quote?.intake)
+          throw new ConflictException({ code: 'DOCUMENT_REQUEST_CHANGED',
+            message: 'Rechargez le dossier pour joindre les pièces et signer la modification.' });
+      }
       if (!canEditDocumentCase(item)) throw new ConflictException({
         code: 'DOCUMENT_REQUEST_NOT_EDITABLE',
         message: 'Cette demande ne peut plus être modifiée. Contactez l’assistance.',
@@ -190,6 +227,9 @@ export class ProServiceStore {
         throw new ConflictException({ code: 'DOCUMENT_REQUEST_CHANGED', message: 'La demande a changé. Actualisez le dossier avant de le modifier.' });
       const previousStatus = item.status;
       const editMode = documentCaseEditMode(item);
+      // Serialize reopening with fresh submissions on the same account.
+      if (previousStatus === 'cancelled')
+        await this.assertNoDocumentCase(manager, ownerId, item.application.relatedDocumentCaseId);
       const addedDocuments = application.documents.filter(code => !item.application.documents.includes(code));
       if (editMode === 'add_documents') {
         const original = normalizeServiceApplication('documents', item.application, true);
@@ -261,14 +301,25 @@ export class ProServiceStore {
       }
       builder.andWhere('(c."createdAt", c.id) < (:at, :id)', cursor);
     }
-    const records = await builder
+    const { entities: records, raw } = await builder
+      .addSelect(`c.status = 'quoted' AND c.quote->'contract'->>'approvedAt' IS NOT NULL
+        AND (c.quote->>'validUntil')::timestamptz > CURRENT_TIMESTAMP
+        AND EXISTS (SELECT 1 FROM pro_service_offerings o WHERE o.code = c."serviceCode"
+          AND o.availability = 'open' AND (c.quote->'intake' IS NOT NULL OR o.terms->>'version' = c.quote->'terms'->>'version'))`, 'pending_signature')
+      .addSelect(`CASE WHEN c.quote->'intake' IS NOT NULL THEN CASE
+        WHEN c.status = 'accepted' THEN 'ratified'
+        WHEN c.status = 'quoted' THEN COALESCE(c.quote->'intake'->'appointment'->>'state', 'waiting')
+        END END`, 'appointment_state')
       .orderBy('c.createdAt', 'DESC')
       .addOrderBy('c.id', 'DESC')
       .take(21)
-      .getMany();
+      .getRawAndEntities();
     const items = records
       .slice(0, 20)
-      .map((item) => ({
+      .map((item, index) => ({
+        ...(raw[index]?.appointment_state && { appointmentState: item.status === 'quoted' &&
+          !raw[index].pending_signature ? 'unavailable' : raw[index].appointment_state }),
+        ...(raw[index]?.pending_signature && { awaitingSignatures: true }),
         id: item.id,
         serviceCode: item.serviceCode,
         status: item.status,
@@ -323,26 +374,43 @@ export class ProServiceStore {
         .getRepository(ProServiceOffering)
         .findOneBy({ code: item.serviceCode }),
     ]);
+    const intake = item.quote?.intake;
     const quote = item.quote && {
       ...item.quote,
-      terms: item.quote.terms && {
+      ...(intake && { intake: { signedName: intake.signedName, signedAt: intake.signedAt,
+        mention: intake.mention, appointment: intake.appointment } }),
+      terms: ownerId && item.quote.terms ? {
         version: item.quote.terms.version,
         text: item.quote.terms.text,
-      },
+      } : item.quote.terms,
     };
-    return {
-      ...item,
-      canEdit: canEditDocumentCase(item),
-      editMode: documentCaseEditMode(item),
-      quote: ownerId ? quote : item.quote,
-      canAccept:
+    const validOffer =
+        item.ownerId !== null &&
+        item.serviceCode === 'documents' &&
         item.status === 'quoted' &&
         Boolean(
           item.quote?.terms &&
-          offering?.terms?.version === item.quote.terms.version &&
-          offering.availability === 'open',
+          (item.quote.intake || offering?.terms?.version === item.quote.terms.version) &&
+          offering?.availability === 'open',
         ) &&
-        Date.parse(item.quote!.validUntil) > Date.now(),
+        Date.parse(item.quote!.validUntil) > Date.now();
+    const blockedByCommitment = validOffer && await hasOutstandingCase(this.db.manager, item.ownerId!, item.id);
+    const eligible = validOffer && !blockedByCommitment;
+    const cancelled = ownerId && item.serviceCode === 'documents' && item.status === 'cancelled'
+      ? await this.currentDocumentCase(ownerId) : undefined;
+    const otherId = cancelled?.request?.id;
+    return {
+      ...item,
+      ...(cancelled && { canCreateNew: !otherId && offering?.availability === 'open',
+        ...(otherId && otherId !== id && { currentDocumentId: otherId }) }),
+      canEdit: (!otherId || otherId === item.application.relatedDocumentCaseId) &&
+        canEditDocumentCase(item, !!item.quote?.intake && offering?.availability === 'open' &&
+        !!(await currentPublication(this.db.manager))?.enabled),
+      editMode: documentCaseEditMode(item),
+      quote,
+      canAccept: eligible && !item.quote?.contract,
+      ...(blockedByCommitment && intake && { blockedByCommitment: true }),
+      ...(item.quote?.contract && { awaitingSignatures: eligible }),
       documents: documents.map((doc) =>
         ownerId
           ? {
@@ -371,7 +439,11 @@ export class ProServiceStore {
       events: events.map((event) =>
         ownerId
           ? { id: event.id, action: event.action, createdAt: event.createdAt }
-          : event,
+          : event.action === 'contract_replaced'
+            ? { ...event, detail: { previousVersion: event.detail.previousVersion } }
+          : event.action === 'contract_signed'
+            ? { ...event, detail: { digest: event.detail.digest, signedAt: event.detail.signedAt } }
+            : event,
       ),
       finances: financialSummary(item.quote, ledger),
     };

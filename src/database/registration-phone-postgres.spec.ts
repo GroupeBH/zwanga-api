@@ -263,6 +263,7 @@ const pgBin = process.env.PHONE_REGISTRATION_TEST_POSTGRES_BIN;
       const auth = Object.assign(Object.create(AuthService.prototype), {
         userRepository: users, otpService: { sendOtp, verifyOtp, validitySeconds: () => 900 },
         redisService: {
+          getClient: () => ({ eval: jest.fn().mockResolvedValue(0) }),
           set, get: jest.fn(async (key: string) => values.get(key)),
           consumeIfValueMatches: jest.fn(async (key: string, expected: string) => {
             if (values.get(key) !== expected) return false;
@@ -389,7 +390,10 @@ const pgBin = process.env.PHONE_REGISTRATION_TEST_POSTGRES_BIN;
       ]);
       const f = authFixture();
       await f.auth.login({ phone, pin: '2222' });
-      expect(f.generateTokens).toHaveBeenCalledWith(expect.objectContaining({ id: enabled.id, phone: '0890000001' }));
+      expect(f.generateTokens).toHaveBeenCalledWith(
+        expect.objectContaining({ id: enabled.id, phone: '0890000001' }), undefined,
+        { password: enabled.password },
+      );
       expect((await users.findOneByOrFail({ id: enabled.id })).phone).toBe('0890000001');
     });
 
@@ -401,7 +405,10 @@ const pgBin = process.env.PHONE_REGISTRATION_TEST_POSTGRES_BIN;
       const f = authFixture();
       await expect(f.auth.adminLogin({ phone: '0890000001', password: 'test-admin-password' }))
         .resolves.toMatchObject({ accessToken: 'test-access' });
-      expect(f.generateTokens).toHaveBeenCalledWith(expect.objectContaining({ id: enabled.id, role: UserRole.ADMIN }));
+      expect(f.generateTokens).toHaveBeenCalledWith(
+        expect.objectContaining({ id: enabled.id, role: UserRole.ADMIN }), undefined,
+        { password: enabled.password },
+      );
       // Self-service reset still cannot reset an administrator's password.
       await f.auth.requestPinResetOtp({ phone });
       expect(f.sendOtp).not.toHaveBeenCalled();

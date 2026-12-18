@@ -45,7 +45,7 @@ import {
   TransferWalletPointsDto,
 } from './dto/wallet.dto';
 import { User } from '../users/entities/user.entity';
-import { isAdminRole } from '../users/user-role.policy';
+import { assertActiveSuperAdmin } from '../users/privileged-admin.policy';
 import { applyTokenMovement, refundablePurchasedTokens } from './wallet-origin';
 import { hasVerifiedWalletTopUpProof } from '../payments/wallet-topup-proof';
 import { RecoverTopUpDto } from './dto/recover-topup.dto';
@@ -182,6 +182,10 @@ export class WalletService implements OnModuleInit {
     requestedReason: string,
     requestId: string,
   ): Promise<WalletAccount> {
+    if (!adminId) assertActiveSuperAdmin(null);
+    if (!userId || adminId.toLowerCase() === userId.toLowerCase()) {
+      throw new ForbiddenException('Vous ne pouvez pas ajuster votre propre portefeuille.');
+    }
     const amount = this.roundMoney(Number(requestedAmount));
     const reason = requestedReason.trim();
 
@@ -205,11 +209,12 @@ export class WalletService implements OnModuleInit {
       this.userRepository.findOne({ where: { id: adminId } }),
       this.userRepository.findOne({ where: { id: userId } }),
     ]);
-    if (!admin || !isAdminRole(admin.role)) {
-      throw new ForbiddenException('Administrateur requis');
-    }
+    assertActiveSuperAdmin(admin);
     if (!targetUser) {
       throw new NotFoundException('Utilisateur introuvable');
+    }
+    if (admin!.id === targetUser.id) {
+      throw new ForbiddenException('Vous ne pouvez pas ajuster votre propre portefeuille.');
     }
 
     return this.dataSource.transaction(async (manager) => {
@@ -301,6 +306,7 @@ export class WalletService implements OnModuleInit {
       referencePrefix: 'WAL',
       preferredProvider: dto.preferredProvider,
       pawaPayOperator: dto.pawaPayOperator,
+      pawaPayOperatorConfirmed: dto.pawaPayOperatorConfirmed,
     });
 
     const account = await this.applyTopUpPayment(payment);

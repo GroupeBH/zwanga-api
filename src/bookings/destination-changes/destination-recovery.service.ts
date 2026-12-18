@@ -10,11 +10,13 @@ import { BookingDestinationChange } from './booking-destination-change.entity';
 import { DestinationRecovery } from './destination-recovery.entity';
 import { DestinationRecoveryDto } from './destination-recovery.dto';
 import { assertFreshRecoveryPosition, recoveryCanSearch, recoveryPaymentSettled } from './destination-recovery.policy';
-import type { InterruptionFareQuote } from '../interruption-fare';
+import { DestinationExitQuoteRepository } from './typeorm-destination-exit-quote.repository';
+import { requireDestinationExitQuote } from './destination-exit-quote.policy';
 
 @Injectable()
 export class DestinationRecoveryService {
-  constructor(private readonly db: DataSource, private readonly bookings: BookingsService) {}
+  constructor(private readonly db: DataSource, private readonly bookings: BookingsService,
+    private readonly exitQuotes: DestinationExitQuoteRepository) {}
 
   private async load(bookingId: string, passengerId: string) {
     const booking = await this.db.manager.findOne(Booking, { where: { id: bookingId, passengerId }, relations: ['trip'] });
@@ -47,10 +49,7 @@ export class DestinationRecoveryService {
     if (previous?.exitedAt || previous?.replacementRequestId || (previous && previous.mode === dto.mode)) return this.read(bookingId, passengerId);
     assertFreshRecoveryPosition(dto.coordinates, dto.observedAt);
     if (dto.mode === 'passenger_exit' && dto.safelyExited !== true) throw new BadRequestException('Confirmez être descendu et en sécurité.');
-    // Route provider I/O stays outside row locks. Revalidate fare and ride state before COMMIT.
-    const quote = dto.mode === 'passenger_exit'
-      ? await this.bookings.previewPassengerInterruptionFare(bookingId, passengerId, dto.coordinates) : null;
-    if (quote && quote.passengerAmount !== dto.confirmedPassengerAmount) throw new ConflictException('Le montant a changé. Consultez la nouvelle estimation avant de confirmer.');
+    // The preview froze server GPS and fare. No routing or repricing at confirmation.
     await this.db.transaction(async manager => {
       await manager.query("SET LOCAL lock_timeout = '3s'");
       await lockTripBookingCreation(manager, initial.tripId);
@@ -74,6 +73,8 @@ export class DestinationRecoveryService {
           booking.droppedOff || booking.droppedOffConfirmedByPassenger) throw new ConflictException('La course a changé. Actualisez cet écran.');
       assertFreshRecoveryPosition(dto.coordinates, dto.observedAt);
       booking.trip = trip;
+      const quote = dto.mode === 'passenger_exit' ? requireDestinationExitQuote(booking,
+        await this.exitQuotes.read(bookingId, passengerId, dto.changeId, manager), dto.changeId, dto.confirmedPassengerAmount) : null;
       recovery ??= manager.create(DestinationRecovery, { changeId: change.id, bookingId, passengerId, mode: dto.mode });
       recovery.mode = dto.mode;
       let interruption = await manager.findOne(PassengerTripInterruptionRequest, { where: { bookingId, status: TripInterruptionStatus.PENDING }, lock: { mode: 'pessimistic_write' } });
@@ -83,11 +84,12 @@ export class DestinationRecoveryService {
         note: 'Arrêt demandé après refus du changement de destination.', status: TripInterruptionStatus.PENDING });
       interruption.requestedLocation = { type: 'Point', coordinates: [dto.coordinates.longitude, dto.coordinates.latitude] };
       if (dto.mode === 'passenger_exit') {
+        if (!quote) throw new ConflictException('Actualisez le devis de sortie avant de confirmer.');
         // An active paid stop needs closing first; never silently discard its outstanding fee.
         if (booking.activeStopStartedAt) throw new ConflictException('Terminez votre arrêt en cours avant de quitter cette course.');
         if (booking.paymentStatus === 'succeeded' && Number(booking.paymentAmount) > Number(quote?.passengerAmount))
           throw new ConflictException('Ce trajet est déjà payé. Demandez un arrêt au conducteur pour traiter le remboursement du trop-perçu.');
-        await this.bookings.applyDriverInterruptionFare(booking, quote as InterruptionFareQuote, manager);
+        await this.bookings.applyDriverInterruptionFare(booking, quote, manager);
         // This is a PASSENGER declaration, never a fabricated driver confirmation or payment.
         booking.droppedOff = false;
         booking.droppedOffAt = null;

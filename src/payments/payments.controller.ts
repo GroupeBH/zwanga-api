@@ -46,7 +46,9 @@ export class PaymentsController {
   @SensitiveThrottle(120, 60000)
   @ApiOperation({ summary: 'Receive a generic FlexPay payment callback' })
   async handleFlexPayCallback(@Body() dto: FlexPayCallbackDto) {
-    return this.paymentsService.handleFlexPayCallback(dto);
+    return this.paymentsService.formatPaymentForClient(
+      await this.paymentsService.handleFlexPayCallback(dto),
+    );
   }
 
   @Post('pawapay/deposits/callback')

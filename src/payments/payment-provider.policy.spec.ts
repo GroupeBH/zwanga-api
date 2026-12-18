@@ -28,15 +28,30 @@ describe('payment provider routing', () => {
     ).toEqual([PaymentProvider.FLEXPAY, PaymentProvider.PAWAPAY]);
   });
 
-  it('honours an explicit PawaPay preference before FlexPay', () => {
+  it.each([undefined, PaymentProvider.FLEXPAY])(
+    'keeps the server primary (%s) ahead of a client preference and list order',
+    (primary) => {
+      expect(
+        resolvePaymentProviders({
+          method: PaymentMethod.MOBILE_MONEY,
+          primary,
+          preferred: PaymentProvider.PAWAPAY,
+          enabled: [PaymentProvider.PAWAPAY, PaymentProvider.FLEXPAY],
+          pawaPayConfigured: true,
+        }),
+      ).toEqual([PaymentProvider.FLEXPAY, PaymentProvider.PAWAPAY]);
+    },
+  );
+
+  it('cannot enable real FlexPay from an isolated PawaPay test', () => {
     expect(
       resolvePaymentProviders({
         method: PaymentMethod.MOBILE_MONEY,
-        preferred: PaymentProvider.PAWAPAY,
-        enabled,
+        preferred: PaymentProvider.FLEXPAY,
+        enabled: [PaymentProvider.PAWAPAY],
         pawaPayConfigured: true,
       }),
-    ).toEqual([PaymentProvider.PAWAPAY, PaymentProvider.FLEXPAY]);
+    ).toEqual([PaymentProvider.PAWAPAY]);
   });
 
   it('keeps card payments on FlexPay', () => {

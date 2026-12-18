@@ -56,7 +56,8 @@ describe('Pro services list contract used by the admin table and CSV export', ()
   function fixture(records: Partial<ProServiceCase>[]) {
     const query: any = {};
     for (const method of ['select', 'andWhere', 'orderBy', 'addOrderBy', 'take']) query[method] = jest.fn(() => query);
-    query.getMany = jest.fn().mockResolvedValue(records);
+    query.addSelect = jest.fn(() => query);
+    query.getRawAndEntities = jest.fn().mockResolvedValue({ entities: records, raw: [] });
     const repository = { createQueryBuilder: jest.fn(() => query) };
     const store = new ProServiceStore({ getRepository: () => repository } as any);
     return { store, query };
@@ -74,7 +75,7 @@ describe('Pro services list contract used by the admin table and CSV export', ()
       phone: payload.application.phone, documentCodes: ['carte-rose', 'nouveau-permis'] }], nextCursor: null });
     expect(result.items[0]).not.toHaveProperty('application');
     expect(result.items[0]).not.toHaveProperty('quote');
-    expect(f.query.getMany).toHaveBeenCalledTimes(1); // No per-row detail requests.
+    expect(f.query.getRawAndEntities).toHaveBeenCalledTimes(1); // No per-row detail requests.
   });
 
   it('keeps missing historical document selections empty instead of inventing requested documents', async () => {

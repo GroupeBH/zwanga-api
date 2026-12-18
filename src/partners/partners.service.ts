@@ -189,7 +189,7 @@ export class PartnersService {
             password, role: UserRole.PASSENGER,
             status: UserStatus.ACTIVE, isActive: true, isDriver: false, isPhoneVerified: false,
           }));
-        } else if (!user.isActive || [UserStatus.SUSPENDED, UserStatus.INACTIVE].includes(user.status) || [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETER].includes(user.role)) {
+        } else if (!user.isActive || [UserStatus.SUSPENDED, UserStatus.INACTIVE].includes(user.status) || [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETER, UserRole.MARKETING_MANAGER].includes(user.role)) {
           throw new ForbiddenException('Ce compte ne peut pas être agent terrain');
         } else if (!user.password) {
           throw new BadRequestException('Ce compte doit définir un PIN avant son affectation');
@@ -275,7 +275,7 @@ export class PartnersService {
             password, role: UserRole.PASSENGER,
             status: UserStatus.ACTIVE, isActive: true, isDriver: false, isPhoneVerified: false,
           }));
-        } else if (!user.isActive || [UserStatus.SUSPENDED, UserStatus.INACTIVE].includes(user.status) || [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETER].includes(user.role)) {
+        } else if (!user.isActive || [UserStatus.SUSPENDED, UserStatus.INACTIVE].includes(user.status) || [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETER, UserRole.MARKETING_MANAGER].includes(user.role)) {
           throw new ForbiddenException('Ce compte ne peut pas gérer un espace partenaire');
         } else if (!user.password) {
           throw new BadRequestException('Ce compte doit définir un PIN avant son rattachement');

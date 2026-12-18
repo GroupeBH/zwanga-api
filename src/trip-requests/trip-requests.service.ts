@@ -64,7 +64,7 @@ import { NotificationService } from '../notifications/notifications.service';
 import { TripsService } from '../trips/trips.service';
 import { Trip, TripStatus } from '../trips/entities/trip.entity';
 import { BookingsService } from '../bookings/bookings.service';
-import { BookingStatus } from '../bookings/entities/booking.entity';
+import { Booking, BookingStatus } from '../bookings/entities/booking.entity';
 import { GoogleMapsService } from '../google-maps/google-maps.service';
 import { TravelMode } from '../google-maps/dto/google-maps.dto';
 import { SubscriptionsService, PremiumSubscriptionFeatures } from '../subscriptions/subscriptions.service';
@@ -2141,13 +2141,15 @@ export class TripRequestsService {
       );
     }
 
+    if ([TripRequestStatus.CANCELLED, TripRequestStatus.EXPIRED].includes(tripRequest.status)) return;
     if (!tripRequest.selectedDriverId && !tripRequest.tripId &&
         tripRequest.status !== TripRequestStatus.DRIVER_SELECTED) {
       await this.tripRequestRepository.manager.transaction(async (manager) => {
         const locked = await manager.getRepository(TripRequest).findOne({
           where: { id: tripRequestId, passengerId }, lock: { mode: 'pessimistic_write' },
         });
-        if (!locked || locked.selectedDriverId || locked.tripId) {
+        if (!locked || locked.selectedDriverId || locked.tripId ||
+            ![TripRequestStatus.PENDING, TripRequestStatus.OFFERS_RECEIVED].includes(locked.status)) {
           throw new BadRequestException('Un conducteur vient de répondre. Actualisez la commande avant de l’annuler.');
         }
         locked.status = TripRequestStatus.CANCELLED;
@@ -2158,11 +2160,24 @@ export class TripRequestsService {
       });
       return;
     }
-    if (
-      tripRequest.status === TripRequestStatus.DRIVER_SELECTED &&
-      tripRequest.tripId
-    ) {
-      const trip = await this.tripsService.findOne(tripRequest.tripId);
+    if (tripRequest.status !== TripRequestStatus.DRIVER_SELECTED) {
+      throw new ConflictException('Sélection du conducteur incohérente. Actualisez la demande.');
+    }
+    const linkedStates = In([
+      BookingStatus.PENDING,
+      BookingStatus.ACCEPTED,
+      BookingStatus.BOARDING_UNCERTAIN,
+      BookingStatus.COMPLETED,
+    ]);
+    if (tripRequest.tripId) {
+      // Read the current passenger's rows directly. A cached trip response can
+      // predate the booking or omit it and must not authorize cancellation.
+      const manager = this.tripRequestRepository.manager;
+      const trip = await manager.getRepository(Trip).findOne({
+        where: { id: tripRequest.tripId },
+        select: { id: true, status: true, startedAt: true },
+      });
+      if (!trip) throw new NotFoundException('Trajet introuvable.');
       const isSharedAddition = await this.driverOfferRepository.exists({
         where: { tripRequestId, existingTripId: trip.id, status: DriverOfferStatus.ACCEPTED },
       });
@@ -2173,20 +2188,15 @@ export class TripRequestsService {
         );
       }
 
-      const passengerBooking = trip.bookings?.find(
-        (booking) =>
-          booking.passengerId === passengerId &&
-          [BookingStatus.PENDING, BookingStatus.ACCEPTED].includes(
-            booking.status,
-          ),
-      );
-
-      if (passengerBooking) {
-        if (isSharedAddition && (passengerBooking.pickedUp || passengerBooking.pickedUpAt ||
-            passengerBooking.pickedUpConfirmedByPassenger))
-          throw new BadRequestException('Après embarquement, utilisez la demande d’arrêt du trajet.');
-        await this.bookingsService.cancel(passengerBooking.id, passengerId);
+      const linked = await manager.getRepository(Booking).find({
+        where: { tripId: trip.id, passengerId, status: linkedStates },
+        select: { id: true, status: true },
+        take: 2,
+      });
+      if (linked.length > 1 || linked.some(row => ![BookingStatus.PENDING, BookingStatus.ACCEPTED].includes(row.status))) {
+        throw new ConflictException('La réservation doit être vérifiée avant de pouvoir annuler cette demande.');
       }
+      if (linked.length) await this.bookingsService.cancel(linked[0].id, passengerId);
     }
 
     // Do not restore an old selection if change-driver committed while booking
@@ -2195,6 +2205,11 @@ export class TripRequestsService {
       const requests = manager.getRepository(TripRequest);
       const current = await requests.findOne({ where: { id: tripRequestId, passengerId }, lock: { mode: 'pessimistic_write' } });
       assertRequestSnapshot(current, tripRequest);
+      if (current!.tripId && await manager.getRepository(Booking).exists({
+        where: { tripId: current!.tripId, passengerId, status: linkedStates },
+      })) {
+        throw new ConflictException('Une réservation reste liée à la demande. Actualisez avant de réessayer.');
+      }
       current!.status = TripRequestStatus.CANCELLED;
       await requests.save(current!);
       await manager.getRepository(DriverOffer).update(

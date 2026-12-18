@@ -401,7 +401,11 @@ export class UpdateTripDto {
   @IsOptional()
   description?: string;
 
-  @ApiProperty({ required: false, enum: TripStatus })
+  @ApiProperty({
+    required: false,
+    enum: TripStatus,
+    description: 'Compatibilité : délègue aux commandes de démarrage, pause, annulation ou fin. Ne permet jamais de rouvrir un trajet terminé, annulé ou expiré.',
+  })
   @IsEnum(TripStatus)
   @IsOptional()
   status?: TripStatus;

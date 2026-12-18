@@ -39,6 +39,12 @@ export class TypeOrmAutomaticRideProgressRepository extends AutomaticRideProgres
         status: BookingStatus.ACCEPTED,
         droppedOff: false,
         rideDeclarations: Raw(NO_RIDE_DISPUTE_SQL),
+        // Recheck passenger evidence in the winning write, not only the GPS
+        // evaluator snapshot. A driver cannot complete a distant passenger.
+        passengerLastLocationUpdateAt: Raw((column) =>
+          `${column} BETWEEN CURRENT_TIMESTAMP - INTERVAL '90 seconds' AND CURRENT_TIMESTAMP + INTERVAL '5 seconds'`),
+        passengerCurrentLocation: Raw((column) =>
+          `ST_DWithin(${column}, COALESCE("passengerDestinationPoint", (SELECT t."arrivalPoint" FROM trips t WHERE t.id = "bookings"."tripId")), 40)`),
         // Compare in the winning UPDATE, not in a separate read: a route
         // change can commit while the evaluator is awaiting GPS history.
         passengerDestinationPoint: expectedDestination

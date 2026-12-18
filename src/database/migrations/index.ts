@@ -6,6 +6,13 @@ import { FieldReferralSms1780000161000 } from './1780000161000-FieldReferralSms'
 import { AdminWebPush1780000163000 } from './1780000163000-AdminWebPush';
 import { DestinationRecovery1780000164000 } from './1780000164000-DestinationRecovery';
 import { DocumentPackEstimates1780000165000 } from './1780000165000-DocumentPackEstimates';
+import { DriverInterruptionLocationEvidence1780000166000 } from './1780000166000-DriverInterruptionLocationEvidence';
+import { PaymentReconciliationReview1780000167000 } from './1780000167000-PaymentReconciliationReview';
+import { CreditRefundReviews1780000168000 } from './1780000168000-CreditRefundReviews';
+import { ValidatePaymentReviewConstraint1780000169000 } from './1780000169000-ValidatePaymentReviewConstraint';
+import { DestinationExitQuotes1780000170000 } from './1780000170000-DestinationExitQuotes';
+import { MarketingManager1780000172000 } from './1780000172000-MarketingManager';
+import { TripLifecycleGuards1780000171000 } from './1780000171000-TripLifecycleGuards';
 import { FieldReportRevisions1780000162000 } from './1780000162000-FieldReportRevisions';
 import { AssetCredits1780000124000 } from './1780000124000-AssetCredits';
 import { SmsMarketing1780000149000 } from './1780000149000-SmsMarketing';
@@ -337,4 +344,11 @@ export const databaseMigrations = [
   AdminWebPush1780000163000,
   DestinationRecovery1780000164000,
   DocumentPackEstimates1780000165000,
+  DriverInterruptionLocationEvidence1780000166000,
+  PaymentReconciliationReview1780000167000,
+  CreditRefundReviews1780000168000,
+  ValidatePaymentReviewConstraint1780000169000,
+  DestinationExitQuotes1780000170000,
+  TripLifecycleGuards1780000171000,
+  MarketingManager1780000172000,
 ];

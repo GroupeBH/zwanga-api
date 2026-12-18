@@ -82,6 +82,7 @@ jobs:
           npm run test:dependencies
           npm run test:load:journeys:unit
           node --test test/background-jobs-infra.test.cjs test/ssm-env-import.test.cjs test/terraform-database-import.test.cjs
+          node --test test/http-deploy-preflight.test.cjs test/audit-priority-infra.test.cjs
           node --test test/secret-scan.test.cjs test/ci-integration-policy.test.cjs test/observability-kms.test.cjs test/capacity-budget.test.cjs test/terraform-backend.test.cjs test/load/production-readonly.test.cjs test/load/production-monitoring.test.cjs
 
       - name: Check known runtime vulnerabilities
@@ -171,7 +172,7 @@ jobs:
           definition_file="$(mktemp "${RUNNER_TEMP}/zwanga-task.XXXXXX.json")"
           trap 'rm -f -- "${definition_file}"' EXIT
           aws ecs describe-task-definition --task-definition "${family}" --output json |
-            node infra-aws/scripts/pin-task-definition.cjs "${ECS_APP_CONTAINER}" "${PINNED_IMAGE}" > "${definition_file}"
+            node infra-aws/scripts/pin-task-definition.cjs "${ECS_APP_CONTAINER}" "${PINNED_IMAGE}" --require-trusted-proxy > "${definition_file}"
           revision="$(aws ecs register-task-definition --cli-input-json "file://${definition_file}" --query 'taskDefinition.taskDefinitionArn' --output text)"
           [[ -n "${revision}" && "${revision}" != "None" ]]
           echo "task_definition=${revision}" >> "${GITHUB_OUTPUT}"

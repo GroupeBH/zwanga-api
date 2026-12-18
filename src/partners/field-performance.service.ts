@@ -4,6 +4,9 @@ import { ReferralsService } from '../referrals/referrals.service';
 import { PartnersService } from './partners.service';
 import { AwardFieldBonusDto, FieldPerformanceQuery } from './field-performance.dto';
 import { FIELD_TIMEZONE, fieldPeriod, shiftFieldMonth } from './field-performance-period';
+import { User } from '../users/entities/user.entity';
+import { assertActiveSuperAdmin } from '../users/privileged-admin.policy';
+import { assertFieldBonusAmount, fieldBonusPeriod } from './field-bonus.policy';
 
 const PAGE_SIZE = 20;
 // Source timestamps in the existing tables are UTC stored without a timezone.
@@ -123,12 +126,18 @@ export class FieldPerformanceService {
   }
 
   async award(adminId: string, dto: AwardFieldBonusDto) {
-    const window = fieldPeriod(dto.period);
-    if (window.period === window.currentPeriod) throw new BadRequestException('Le bonus est attribué après la clôture du mois.');
+    if (!adminId) assertActiveSuperAdmin(null);
+    assertFieldBonusAmount(dto.amountTokens);
+    fieldBonusPeriod(dto.period);
     if (dto.note.trim().length < 10) throw new BadRequestException('Précisez le motif du bonus.');
     return this.db.transaction(async manager => {
       await manager.query("SELECT set_config('statement_timeout','10000ms',true)");
+      assertActiveSuperAdmin(await manager.findOne(User, {
+        where: { id: adminId }, select: ['role', 'status', 'isActive', 'passwordChangeRequired'],
+      }));
       await manager.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`zwanga:field-bonus:${dto.period}`]);
+      // The month may have changed while waiting for the lock.
+      const window = fieldBonusPeriod(dto.period);
       const previous = await this.bonus(manager, dto.period);
       if (previous) {
         if (previous.userId === dto.userId && Number(previous.amountTokens) === dto.amountTokens && previous.note === dto.note.trim()) return previous;

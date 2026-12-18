@@ -60,14 +60,27 @@ function fixture() {
     update: jest.fn(),
     remove: jest.fn(),
   };
-  const bookings = { findOne: jest.fn().mockResolvedValue(booking) };
+  const bookings = { findOne: jest.fn().mockResolvedValue(booking), exists: jest.fn().mockResolvedValue(false) };
   const users = {
     find: jest.fn().mockResolvedValue([{ id: passenger }, { id: driver }]),
   };
-  const notifications = {
-    sendNotification: jest.fn(),
-    sendToMultiple: jest.fn(),
+  const outbox = {
+    insert: jest.fn().mockReturnThis(), into: jest.fn().mockReturnThis(),
+    values: jest.fn().mockReturnThis(), onConflict: jest.fn().mockReturnThis(),
+    execute: jest.fn().mockResolvedValue({}),
   };
+  const manager = {
+    getRepository: (entity: unknown) => entity === Message ? messages : {
+      find: ({ where }: { where: { userId: { value: string[] } } }) =>
+        conversation.participants.filter(p => where.userId.value.includes(p.userId)),
+    },
+    update: jest.fn().mockResolvedValue({ affected: 1 }),
+    createQueryBuilder: () => outbox,
+  };
+  Object.assign(messages, {
+    manager: { transaction: (work: (m: typeof manager) => unknown) => work(manager) },
+    findOneOrFail: messages.findOne,
+  });
   const realtime = { publish: jest.fn() };
   const service = new ChatService(
     ...([
@@ -76,7 +89,6 @@ function fixture() {
       participants,
       bookings,
       users,
-      notifications,
       {},
       realtime,
     ] as unknown as ConstructorParameters<typeof ChatService>),
@@ -88,7 +100,7 @@ function fixture() {
     messages,
     participants,
     bookings,
-    notifications,
+    outbox,
     realtime,
     query,
   };
@@ -112,7 +124,12 @@ describe('Booking conversation access', () => {
     expect(payload).toEqual(result);
     expect(payload.sender).not.toHaveProperty('accessToken');
     expect(f.messages.save.mock.invocationCallOrder[0]).toBeLessThan(f.realtime.publish.mock.invocationCallOrder[0]);
-    expect(f.notifications.sendNotification).not.toHaveBeenCalled();
+    expect(f.outbox.values).toHaveBeenCalledWith(expect.objectContaining({
+      userId: driver, eventKey: `chat:${message.id}:${driver}`, title: 'Nouveau message sur Zwanga',
+      data: { conversationId, bookingId, messageId: message.id },
+    }));
+    expect(JSON.stringify(f.outbox.values.mock.calls)).not.toContain(message.content);
+    expect(f.outbox.execute.mock.invocationCallOrder[0]).toBeLessThan(f.realtime.publish.mock.invocationCallOrder[0]);
   });
 
   it('never emits a new message when persistence failed', async () => {
@@ -284,25 +301,48 @@ describe('Booking conversation access', () => {
     expect(messages.delete).not.toHaveBeenCalled();
   });
 
-  it('does not send private push messages to an old unauthorized participant', async () => {
-    const { service, conversation, notifications } = fixture();
-    const message = Object.assign(new Message(), {
-      id: 'message',
-      senderId: passenger,
-      content: 'Private message',
-    });
-    await service['notifyConversationParticipants'](conversation, message);
-    expect(notifications.sendNotification).toHaveBeenCalledWith(
-      `token-${driver}`,
-      expect.any(String),
-      expect.any(String),
-      expect.any(Object),
-      driver,
-    );
-    expect(notifications.sendToMultiple).not.toHaveBeenCalled();
-    expect(
-      JSON.stringify(notifications.sendNotification.mock.calls),
-    ).not.toContain(stranger);
+  it('rejects arbitrary groups, unrelated pairs and unsolicited sends in old threads', async () => {
+    const { service, conversation, messages } = fixture();
+    await expect(service.createConversation(passenger, { participantIds: [driver, stranger], title: 'test' })).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.createConversation(passenger, { participantIds: [stranger] })).rejects.toBeInstanceOf(ForbiddenException);
+    conversation.type = ConversationType.GENERAL;
+    conversation.bookingId = '';
+    conversation.participants.pop();
+    await expect(service.sendConversationMessage(conversationId, passenger, 'test')).rejects.toBeInstanceOf(ForbiddenException);
+    expect(messages.save).not.toHaveBeenCalled();
+  });
+
+  it('only allows leaving oneself and refuses support invitations', async () => {
+    const { service, conversation, participants } = fixture();
+    conversation.type = ConversationType.SUPPORT;
+    conversation.bookingId = '';
+    conversation.participants.push({ userId: 'other' } as any);
+    await expect(service.addParticipants(conversationId, passenger, [stranger])).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.removeParticipant(conversationId, passenger, driver)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.sendConversationMessage(conversationId, passenger, 'test')).rejects.toBeInstanceOf(ForbiddenException);
+    expect(participants.remove).not.toHaveBeenCalled();
+  });
+
+  it('does not publish if the outbox insert fails', async () => {
+    const f = fixture();
+    f.messages.save.mockResolvedValue({ id: 'msg', createdAt: new Date() });
+    f.outbox.execute.mockRejectedValue(new Error('outbox failure'));
+    await expect(f.service.sendConversationMessage(conversationId, passenger, 'test')).rejects.toThrow('outbox failure');
+    expect(f.realtime.publish).not.toHaveBeenCalled();
+  });
+
+  it('keeps realtime for a muted member of an authorized pair without scheduling push', async () => {
+    const f = fixture();
+    f.conversation.type = ConversationType.GENERAL;
+    f.conversation.bookingId = '';
+    f.conversation.participants.pop();
+    f.conversation.participants[1].isMuted = true;
+    f.bookings.exists.mockResolvedValue(true);
+    f.messages.save.mockResolvedValue({ id: 'msg', createdAt: new Date() });
+    f.messages.findOne.mockResolvedValue({ id: 'msg', senderId: passenger });
+    await f.service.sendConversationMessage(conversationId, passenger, 'test');
+    expect(f.realtime.publish).toHaveBeenCalledWith([passenger, driver], expect.anything());
+    expect(f.outbox.execute).not.toHaveBeenCalled();
   });
 
   it('preserves membership-based access for general and support conversations', async () => {

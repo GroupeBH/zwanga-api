@@ -1,13 +1,18 @@
 import { isIP } from 'node:net';
 
 /** No hop-count or blanket trust: direct clients cannot opt into forwarding. */
-export function trustedProxyCidrs(value?: string): string[] | false {
+export function trustedProxyCidrs(value?: string, environment?: string): string[] | false {
   const entries =
     value
       ?.split(',')
       .map((item) => item.trim())
       .filter(Boolean) ?? [];
-  if (!entries.length) return false;
+  if (!entries.length) {
+    if (environment === 'production') {
+      throw new Error('TRUSTED_PROXY_CIDRS is required for the production HTTP server');
+    }
+    return false;
+  }
   for (const entry of entries) {
     const [ip, prefix, extra] = entry.split('/');
     const family = isIP(ip);

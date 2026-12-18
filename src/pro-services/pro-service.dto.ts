@@ -7,6 +7,7 @@ import {
   IsDefined,
   IsIn,
   IsInt,
+  IsObject,
   IsISO8601,
   IsOptional,
   IsString,
@@ -23,6 +24,7 @@ import type { CaseState, ServiceCode } from './pro-service.types';
 import { DocumentPackSelectionDto } from './document-pack.dto';
 import { DOCUMENT_PACK_CODES } from './document-pack.types';
 import type { DocumentPackCode } from './document-pack.types';
+import { DocumentContractAgreementDto, DocumentContractConfigDto, DocumentContractOfferDto, RawValue } from './document-contract.dto';
 export class ApplicationDto {
   @IsOptional() @IsIn(DOCUMENT_PACK_CODES) documentVehicleType?: DocumentPackCode;
   @IsOptional() @ValidateNested() @Type(() => DocumentPackSelectionDto) documentPack?: DocumentPackSelectionDto;
@@ -78,6 +80,7 @@ export class DocumentQuoteCostsDto {
   @IsInt() @Min(0) @Max(1_000_000_000) feesMinor: number;
 }
 export class QuoteServiceDto {
+  @IsOptional() @IsObject() @ValidateNested() @Type(() => DocumentContractOfferDto) contractOffer?: DocumentContractOfferDto;
   @IsOptional() @ValidateNested() @Type(() => DocumentQuoteCostsDto) costBreakdown?: DocumentQuoteCostsDto;
   @IsOptional() @IsString() @MinLength(10) @MaxLength(2000) repaymentInstructions?: string;
   @IsIn(['CDF', 'USD']) currency: 'CDF' | 'USD';
@@ -98,8 +101,9 @@ export class QuoteServiceDto {
   retainedDocuments: RetainedDocumentDto[];
 }
 export class AcceptServiceQuoteDto {
+  @IsOptional() @IsObject() @ValidateNested() @Type(() => DocumentContractAgreementDto) agreement?: DocumentContractAgreementDto;
   @IsInt() @Min(1) quoteVersion: number;
-  @IsIn([true]) consent: boolean;
+  @RawValue() @IsIn([true]) consent: boolean;
 }
 export class CaseStatusDto {
   @IsIn(CASE_STATES) status: CaseState;
@@ -118,9 +122,10 @@ export class CustodyDto {
   @IsOptional() @IsString() @MaxLength(160) storageLocation?: string;
 }
 export class OfferingUpdateDto {
+  @IsOptional() @IsObject() @ValidateNested() @Type(() => DocumentContractConfigDto) documentContract?: DocumentContractConfigDto;
   @IsIn(['open', 'coming_soon', 'paused']) availability:
     'open' | 'coming_soon' | 'paused';
-  @IsBoolean() legalValidated: boolean;
+  @RawValue() @IsBoolean() legalValidated: boolean;
   @IsString() @MaxLength(80) termsVersion: string;
   @IsString() @MaxLength(20000) termsText: string;
   @IsString() @MaxLength(300) validationReference: string;

@@ -5,6 +5,7 @@ import { ReconcileFlexPayDeposits1780000067000 } from './migrations/178000006700
 import { VerifiedRatingInteractions1780000068000 } from './migrations/1780000068000-VerifiedRatingInteractions';
 import { PaymentReconciliationService } from '../payments/payment-reconciliation.service';
 import { FinancialRecovery1780000083000 } from './migrations/1780000083000-FinancialRecovery';
+import { PaymentReconciliationReview1780000167000 } from './migrations/1780000167000-PaymentReconciliationReview';
 
 const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
 (bin ? describe : describe.skip)('Audit repairs on isolated PostgreSQL', () => {
@@ -33,6 +34,7 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       await runner.query(`INSERT INTO payment_transactions (id, provider, purpose, status)
         VALUES ($1, 'flexpay', 'wallet_top_up', 'initiated')`, [legacy]);
       await new FinancialRecovery1780000083000().up(runner);
+      await new PaymentReconciliationReview1780000167000().up(runner);
       expect(await runner.query('SELECT "paymentId" FROM payment_settlement_jobs')).toEqual([{ paymentId: legacy }]);
       expect(await runner.query('SELECT "paymentId" FROM payment_reconciliation_jobs')).toEqual([{ paymentId: legacy }]);
       await new VerifiedRatingInteractions1780000068000().up(runner);

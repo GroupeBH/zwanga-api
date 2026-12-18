@@ -120,6 +120,8 @@ describe('admin account provisioning', () => {
       accessToken: 'old-access-token',
       refreshToken: 'old-refresh-token',
       fcmToken: 'old-fcm-token',
+      googleId: 'old-google',
+      appleId: 'old-apple',
     } as User);
 
     const user = await provisionAdminAccount(
@@ -137,6 +139,8 @@ describe('admin account provisioning', () => {
 
     expect(repositoryMock.create).not.toHaveBeenCalled();
     expect(user.id).toBe('existing-user');
+    expect(user.googleId).toBeNull();
+    expect(user.appleId).toBeNull();
     expect(user.firstName).toBe('Alice');
     expect(user.lastName).toBe('Admin');
     expect(user.role).toBe(UserRole.ADMIN);

@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
+import { FinanceOtpProofDto } from '../../otp/finance-otp-proof.dto';
 import {
   IsNumber,
   IsString,
@@ -11,7 +12,7 @@ import {
   NotEquals,
 } from 'class-validator';
 
-export class AdminWalletAdjustmentDto {
+export class AdminWalletAdjustmentDto extends FinanceOtpProofDto {
   @ApiProperty({
     example: '123e4567-e89b-12d3-a456-426614174000',
     description:

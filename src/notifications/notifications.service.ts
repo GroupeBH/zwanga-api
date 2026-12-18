@@ -16,6 +16,7 @@ import { fieldRequestPushAllowed } from '../partners/field-request-notifications
 import { ownPushClaim, heartbeatPushClaim, renewPushClaim, saveNotificationResult, isRetryPushClaim } from './notification-push-claim';
 import { claimTransactionalPushNotifications, URGENT_NOTIFICATION_TYPES } from './transactional-push-queue';
 import { retryPushBatch } from './retry-push-batch';
+import { saveExpoReceiptResult } from './expo-receipt-result';
 import { enqueueTransactionalNotification } from './transactional-notification';
 import { PUSH_RETRY_ELIGIBLE_SQL, recordPushFailure, urgentPushWorkers } from './push-retry-policy';
 import { isAppUpdateDeliverable } from '../app-updates/app-update-dispatch.service';
@@ -52,6 +53,7 @@ import { readPushRecipient } from './read-push-recipient';
 import { isProfileNameReviewDeliverable } from '../users/profile-name/profile-name-delivery';
 import { sharedTripAlertIsDeliverable } from '../trip-requests/dispatch/shared-trip-alert';
 import { isTripStartDeliverable } from './trip-start-delivery';
+import { isPassengerStopCancellationDeliverable } from './passenger-stop-cancellation-delivery';
 import { AUTOMATIC_RIDE_NOTIFICATION_TYPES, isRideProgressDeliverable } from './ride-progress-delivery';
 import { DriverPayout } from '../driver-settlements/entities/driver-payout.entity';
 import { WalletWithdrawal } from '../wallet/entities/wallet-withdrawal.entity';
@@ -130,6 +132,13 @@ const ROUTINE_TRIP_NOTIFICATION_TYPES = [
 ] as const;
 
 export type NotificationScope = 'all' | 'critical';
+
+function inboxItem(row: Notification) {
+  const { id, userId, title, body, data, isAutomatic, status, isRead, readAt,
+    isActive, createdAt, updatedAt } = row;
+  return { id, userId, title, body, data, isAutomatic, status, isRead, readAt,
+    isActive, createdAt, updatedAt };
+}
 
 interface ExpoPushTicket {
   status?: 'ok' | 'error';
@@ -1175,6 +1184,8 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
     notification: Notification,
   ): Promise<boolean> {
     const type = notification.data?.type;
+    if (type === 'passenger_trip_interruption_cancelled')
+      return isPassengerStopCancellationDeliverable(this.notificationRepository.manager, notification);
     if (type === 'booking_payment_requested') {
       if (Date.now() - new Date(notification.createdAt).getTime() > 10 * 60_000) return false;
       const rows = await this.notificationRepository.manager.query<unknown[]>(
@@ -1412,15 +1423,11 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
       for (const [receiptId, notification] of notificationByReceiptId) {
         const receipt = payload.data?.[receiptId];
         if (!receipt) {
-          notification.errorMessage = null;
-          await saveNotificationResult(this.notificationRepository, notification);
+          await saveExpoReceiptResult(this.notificationRepository, notification, { status: 'unavailable' });
           continue;
         }
         if (receipt.status === 'ok') {
-          notification.messageId = `${EXPO_RECEIPT_OK_PREFIX}${receiptId}`;
-          notification.errorMessage = null;
-          await saveNotificationResult(this.notificationRepository, notification);
-          confirmed += 1;
+          if (await saveExpoReceiptResult(this.notificationRepository, notification, { status: 'confirmed', receiptId })) confirmed += 1;
           continue;
         }
 
@@ -1428,8 +1435,12 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
           receipt.message || 'Expo Push receipt a signalé un échec',
         ) as Error & { code?: string };
         error.code = `expo/${receipt.details?.error || 'unknown'}`;
-        await this.markNotificationFailed(notification, error.message);
-        if (this.isInvalidPushTokenError(error)) {
+        const invalidToken = this.isInvalidPushTokenError(error);
+        const saved = await saveExpoReceiptResult(this.notificationRepository, notification, {
+          status: 'failed', message: error.message, invalidToken,
+        });
+        if (!saved) continue;
+        if (invalidToken) {
           await this.clearInvalidPushToken(
             notification.userId,
             notification.fcmToken,
@@ -1444,9 +1455,8 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
       );
     } catch (error) {
       for (const notification of notifications) {
-        notification.errorMessage = null;
+        await saveExpoReceiptResult(this.notificationRepository, notification, { status: 'unavailable' });
       }
-      await this.notificationRepository.save(notifications);
       this.logger.error(
         `EXPO_PUSH_RECEIPTS_FAILED count=${notifications.length} reason=${this.getErrorMessage(error)}`,
       );
@@ -1473,23 +1483,23 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
             types: [...CRITICAL_NOTIFICATION_TYPES],
           },
         )
-        .andWhere('notification.isActive = true')
         .andWhere(
-          '(notification.errorMessage IS NULL OR notification.errorMessage = :checking)',
-          { checking: EXPO_RECEIPT_CHECKING },
+          '(notification.errorMessage IS NULL OR notification.errorMessage = :checking OR notification.errorMessage LIKE :claimPrefix)',
+          { checking: EXPO_RECEIPT_CHECKING, claimPrefix: `${EXPO_RECEIPT_CHECKING}:%` },
         )
         .andWhere('notification.updatedAt <= :receiptBefore', {
           receiptBefore,
         })
         .andWhere('notification.createdAt >= :createdAfter', { createdAfter })
         .orderBy('notification.updatedAt', 'ASC')
+        .addOrderBy('notification.id', 'ASC')
         .take(EXPO_RECEIPT_BATCH_SIZE)
         .setLock('pessimistic_write')
         .setOnLocked('skip_locked')
         .getMany();
 
       for (const notification of notifications) {
-        notification.errorMessage = EXPO_RECEIPT_CHECKING;
+        notification.errorMessage = `${EXPO_RECEIPT_CHECKING}:${randomUUID()}`;
       }
       return notifications.length > 0
         ? repository.save(notifications)
@@ -1629,7 +1639,7 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
     userId: string,
     options?: { limit?: number; offset?: number; scope?: NotificationScope },
   ): Promise<{
-    notifications: Notification[];
+    notifications: ReturnType<typeof inboxItem>[];
     total: number;
     unreadCount: number;
   }> {
@@ -1638,10 +1648,11 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
       `Fetching notifications for user ${userId} (scope=${scope})`,
     );
 
+    const { limit = 50, offset = 0 } = options ?? {};
     const [notifications, total] = await this.buildInboxQuery(userId, scope)
-      .orderBy('notification.createdAt', 'DESC')
-      .take(options?.limit)
-      .skip(options?.offset)
+      .orderBy({ 'notification.createdAt': 'DESC', 'notification.id': 'DESC' })
+      .take(Number.isInteger(limit) ? Math.min(100, Math.max(1, limit)) : 50)
+      .skip(Number.isSafeInteger(offset) ? Math.max(0, offset) : 0)
       .getManyAndCount();
 
     const unreadCount = await this.buildInboxQuery(userId, scope)
@@ -1651,7 +1662,7 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
     return {
       // Rehydrate the same short-lived capability as push delivery. Never renew
       // its original deadline or persist the transport token on the inbox row.
-      notifications: notifications.map(notification => this.withRideRingPermit(notification)),
+      notifications: notifications.map(notification => inboxItem(this.withRideRingPermit(notification))),
       total,
       unreadCount,
     };

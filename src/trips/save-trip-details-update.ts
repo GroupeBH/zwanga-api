@@ -1,7 +1,8 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Repository } from 'typeorm';
 import { Trip, TripStatus } from './entities/trip.entity';
 import { assertTripUpdateSchedule } from '../trip-requests/dispatch/driver-schedule-policy';
+import { assertTripDetailsEditable } from './trip-lifecycle.policy';
 
 // Only fields edited by TripsService.update; never persist its stale relations,
 // tracking data, status timestamps, or an unchanged departure from that snapshot.
@@ -22,7 +23,6 @@ const DETAIL_FIELDS = [
   'requiresPassengerKyc',
   'acceptedPaymentModes',
   'paymentModesExplicit',
-  'status',
 ] as const satisfies readonly (keyof Trip)[];
 const equal = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
@@ -34,11 +34,15 @@ const changed = () =>
 
 /** Geocoding/validation already done. Serialize the final write with acceptance
  * and publication; never hold a database lock across notifications/network I/O. */
-export function saveTripDetailsUpdate(
+export async function saveTripDetailsUpdate(
   repository: Repository<Trip>,
   before: Trip,
   edited: Trip,
 ): Promise<Trip> {
+  assertTripDetailsEditable(before);
+  if (edited.status !== before.status) {
+    throw new BadRequestException('Utilisez les commandes de démarrage, pause, annulation ou fin de trajet.');
+  }
   const fields = DETAIL_FIELDS.filter(
     (key) => edited[key] !== undefined && !equal(before[key], edited[key]),
   );
@@ -54,6 +58,7 @@ export function saveTripDetailsUpdate(
       lock: { mode: 'for_no_key_update' },
     });
     if (!current) throw new NotFoundException('Trajet non trouvé');
+    assertTripDetailsEditable(current);
     if (
       current.status !== before.status ||
       current.tripRequestId !== before.tripRequestId ||
@@ -83,7 +88,7 @@ export function saveTripDetailsUpdate(
           : null;
     }
     if (
-      (fields.includes('departureDate') || fields.includes('status')) &&
+      fields.includes('departureDate') &&
       [TripStatus.PENDING, TripStatus.ACTIVE].includes(updated.status)
     )
       await assertTripUpdateSchedule(manager, updated);

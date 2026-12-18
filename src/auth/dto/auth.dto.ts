@@ -20,6 +20,7 @@ import { CreateVehicleDto } from '../../vehicles/dto/vehicle.dto';
 import { RegistrationCompatibilityDto } from './registration-compatibility.dto';
 import { normalizeLegalName } from '../../users/legal-identity.util';
 import { IsPlausibleProfileName } from '../../users/profile-name/profile-name.policy';
+import { loginPhone } from '../login-phone';
 
 const toTrimmedString = ({ value }: TransformFnParams): unknown => {
   if (value === undefined || value === null) {
@@ -128,7 +129,7 @@ export class RegisterDto extends RegistrationCompatibilityDto {
 
 export class LoginDto {
   @ApiProperty({ example: '0831919710' })
-  @Transform(toTrimmedString)
+  @Transform(({ obj, key }: TransformFnParams) => loginPhone(obj[key]))
   @IsString()
   @IsNotEmpty()
   phone: string;
@@ -194,7 +195,7 @@ export class PinResetConfirmDto {
 
 export class AdminLoginDto {
   @ApiProperty({ example: '+243900000000' })
-  @Transform(toTrimmedString)
+  @Transform(({ obj, key }: TransformFnParams) => loginPhone(obj[key]))
   @IsString()
   @IsNotEmpty()
   phone: string;

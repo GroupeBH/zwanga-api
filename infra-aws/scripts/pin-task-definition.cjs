@@ -1,6 +1,7 @@
 const fs = require('node:fs');
+const { assertHttpTaskEnvironment } = require('./assert-http-task-environment.cjs');
 
-function pinTaskDefinition(response, containerName, image) {
+function pinTaskDefinition(response, containerName, image, options = {}) {
   if (!/^[^\s]+@sha256:[a-f0-9]{64}$/.test(image))
     throw new Error('An immutable ECR image digest is required');
   const definition = structuredClone(response.taskDefinition);
@@ -11,6 +12,7 @@ function pinTaskDefinition(response, containerName, image) {
   );
   if (matches.length !== 1)
     throw new Error('Expected exactly one application container');
+  if (options.requireTrustedProxy) assertHttpTaskEnvironment(matches[0]);
   matches[0].image = image;
   for (const key of [
     'taskDefinitionArn',
@@ -32,6 +34,7 @@ if (require.main === module) {
     JSON.parse(fs.readFileSync(0, 'utf8')),
     process.argv[2],
     process.argv[3],
+    { requireTrustedProxy: process.argv.includes('--require-trusted-proxy') },
   );
   process.stdout.write(JSON.stringify(result));
 }

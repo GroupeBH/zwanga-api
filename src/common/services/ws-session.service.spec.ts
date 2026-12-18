@@ -15,8 +15,10 @@ describe('Server-owned WebSocket sessions', () => {
     const service = new WsSessionService({ getRepository: () => ({ find }) } as any,
       { getClient: () => ({ eval: evalMock }) } as any);
     const events = new EventEmitter();
-    const socket = { handshake: { auth: { token }, headers: {} }, data: {},
-      emit: jest.fn(), once: events.once.bind(events), disconnect: jest.fn(() => events.emit('disconnect')) } as any;
+    const socket = { handshake: { auth: { token }, headers: {} }, data: {}, connected: true,
+      emit: jest.fn(), once: events.once.bind(events), disconnect: jest.fn(() => {
+        socket.connected = false; events.emit('disconnect');
+      }) } as any;
     return { service, socket, user, find, evalMock };
   };
   it('rejects suspended/deactivated accounts at connection time', async () => {
@@ -133,6 +135,7 @@ describe('Server-owned WebSocket sessions', () => {
       find.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
       const sweep = service.validateSessions();
       socket.disconnect();
+      socket.connected = true;
       expect(await service.connect(socket, jwt, config)).toBe(true);
       socket.disconnect.mockClear();
       finish([{ ...user, accessToken: '' }]);
@@ -190,5 +193,60 @@ describe('Server-owned WebSocket sessions', () => {
       const snapshot = service.workloadSnapshot(); snapshot.rejected.user = 999;
       expect(service.workloadSnapshot().rejected.user).toBe(1);
     } finally { releases.forEach(release => release()); service.onModuleDestroy(); }
+  });
+
+  it.each(['jwt', 'redis', 'sql'])('does not retain a socket disconnected during %s verification', async stage => {
+    const { service, socket, find, evalMock } = create();
+    let enter!: () => void, resume!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    const actualFind = find.getMockImplementation()!;
+    const actualQuota = evalMock.getMockImplementation()!;
+    const testJwt = { verifyAsync: async (...args: any[]) => {
+      if (stage === 'jwt') { enter(); await gate; }
+      return (jwt.verifyAsync as any)(...args);
+    } } as JwtService;
+    if (stage === 'sql') find.mockImplementationOnce(async () => { enter(); await gate; return actualFind(); });
+    if (stage === 'redis') evalMock.mockImplementationOnce(async () => { enter(); await gate; return actualQuota(); });
+    try {
+      const connecting = service.connect(socket, testJwt, config);
+      await entered;
+      socket.disconnect();
+      resume();
+      expect(await connecting).toBe(false);
+      expect((service as any).sessions.size).toBe(0);
+      await expect(service.begin(socket)).rejects.toThrow('Authentification');
+    } finally { resume(); service.onModuleDestroy(); }
+  });
+
+  it('does not retain a JWT that expired during the database check', async () => {
+    jest.useFakeTimers();
+    const { service, socket, user, find } = create();
+    find.mockImplementationOnce(async () => {
+      jest.advanceTimersByTime(3600001);
+      return [user];
+    });
+    try {
+      expect(await service.connect(socket, jwt, config)).toBe(false);
+      expect((service as any).sessions.size).toBe(0);
+      expect(socket.disconnect).toHaveBeenCalled();
+      await expect(service.begin(socket)).rejects.toThrow('Authentification');
+    } finally { service.onModuleDestroy(); jest.useRealTimers(); }
+  });
+
+  it('six abandoned connections cannot exclude a legitimate driver connection', async () => {
+    const { service, user, find } = create();
+    try {
+      for (let i = 0; i < 6; i++) {
+        const abandoned = create().socket;
+        find.mockImplementationOnce(async () => { abandoned.disconnect(); return [user]; });
+        expect(await service.connect(abandoned, jwt, config)).toBe(false);
+      }
+      expect((service as any).sessions.size).toBe(0);
+      const live = create().socket;
+      expect(await service.connect(live, jwt, config)).toBe(true);
+      (await service.begin(live))();
+      expect(live.disconnect).not.toHaveBeenCalled();
+    } finally { service.onModuleDestroy(); }
   });
 });

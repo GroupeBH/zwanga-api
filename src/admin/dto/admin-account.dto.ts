@@ -44,7 +44,7 @@ export class CreateAdminAccountDto {
   @ApiProperty({
     example: 'Temporaire-2026!',
     description:
-      "Mot de passe temporaire transmis hors de l'application à l'administrateur concerné. Si le numéro appartient déjà à un compte public, il devient le nouveau mot de passe admin.",
+      "Mot de passe temporaire transmis hors de l'application à l'administrateur concerné. Un numéro déjà utilisé est refusé.",
   })
   @Transform(toTrimmedString)
   @IsString()
@@ -54,15 +54,15 @@ export class CreateAdminAccountDto {
   defaultPassword: string;
 
   @ApiProperty({
-    enum: [UserRole.ADMIN, UserRole.MARKETER],
+    enum: [UserRole.ADMIN, UserRole.MARKETER, UserRole.MARKETING_MANAGER],
     default: UserRole.ADMIN,
     required: false,
   })
   @IsOptional()
-  @IsIn([UserRole.ADMIN, UserRole.MARKETER], {
-    message: 'Le rôle doit être admin ou marketer',
+  @IsIn([UserRole.ADMIN, UserRole.MARKETER, UserRole.MARKETING_MANAGER], {
+    message: 'Le rôle doit être admin, marketer ou marketing_manager',
   })
-  role?: UserRole.ADMIN | UserRole.MARKETER;
+  role?: UserRole.ADMIN | UserRole.MARKETER | UserRole.MARKETING_MANAGER;
 }
 
 export class ResetAdminAccountPasswordDto {

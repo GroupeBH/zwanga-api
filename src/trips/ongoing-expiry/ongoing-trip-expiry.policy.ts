@@ -15,6 +15,7 @@ export interface OngoingExpiryCandidate {
   // Exact database values, including sub-millisecond precision, for the final fence.
   departureVersion: string;
   startVersion: string | null;
+  runStatus?: 'ongoing' | 'upcoming';
   lease: string;
   // Claim-time hint only: the transaction must recheck passenger presence.
   rule: 'empty' | 'short';

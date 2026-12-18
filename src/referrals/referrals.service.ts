@@ -1,4 +1,5 @@
 import { hasCurrentApprovedIdentity } from '../users/current-identity';
+import { assertFieldBonusAmount } from '../partners/field-bonus.policy';
 import {
   REFERRAL_MIN_WITHDRAWAL_TOKENS,
   TOKEN_VALUE_CDF,
@@ -1670,6 +1671,7 @@ export class ReferralsService implements OnModuleInit {
   /** Called inside the monthly award transaction; no payout or external effect. */
   async creditFieldPerformanceBonus(manager: EntityManager, userId: string, bonusId: string, amountTokens: number, description: string): Promise<void> {
     if (!manager.queryRunner?.isTransactionActive) throw new Error('A bonus requires a transaction');
+    assertFieldBonusAmount(amountTokens);
     await this.lockReferralUser(manager, userId);
     const [user] = await manager.query('SELECT "isActive",status FROM users WHERE id=$1 FOR UPDATE', [userId]);
     if (!user?.isActive || !['active', 'pending_kyc'].includes(user.status)) {

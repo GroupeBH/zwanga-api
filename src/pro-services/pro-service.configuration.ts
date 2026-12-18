@@ -12,6 +12,8 @@ import { UpdateDocumentPacksDto } from './document-pack.dto';
 import { validateDocumentPacks, calculateDocumentPack } from './document-pack.calculation';
 import { defaultDocumentPacks } from './document-pack.defaults';
 import { documentPackAnalysis } from './document-pack.analysis';
+import { isDeepStrictEqual } from 'node:util';
+import { checkContractConfig } from './document-contract';
 
 @Injectable()
 export class ProServiceConfiguration {
@@ -67,7 +69,10 @@ export class ProServiceConfiguration {
             'Un code de document autorisé est inconnu.',
           );
         }
+        const documentContract = dto.documentContract ? { ...dto.documentContract } : undefined;
+        if (documentContract) checkContractConfig(documentContract, dto.termsText, dto.custodyCodes);
         const unchanged =
+          isDeepStrictEqual(offering.terms?.documentContract, documentContract) &&
           offering.terms?.version === dto.termsVersion.trim() &&
           offering.terms.text === dto.termsText.trim() &&
           offering.terms.validationReference ===
@@ -88,6 +93,7 @@ export class ProServiceConfiguration {
               'Cette version du contrat existe déjà. Utilisez une nouvelle version.',
             );
           offering.terms = {
+            ...(documentContract && { documentContract }),
             version: dto.termsVersion.trim(),
             text: dto.termsText.trim(),
             validationReference: dto.validationReference.trim(),

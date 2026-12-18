@@ -4,6 +4,7 @@ import {
   Logger,
   NotFoundException,
   UnauthorizedException,
+  ValidationPipe,
 } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { ExecutionContext, INestApplication } from '@nestjs/common';
@@ -36,6 +37,7 @@ describe('Admin payment reconciliation without resubmission', () => {
     const payments = {
       findTransactionById: jest.fn().mockResolvedValue(payment),
       reconcilePayment: jest.fn().mockResolvedValue(false),
+      recoverFlexPayDepositOrder: jest.fn().mockResolvedValue({}),
       initiatePayment: jest.fn(),
       initiatePayout: jest.fn(),
     };
@@ -44,13 +46,16 @@ describe('Admin payment reconciliation without resubmission', () => {
         .fn()
         .mockResolvedValue({ role: UserRole.SUPER_ADMIN, isActive: true }),
     };
+    const reviews = { list: jest.fn(), resume: jest.fn() };
     return {
       payment,
       payments,
       users,
+      reviews,
       service: new AdminPaymentReconciliationService(
         payments as any,
         users as any,
+        reviews as any,
       ),
     };
   };
@@ -122,6 +127,48 @@ describe('Admin payment reconciliation without resubmission', () => {
     await expect(f.service.reconcile('actor', 'payment')).rejects.toBe(error);
     expect(f.payments.initiatePayout).not.toHaveBeenCalled();
   });
+  it('verifies an optional order hint before reconciliation, never starts another payment', async () => {
+    const f = fixture();
+    await f.service.reconcile('actor', 'payment', 'hint');
+    expect(f.payments.recoverFlexPayDepositOrder).toHaveBeenCalledWith(
+      'payment',
+      'hint',
+    );
+    expect(
+      f.payments.recoverFlexPayDepositOrder.mock.invocationCallOrder[0],
+    ).toBeLessThan(f.payments.reconcilePayment.mock.invocationCallOrder[0]);
+    expect(f.payments.initiatePayment).not.toHaveBeenCalled();
+  });
+  it('does not proceed when an order hint fails verification', async () => {
+    const f = fixture();
+    f.payments.recoverFlexPayDepositOrder.mockRejectedValue(
+      new Error('unverified'),
+    );
+    await expect(
+      f.service.reconcile('actor', 'payment', 'hint'),
+    ).rejects.toThrow('unverified');
+    expect(f.payments.reconcilePayment).not.toHaveBeenCalled();
+  });
+  it('rechecks the super-admin for review reads and resumes', async () => {
+    const f = fixture();
+    f.users.findOne.mockResolvedValue({ role: UserRole.ADMIN });
+    await expect(f.service.listReviews('actor', 1, 25)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    await expect(
+      f.service.resumeReview('actor', 'payment', 1),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(f.reviews.list).not.toHaveBeenCalled();
+    expect(f.reviews.resume).not.toHaveBeenCalled();
+  });
+  it('queues only a scoped, revision-fenced resume and never initiates a debit', async () => {
+    const f = fixture();
+    expect(await f.service.resumeReview('actor', 'payment', 3)).toMatchObject({
+      code: 'REVIEW_RESUMED',
+    });
+    expect(f.reviews.resume).toHaveBeenCalledWith('payment', 3, 'actor');
+    expect(f.payments.reconcilePayment).not.toHaveBeenCalled();
+  });
 
   it.each([
     PaymentPurpose.WALLET_TOP_UP,
@@ -159,6 +206,7 @@ describe('Admin payment reconciliation without resubmission', () => {
       const service = new AdminPaymentReconciliationService(
         payments,
         f.users as any,
+        f.reviews as any,
       );
       expect((await service.reconcile('actor', 'payment')).completed).toBe(
         true,
@@ -189,12 +237,17 @@ describe('Admin reconciliation HTTP contract', () => {
   const reconcile = jest
     .fn()
     .mockResolvedValue({ completed: false, status: 'pending' });
+  const listReviews = jest.fn().mockResolvedValue({ items: [] });
+  const resumeReview = jest.fn().mockResolvedValue({ code: 'REVIEW_RESUMED' });
   const id = '00000000-0000-4000-8000-000000000001';
   beforeAll(async () => {
     const module = await Test.createTestingModule({
       controllers: [AdminPaymentsController],
       providers: [
-        { provide: AdminPaymentReconciliationService, useValue: { reconcile } },
+        {
+          provide: AdminPaymentReconciliationService,
+          useValue: { reconcile, listReviews, resumeReview },
+        },
       ],
     })
       .overrideGuard(JwtAuthGuard)
@@ -217,12 +270,23 @@ describe('Admin reconciliation HTTP contract', () => {
       .compile();
     app = module.createNestApplication<INestApplication<Server>>();
     app.setGlobalPrefix('api/v1');
+    app.useGlobalPipes(
+      new ValidationPipe({
+        transform: true,
+        whitelist: true,
+        forbidNonWhitelisted: true,
+      }),
+    );
     await app.init();
   });
   afterAll(async () => {
     await app?.close();
   });
-  beforeEach(() => reconcile.mockClear());
+  beforeEach(() => {
+    reconcile.mockClear();
+    listReviews.mockClear();
+    resumeReview.mockClear();
+  });
   it('requires authentication', async () => {
     await supertest(app.getHttpServer())
       .post(`/api/v1/admin/payments/${id}/reconcile`)
@@ -250,9 +314,65 @@ describe('Admin reconciliation HTTP contract', () => {
     const result = await supertest(app.getHttpServer())
       .post(`/api/v1/admin/payments/${id}/reconcile`)
       .set('x-test-role', 'super_admin')
-      .send({ actorId: 'spoof', amount: 9999, phone: 'spoof' })
+      .send({})
       .expect(200);
     expect(result.body).toEqual({ completed: false, status: 'pending' });
-    expect(reconcile).toHaveBeenCalledWith('actor-from-auth', id);
+    expect(reconcile).toHaveBeenCalledWith('actor-from-auth', id, undefined);
+  });
+  it.each([
+    { actorId: 'spoof' },
+    { orderNumber: ['order'] },
+    { orderNumber: 'x'.repeat(121) },
+    { orderNumber: 'bad order' },
+  ])('rejects injected or malformed order hints: %j', async (body) => {
+    await supertest(app.getHttpServer())
+      .post(`/api/v1/admin/payments/${id}/reconcile`)
+      .set('x-test-role', 'super_admin')
+      .send(body)
+      .expect(400);
+    expect(reconcile).not.toHaveBeenCalled();
+  });
+  it('validates review pagination and forbids ordinary admins', async () => {
+    await supertest(app.getHttpServer())
+      .get('/api/v1/admin/payments/reviews')
+      .set('x-test-role', 'admin')
+      .expect(403);
+    for (const query of ['limit=101', 'limit=0', 'page=-1', 'limit=abc']) {
+      await supertest(app.getHttpServer())
+        .get(`/api/v1/admin/payments/reviews?${query}`)
+        .set('x-test-role', 'super_admin')
+        .expect(400);
+    }
+    expect(listReviews).not.toHaveBeenCalled();
+    await supertest(app.getHttpServer())
+      .get('/api/v1/admin/payments/reviews')
+      .set('x-test-role', 'super_admin')
+      .expect(200);
+    expect(listReviews).toHaveBeenCalledWith('actor-from-auth', 1, 25);
+  });
+  it('requires a revision and a super-admin to resume a review', async () => {
+    const url = `/api/v1/admin/payments/${id}/review/resume`;
+    await supertest(app.getHttpServer())
+      .post(url)
+      .set('x-test-role', 'admin')
+      .send({ revision: 0 })
+      .expect(403);
+    await supertest(app.getHttpServer())
+      .post(url)
+      .set('x-test-role', 'super_admin')
+      .send({})
+      .expect(400);
+    await supertest(app.getHttpServer())
+      .post(url)
+      .set('x-test-role', 'super_admin')
+      .send({ revision: -1 })
+      .expect(400);
+    expect(resumeReview).not.toHaveBeenCalled();
+    await supertest(app.getHttpServer())
+      .post(url)
+      .set('x-test-role', 'super_admin')
+      .send({ revision: 3 })
+      .expect(200);
+    expect(resumeReview).toHaveBeenCalledWith('actor-from-auth', id, 3);
   });
 });

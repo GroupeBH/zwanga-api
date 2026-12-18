@@ -63,7 +63,7 @@ export function normalizeAdminProvisioningInput(
 
   const role = input.role ?? UserRole.ADMIN;
   if (!isBackOfficeRole(role)) {
-    throw new Error('Le rôle doit être admin, super_admin ou marketer');
+    throw new Error('Le rôle doit être admin, super_admin, marketer ou marketing_manager');
   }
 
   return {
@@ -121,6 +121,8 @@ export async function provisionAdminAccount(
     existingUser.accessToken = null;
     existingUser.refreshToken = null;
     existingUser.fcmToken = null;
+    existingUser.googleId = null;
+    existingUser.appleId = null;
 
     return userRepository.save(existingUser);
   }

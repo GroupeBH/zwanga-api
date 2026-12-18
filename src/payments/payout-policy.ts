@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { isAxiosError } from 'axios';
+import { isPaymentRequestRejectionMessage } from './payment-request-rejection';
 
 export function normalizePayoutPhone(phone: string): string {
   let digits = phone.trim().replace(/[\s()-]/g, '');
@@ -37,14 +38,23 @@ export function getPayoutFailureMessage(
   const normalizedStatus = status?.toUpperCase().replace(/^OXX/, '0XX');
   if (normalizedStatus === '0XX2') return PAYOUT_MESSAGES.funds;
   if (normalizedStatus === '0XX4') return PAYOUT_MESSAGES.configuration;
-  if (raw && Object.values(PAYOUT_MESSAGES).includes(raw)) return raw;
+  if (
+    raw &&
+    (Object.values(PAYOUT_MESSAGES).includes(raw) ||
+      isPaymentRequestRejectionMessage(raw))
+  )
+    return raw;
   const message = (raw ?? '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
   if (/solde|insufficient|insuffisant|balance/.test(message))
     return PAYOUT_MESSAGES.funds;
-  if (/token|merchant|marchand|unauthoriz|forbidden|configur/.test(message))
+  if (
+    /token|merchant|marchand|unauthoriz|forbidden|configur|indisponible/.test(
+      message,
+    )
+  )
     return PAYOUT_MESSAGES.configuration;
   if (
     /numero|phone|telephone/.test(message) &&

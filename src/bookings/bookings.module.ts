@@ -62,6 +62,8 @@ import { BookingDestinationChange } from './destination-changes/booking-destinat
 import { BookingDestinationChangesController } from './destination-changes/booking-destination-changes.controller';
 import { BookingDestinationChangesService } from './destination-changes/booking-destination-changes.service';
 import { DestinationRecoveryService } from './destination-changes/destination-recovery.service';
+import { DestinationExitQuotesService } from './destination-changes/destination-exit-quotes.service';
+import { DestinationExitQuoteRepository } from './destination-changes/typeorm-destination-exit-quote.repository';
 import { BookingPassengerSeparation, BookingWait } from './waiting/booking-wait.entity';
 import { BookingWaitingController } from './waiting/booking-waiting.controller';
 import { BookingWaitingService } from './waiting/booking-waiting.service';
@@ -153,6 +155,8 @@ import {
     CashReceiptsService, MixedCashPaymentService, TokenCashFallbackService, PaymentRequestService,
     BookingDestinationChangesService,
     DestinationRecoveryService,
+    DestinationExitQuotesService,
+    DestinationExitQuoteRepository,
     BookingWaitingService, BookingWaitingProgressService,
   ],
   exports: [BookingsService],

@@ -16,6 +16,7 @@ export const BACK_OFFICE_USER_ROLES = [
   UserRole.ADMIN,
   UserRole.SUPER_ADMIN,
   UserRole.MARKETER,
+  UserRole.MARKETING_MANAGER,
 ] as const;
 
 export type BackOfficeUserRole = (typeof BACK_OFFICE_USER_ROLES)[number];

@@ -2,6 +2,7 @@ import { ApiTags } from '@nestjs/swagger';
 import {
   Controller,
   Get,
+  Header,
   Request,
   Put,
   Param,
@@ -22,7 +23,9 @@ import { CreditPartyDto, CreditGrantDto } from './credit-partners.dto';
 export class CreditPartnersController {
   constructor(private readonly partners: CreditPartnersService) {}
 
-  @Get('admin/access') access(@Request() req: { user: CreditActor }) {
+  @Get('admin/access')
+  @Header('Cache-Control', 'no-store')
+  access(@Request() req: { user: CreditActor }) {
     return this.partners.access(req.user);
   }
 

@@ -47,7 +47,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_infrastructure_cannot_be_overridden_in_ssm(self):
         for key in ["DATABASE_URL", "JWT_SECRET", "AWS_S3_BUCKET_NAME", "AWS_ACCESS_KEY_ID",
-                    "PAWAPAY_API_BASE_URL", "FLEXPAY_TOKEN", "PUBLIC_API_BASE_URL", "NODE_ENV"]:
+                    "PAWAPAY_API_BASE_URL", "FLEXPAY_TOKEN", "PUBLIC_API_BASE_URL", "NODE_ENV", "TRUSTED_PROXY_CIDRS"]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 runtime.validate_integrations({key: "production"})
 
@@ -76,6 +76,13 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(env["PAYMENT_ENABLED_PROVIDERS"], "pawapay")
         self.assertEqual(env["PAWAPAY_API_BASE_URL"], "https://api.sandbox.pawapay.io")
         self.assertEqual(env["DIDIT_KYC_ENABLED"], "false")
+        self.assertEqual(env["TRUSTED_PROXY_CIDRS"], "172.30.77.2/32")
+        self.assertEqual(services["proxy"]["networks"], {"edge": {"ipv4_address": "172.30.77.2"}})
+        self.assertEqual(set(services["api"]["networks"]), {"default", "edge"})
+        self.assertNotIn("networks", services["postgres"])
+        self.assertNotIn("networks", services["redis"])
+        self.assertEqual(spec["networks"]["edge"]["ipam"]["config"],
+                         [{"subnet": "172.30.77.0/29", "ip_range": "172.30.77.4/30"}])
 
     def test_compose_does_not_interpolate_credentials(self):
         spec = runtime.configuration(CONFIG, CREDS, {"DIDIT_API_KEY": "foo${BAR}$baz"}, SHA)

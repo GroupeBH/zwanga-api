@@ -33,6 +33,7 @@ import { ProServiceFinance } from './pro-service.finance';
 import { ProServiceConfiguration } from './pro-service.configuration';
 import { UpdateDocumentPacksDto } from './document-pack.dto';
 import { DocumentPricesQueryDto, EstimateDocumentsDto } from './document-pricing.dto';
+import { PreviewDocumentContractDto, VerifyDocumentSignaturesDto } from './document-contract.dto';
 
 @Controller('pro-services')
 @SensitiveThrottle(30, 60000)
@@ -111,6 +112,17 @@ export class ProServicesController {
   @Auth()
   detail(@Request() req, @Param('id', ParseUUIDPipe) id: string) {
     return this.store.detail(id, req.user.userId);
+  }
+  @Post('mine/:id/contract-preview')
+  @Auth()
+  preview(@Request() req, @Param('id', ParseUUIDPipe) id: string, @Body() dto: PreviewDocumentContractDto) {
+    return this.workflow.preview(id, req.user.userId, dto);
+  }
+  @Post('admin/cases/:id/verify-signatures')
+  @Auth()
+  @Roles(UserRole.ADMIN)
+  verifySignatures(@Request() req, @Param('id', ParseUUIDPipe) id: string, @Body() dto: VerifyDocumentSignaturesDto) {
+    return this.workflow.verifySignatures(id, req.user.userId, dto);
   }
   @Post('mine/:id/accept')
   @Auth()

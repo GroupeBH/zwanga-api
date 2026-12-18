@@ -3,8 +3,8 @@ import type { ProServiceCase } from './pro-service.entities';
 import { DOCUMENT_OPTIONS, ServiceApplication, ServiceCode } from './pro-service.types';
 import { DOCUMENT_PACK_CODES } from './document-pack.types';
 
-export function canEditDocumentCase(item: Pick<ProServiceCase, 'serviceCode' | 'status' | 'acceptedAt'>) {
-  return item.serviceCode === 'documents';
+export function canEditDocumentCase(item: Pick<ProServiceCase, 'serviceCode' | 'status' | 'acceptedAt'> & Partial<Pick<ProServiceCase, 'quote'>>, signingAvailable = false) {
+  return item.serviceCode === 'documents' && (signingAvailable || !item.quote?.intake);
 }
 
 export function documentCaseEditMode(item: Pick<ProServiceCase, 'status' | 'acceptedAt' | 'acceptedQuoteVersion'>): 'full' | 'add_documents' | 'renewal' {

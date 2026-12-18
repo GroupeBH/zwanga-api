@@ -71,25 +71,31 @@ export function contentDigest(body: Buffer): string {
   return `sha-512=:${createHash('sha512').update(body).digest('base64')}:`;
 }
 
+export function readPawaPaySigningKey(privateKeyPem: string, keyId: string) {
+  if (!keyId || !/^[\w:.-]+$/.test(keyId))
+    throw new BadRequestException('Identifiant de clé PawaPay invalide');
+  try {
+    const key = createPrivateKey(privateKeyPem);
+    const curve = key.asymmetricKeyDetails?.namedCurve;
+    if (key.asymmetricKeyType === 'ec' && curve === 'secp384r1')
+      return { key, algorithm: 'ecdsa-p384-sha384', digest: 'sha384' };
+    if (key.asymmetricKeyType === 'ec' && curve === 'prime256v1')
+      return { key, algorithm: 'ecdsa-p256-sha256', digest: 'sha256' };
+  } catch {
+    // Keep key material and OpenSSL diagnostics out of public errors.
+  }
+  throw new BadRequestException('Clé de signature PawaPay EC P-384 ou P-256 requise');
+}
+
 export function signPawaPayRequest(
   url: string,
   body: string,
   privateKeyPem: string,
   keyId: string,
 ): HeaderMap {
-  if (!keyId || !/^[\w:.-]+$/.test(keyId))
-    throw new BadRequestException('Identifiant de clé PawaPay invalide');
-  const key = createPrivateKey(privateKeyPem);
-  if (
-    key.asymmetricKeyType !== 'ec' ||
-    key.asymmetricKeyDetails?.namedCurve !== 'prime256v1'
-  ) {
-    throw new BadRequestException(
-      'La clé de signature PawaPay doit être EC P-256',
-    );
-  }
+  const { key, algorithm, digest } = readPawaPaySigningKey(privateKeyPem, keyId);
   const now = Math.floor(Date.now() / 1000);
-  const params = `(${SIGNED_COMPONENTS.map((part) => `"${part}"`).join(' ')});alg="ecdsa-p256-sha256";keyid="${keyId}";created=${now};expires=${now + 60}`;
+  const params = `(${SIGNED_COMPONENTS.map((part) => `"${part}"`).join(' ')});alg="${algorithm}";keyid="${keyId}";created=${now};expires=${now + 60}`;
   const headers = {
     'content-type': 'application/json',
     'content-digest': contentDigest(Buffer.from(body, 'utf8')),
@@ -102,7 +108,7 @@ export function signPawaPayRequest(
     new URL(url),
     headers,
   );
-  const signature = sign('sha256', Buffer.from(base), key).toString('base64');
+  const signature = sign(digest, Buffer.from(base), key).toString('base64');
   return {
     'Content-Type': headers['content-type'],
     'Content-Digest': headers['content-digest'],

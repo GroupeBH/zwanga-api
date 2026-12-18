@@ -7,7 +7,7 @@ import { REQUEST_RESPONSE_MS } from './sequential-policy';
 import { assertDispatchAcceptance, commitDispatchSelection } from './dispatch-acceptance';
 import { assertRequestTarget } from '../target-driver-policy';
 import { assertRequestDriverProximity, requestDriverProximitySql } from '../request-proximity';
-import { recordRequestRefusal } from '../request-refusal';
+import { recordRequestRefusal, requestNotRefusedSql } from '../request-refusal';
 import { requestDriverVisibilitySql } from '../target-driver-policy';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { RideAlertChanges } from '../../notifications/ride-alert-changes';
@@ -245,7 +245,12 @@ export class DriverDispatchService {
   }
 
   async getOffer(driverId: string, id: string) {
-    const [offer]: DispatchOffer[] = await this.db.query(`SELECT * FROM trip_request_dispatch_offers WHERE id = $1 AND "driverId" = $2`, [id, driverId]);
+    // A request can be refused after the invitation has already expired.
+    // Apply the same visibility rule as the detail before loading passenger data.
+    const [offer]: DispatchOffer[] = await this.db.query(`SELECT o.* FROM trip_request_dispatch_offers o
+      JOIN trip_requests r ON r.id = o."requestId"
+      WHERE o.id = $1 AND o."driverId" = $2
+        AND (r."selectedDriverId" = $2 OR ${requestNotRefusedSql('r.id', '$2')})`, [id, driverId]);
     if (!offer || offer.status === 'declined') throw new NotFoundException('Proposition introuvable.');
     const request = await this.db.getRepository(TripRequest).findOne({ where: { id: offer.requestId }, relations: ['passenger'] });
     if (!request) throw new NotFoundException('Commande introuvable.');

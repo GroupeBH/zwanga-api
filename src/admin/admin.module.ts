@@ -40,6 +40,7 @@ import { AdminPaymentsController } from './admin-payments.controller';
 import { AdminPaymentReconciliationService } from './admin-payment-reconciliation.service';
 import { AdminDirectPayoutService } from './admin-direct-payout.service';
 import { AdminDirectPayoutController } from './admin-direct-payout.controller';
+import { MarketingModule } from '../marketing/marketing.module';
 import { AdminAnalyticsController } from './admin-analytics.controller';
 import { AdminAnalyticsService } from './admin-analytics.service';
 import { AdminFinanceOtpController } from './admin-finance-otp.controller';
@@ -51,6 +52,7 @@ import { FinancialStatementsModule } from './financial-statements/financial-stat
 
 @Module({
   imports: [
+    MarketingModule,
     KycReviewServicesModule,
     GoogleMapsModule,
     FinancialStatementsModule,

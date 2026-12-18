@@ -1,6 +1,6 @@
 import { BadRequestException, Logger } from '@nestjs/common';
 import { TripsService } from './trips.service';
-import { TripStatus } from './entities/trip.entity';
+import { Trip, TripStatus } from './entities/trip.entity';
 import { BookingStatus } from '../bookings/entities/booking.entity';
 import { enqueueTripStartNotifications } from './trip-start-notifications';
 jest.mock('./trip-start-notifications');
@@ -17,6 +17,9 @@ function fixture(overrides: Record<string, unknown> = {}) {
     findOne: jest.fn(async ({ where }) => where.id === saved.id && where.driverId === saved.driverId ? { ...saved } : null),
     save: jest.fn(async (trip) => Object.assign(saved, trip)),
     update: jest.fn(async (where, updates) => {
+      if (!where.startedAt) {
+        Object.assign(saved, updates); return { affected: 1 };
+      }
       // Exercise the same NULL/non-NULL and state guards as the repository update.
       const matchesStart = where.startedAt.type === 'isNull' ? saved.startedAt === null : saved.startedAt !== null;
       if (where.id !== saved.id || where.driverId !== saved.driverId || saved.status !== where.status || !matchesStart) return { affected: 0 };
@@ -24,7 +27,15 @@ function fixture(overrides: Record<string, unknown> = {}) {
     }),
   };
   service.tripRepository = repo;
-  (repo as any).manager = { transaction: jest.fn(callback => callback({ getRepository: () => repo })) };
+  const bookingQuery = {
+    select: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(),
+    andWhere: jest.fn().mockReturnThis(), orderBy: jest.fn().mockReturnThis(),
+    setLock: jest.fn().mockReturnThis(), getMany: jest.fn(async () => saved.bookings),
+  };
+  (repo as any).manager = { transaction: jest.fn((isolationOrCallback, work) => (work ?? isolationOrCallback)({
+    query: jest.fn().mockResolvedValue([]),
+    getRepository: entity => entity === Trip ? repo : { createQueryBuilder: () => bookingQuery },
+  })) };
   service.bookingRepository = { find: jest.fn(async () => saved.bookings) };
   service.ensureDriverCanStartTrip = jest.fn(async () => undefined);
   service.calculateEstimatedArrivalDate = jest.fn(async (_trip, time) => new Date(time.getTime() + 1800000));
@@ -60,6 +71,7 @@ it('resumes after a direct pause before pickup, preserving the original start an
   await f.service.pauseTrip('trip-test', 'driver-test');
   expect(f.saved.status).toBe(TripStatus.PENDING);
   expect(f.saved.startedAt).toEqual(firstStart);
+  f.repo.update.mockClear();
   const resumed = await f.start();
   expect(resumed.status).toBe(TripStatus.ACTIVE);
   expect(resumed.startedAt).toEqual(firstStart);

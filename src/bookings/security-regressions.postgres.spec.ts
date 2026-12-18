@@ -19,6 +19,7 @@ import {
   WITHDRAWABLE_EARNINGS_SUM_SQL,
 } from '../driver-settlements/subsidy-payout-guard';
 import { BookingResponseInterceptor } from './booking-response.interceptor';
+import { persistDriverLocation, persistPassengerLocation } from '../tracking/persist-tracking-location';
 
 // Explicit local disposable cluster; no .env, production URL, external payment or notification.
 const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
@@ -61,7 +62,9 @@ const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
               destinationReachedAt: nullableTime,
               destinationApproachNotifiedAt: nullableTime,
               currentLocation: geo,
+              arrivalPoint: geo,
               lastLocationUpdateAt: nullableTime,
+              updatedAt: nullableTime,
             },
           }),
           new EntitySchema<Booking>({
@@ -95,6 +98,7 @@ const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
               passengerDestinationPoint: geo,
               destinationProximityNotified: boolean,
               passengerLastLocationUpdateAt: nullableTime,
+              updatedAt: nullableTime,
               rideDeclarations: {
                 type: 'jsonb',
                 select: false,
@@ -126,6 +130,7 @@ const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
       CREATE TABLE driver_earnings (id uuid PRIMARY KEY,"driverId" uuid,"bookingId" uuid,status text,currency text,
         "netAmount" numeric DEFAULT 6000000,"assetRepaymentAmount" numeric DEFAULT 0,
         "proRepaymentAmount" numeric DEFAULT 0,"proCreditPending" boolean DEFAULT false)`);
+      await db.query('CREATE TABLE ride_progress_jobs ("tripId" uuid PRIMARY KEY, version integer NOT NULL DEFAULT 1)');
     }, 90000);
     afterAll(async () => {
       if (db?.isInitialized) await db.destroy();
@@ -133,7 +138,7 @@ const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
     });
     beforeEach(async () => {
       await db.query(
-        'TRUNCATE driver_earnings, payment_transactions, bookings, trips CASCADE',
+        'TRUNCATE ride_progress_jobs, driver_earnings, payment_transactions, bookings, trips CASCADE',
       );
       await db.getRepository(Trip).save({
         id: tripId,
@@ -142,12 +147,17 @@ const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
         status: 'ongoing',
         startedAt: new Date(),
         departureDate: new Date(),
+        currentLocation: { type: 'Point', coordinates: [15.3, -4.3] },
+        arrivalPoint: { type: 'Point', coordinates: [15.3, -4.3] },
+        lastLocationUpdateAt: new Date(),
       } as Trip);
       await db.getRepository(Booking).save({
         id: bookingId,
         tripId,
         passengerId,
         status: BookingStatus.ACCEPTED,
+        passengerCurrentLocation: { type: 'Point', coordinates: [15.3, -4.3] },
+        passengerLastLocationUpdateAt: new Date(),
       } as Booking);
     });
     it('claims each proximity/approach alert once across concurrent evaluators without completing the booking', async () => {
@@ -320,6 +330,10 @@ const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
         expect(effects).not.toHaveBeenCalled();
         expect(await snapshot()).toMatchObject({ status: BookingStatus.ACCEPTED, droppedOff: false });
 
+        await bookings.update(bookingId, {
+          passengerCurrentLocation: { type: 'Point', coordinates: [15.34, -4.35] },
+          passengerLastLocationUpdateAt: new Date(),
+        });
         expect(await automaticDropoff().completeAutomaticDropoff(
           await snapshot(), new Date(), 'automatic_driver_destination', effects,
         )).toMatchObject({ type: 'dropoff_confirmed' });
@@ -359,6 +373,33 @@ const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
         droppedOff: true,
         dropoffDetectionMethod: 'automatic_driver_destination',
       });
+    });
+
+    it('rechecks passenger location after the evaluator snapshot, without settlement', async () => {
+      await pickup();
+      const stale = await snapshot();
+      await db.getRepository(Booking).update(bookingId, {
+        passengerCurrentLocation: { type: 'Point', coordinates: [15.4, -4.4] },
+      });
+      const followup = jest.fn(async (booking: Booking) => booking);
+      expect(await automaticDropoff().completeAutomaticDropoff(stale, new Date(), 'automatic_trip_destination', followup)).toBeNull();
+      expect(followup).not.toHaveBeenCalled();
+      expect((await snapshot()).status).toBe(BookingStatus.ACCEPTED);
+    });
+
+    it('filters teleports, replayed and future GPS packets atomically before enqueueing progress', async () => {
+      const at = new Date();
+      await db.getRepository(Trip).update(tripId, { lastLocationUpdateAt: new Date(at.getTime() - 10_000) });
+      const position = { tripId, ownerId: driverId, longitude: 15.3001, latitude: -4.3, observedAt: at };
+      expect(await persistDriverLocation(db, position)).toBe(true);
+      expect(await persistDriverLocation(db, position)).toBe(false);
+      expect(await persistDriverLocation(db, { ...position, longitude: 15.4, observedAt: new Date(at.getTime() + 1000) })).toBe(false);
+      expect(await persistDriverLocation(db, { ...position, observedAt: new Date(at.getTime() + 60_000) })).toBe(false);
+      expect(await persistDriverLocation(db, { ...position, observedAt: new Date(at.getTime() - 120_000) })).toBe(false);
+      expect(await db.query('SELECT version FROM ride_progress_jobs WHERE "tripId"=$1', [tripId])).toEqual([{ version: 1 }]);
+      const stored = await db.getRepository(Trip).findOneByOrFail({ id: tripId });
+      expect(stored.currentLocation!.coordinates[0]).toBeCloseTo(15.3001);
+      expect(await persistPassengerLocation(db, { ...position, bookingId, ownerId: passengerId, longitude: 15.5, observedAt: new Date(at.getTime() + 1000) })).toBe(false);
     });
 
     it('a committed manual dispute blocks a GPS confirmation made from an older snapshot', async () => {

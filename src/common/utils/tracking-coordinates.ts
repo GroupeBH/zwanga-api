@@ -138,7 +138,8 @@ export function isFreshLocationTimestamp(
     return false;
   }
 
-  return now.getTime() - timestamp <= freshnessMs;
+  const age = now.getTime() - timestamp;
+  return age >= -MAX_LOCATION_CLOCK_SKEW_MS && age <= freshnessMs;
 }
 
 export function normalizeLocationRecordedAt(

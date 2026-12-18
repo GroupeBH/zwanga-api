@@ -3,7 +3,7 @@ import { User, UserRole, UserStatus } from './entities/user.entity';
 import { KycDocument, KycStatus } from './entities/kyc-document.entity';
 import { Vehicle } from '../vehicles/entities/vehicle.entity';
 import { LATEST_IDENTITY_ORDER } from './profile-state';
-import { isAdminRole } from './user-role.policy';
+import { isBackOfficeRole } from './user-role.policy';
 
 /** Internal approval hook shared by admin, authenticated Didit callbacks and AWS.
  * Runs in the decision transaction, not over HTTP and not from a phone assertion.
@@ -40,7 +40,7 @@ export async function applyKycApprovalHook(
   if (latest?.id !== kyc.id || latest.status !== KycStatus.APPROVED)
     return null;
   if (
-    isAdminRole(user.role) ||
+    isBackOfficeRole(user.role) ||
     !user.isActive ||
     [UserStatus.SUSPENDED, UserStatus.INACTIVE].includes(user.status)
   )

@@ -96,6 +96,15 @@ describe('Mobile Operations HTTP authorization and strict DTOs', () => {
     await app.init();
   });
   afterAll(() => app.close());
+  it('allows marketing actions but denies device inventory to the marketing manager', async () => {
+    const url = '/api/v1/admin/mobile-operations';
+    await request(app.getHttpServer()).get(url + '/installations')
+      .set('x-test-role', 'marketing_manager').expect(403);
+    await request(app.getHttpServer()).post(url + '/campaigns/' + id + '/launch')
+      .set('x-test-role', 'marketing_manager').send({ revision: 1, confirmed: true }).expect(201);
+    expect(campaigns.action).toHaveBeenCalledWith(id, id, 'launch', expect.anything(), 'marketing_manager');
+    campaigns.action.mockClear();
+  });
   it('allows public version checks but requires authentication for association', async () => {
     await request(app.getHttpServer())
       .post('/api/v1/mobile/version/check')

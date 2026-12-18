@@ -1,4 +1,4 @@
-import { ArgumentsHost, BadRequestException, Logger } from '@nestjs/common';
+import { ArgumentsHost, BadRequestException, HttpException, Logger } from '@nestjs/common';
 import { ApiExceptionFilter } from './api-exception.filter';
 import { DriverScheduleConflictException } from '../driver-schedule-conflict';
 
@@ -44,6 +44,36 @@ describe('ApiExceptionFilter', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  it('preserves a bounded login/OTP retry delay in the header and response, without leaking other fields', () => {
+    const { host, response } = createHttpHost();
+    filter.catch(new HttpException({ code: 'LOGIN_TEMPORARILY_LIMITED', message: 'Réessayez plus tard.',
+      retryAfterSeconds: 30, privateField: 'not-public' }, 429), host);
+    expect(response.setHeader).toHaveBeenCalledWith('Retry-After', '30');
+    expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ retryAfterSeconds: 30 }));
+    expect(JSON.stringify(response.json.mock.calls)).not.toContain('not-public');
+  });
+
+  it.each([undefined, null, '30', 0, -1, 1.5, Infinity, NaN, 86401])('ignores an invalid retry delay %#', seconds => {
+    const { host, response } = createHttpHost();
+    filter.catch(new HttpException({ message: 'Wait', retryAfterSeconds: seconds }, 429), host);
+    expect(response.setHeader).not.toHaveBeenCalledWith('Retry-After', expect.anything());
+    expect(response.json.mock.calls[0][0]).not.toHaveProperty('retryAfterSeconds');
+  });
+
+  it.each([null, 'Limited'])('keeps a non-object 429 body safe (%#)', payload => {
+    const { host, response } = createHttpHost();
+    filter.catch(new HttpException(payload as any, 429), host);
+    expect(response.status).toHaveBeenCalledWith(429);
+    expect(response.json.mock.calls[0][0]).not.toHaveProperty('retryAfterSeconds');
+  });
+
+  it('does not forward a retry delay on a non-429 response', () => {
+    const { host, response } = createHttpHost();
+    filter.catch(new HttpException({ message: 'Invalid', retryAfterSeconds: 30 }, 400), host);
+    expect(response.setHeader).not.toHaveBeenCalledWith('Retry-After', expect.anything());
+    expect(response.json.mock.calls[0][0]).not.toHaveProperty('retryAfterSeconds');
   });
 
   it.each([

@@ -11,6 +11,10 @@ import { discoveryAccountAvailableSql, discoveryVehicleAvailableSql } from './di
 import { cancelEmptyRequestTrip } from './cancel-empty-request-trip';
 import { saveRequestTrip } from './save-request-trip';
 import { saveTripDetailsUpdate } from './save-trip-details-update';
+import { assertTripDetailsEditable } from './trip-lifecycle.policy';
+import { withdrawTripPublication } from './trip-publication.repository';
+import { pauseTripBeforePickup } from './pause-trip.repository';
+import { cancelPublishedTrip } from './cancel-published-trip.repository';
 import { canReprogramTrip } from './trip-reprogram-policy';
 import { completeTripTransaction } from './complete-trip-transaction';
 import {
@@ -108,7 +112,6 @@ import {
   buildPointFromCoordinate,
   isCoordinateAllowedForTrip,
   isFreshLocationTimestamp,
-  normalizeCoordinateForTrip,
   normalizeLocationRecordedAt,
   normalizeLngLatCoordinates,
   pointToCoordinate,
@@ -1116,7 +1119,11 @@ export class TripsService {
       );
       throw new NotFoundException('Trajet non trouvé');
     }
-    if (trip.status === TripStatus.EXPIRED || updateTripDto.status === TripStatus.EXPIRED) {
+    assertTripDetailsEditable(trip);
+    if (updateTripDto.status !== undefined && !Object.values(TripStatus).includes(updateTripDto.status)) {
+      throw new BadRequestException('Statut de trajet invalide.');
+    }
+    if (updateTripDto.status === TripStatus.EXPIRED) {
       throw new BadRequestException('Un trajet expiré ne peut pas être modifié. L’expiration est réservée au traitement automatique.');
     }
     const updateSnapshot = this.getTripUpdateSnapshot(trip);
@@ -1162,6 +1169,9 @@ export class TripsService {
         'driver_cancelled_trip',
       );
     }
+    if (updateTripDto.status === TripStatus.PENDING && trip.status === TripStatus.ACTIVE) {
+      return this.pauseTrip(id, driverId);
+    }
 
     const hasPassengerOnBoard = (trip.bookings ?? []).some(
       (booking) =>
@@ -1185,6 +1195,7 @@ export class TripsService {
       isFree,
       pricePerSeat,
       totalSeats,
+      status: _statusCommand,
       ...restPayload
     } = updateTripDto;
 
@@ -1444,57 +1455,31 @@ export class TripsService {
     driverId: string,
     reason: string,
   ): Promise<SanitizedTrip> {
-    const bookings = trip.bookings ?? [];
-    const hasPassengerOnBoard = bookings.some(
-      (booking) =>
-        this.hasBookingEmbarked(booking) &&
-        !this.hasBookingBeenDroppedOff(booking),
+    const result = await cancelPublishedTrip(
+      this.tripRepository, trip.id, driverId,
+      (booking, manager) => this.walletService.refundBookingPayment(booking, manager),
     );
-
-    if (hasPassengerOnBoard) {
-      throw new BadRequestException(
-        "Vous ne pouvez pas annuler ce trajet tant qu'un passager est à bord",
-      );
-    }
-
-    if ([TripStatus.COMPLETED, TripStatus.EXPIRED].includes(trip.status)) {
-      throw new BadRequestException(
-        'Vous ne pouvez pas annuler un trajet déjà terminé',
-      );
-    }
-
-    const acceptedBookings = bookings.filter(
-      (booking) => booking.status === BookingStatus.ACCEPTED,
-    );
-    for (const booking of acceptedBookings) {
-      await this.bookingsService.cancel(booking.id, driverId);
-    }
-
-    const pendingBookingIds = bookings
-      .filter((booking) => booking.status === BookingStatus.PENDING)
-      .map((booking) => booking.id);
-    if (pendingBookingIds.length > 0) {
-      await this.bookingRepository.update(pendingBookingIds, {
-        status: BookingStatus.CANCELLED,
-        cancelledAt: new Date(),
-      });
-    }
-
-    const previousStatus = trip.status;
-    if (trip.status !== TripStatus.CANCELLED) {
-      trip.status = TripStatus.CANCELLED;
-      await this.tripRepository.save(trip);
+    if (result.previousStatus !== TripStatus.CANCELLED) {
       this.logTripStateChange({
         tripId: trip.id,
         driverId,
-        from: previousStatus,
+        from: result.previousStatus,
         to: TripStatus.CANCELLED,
         reason,
-        acceptedBookings: acceptedBookings.length,
-        availableSeats: trip.availableSeats,
+        acceptedBookings: result.bookings.filter((b) => b.status === BookingStatus.ACCEPTED).length,
+        availableSeats: result.trip.totalSeats ?? result.trip.availableSeats,
       });
     }
 
+    // State, token refunds and delivery intents have already committed together.
+    // Do not call the per-booking facade (its own transaction / stale entity save).
+    for (const booking of result.bookings) {
+      await this.cacheService.del(CacheService.getBookingKey(booking.id));
+    }
+    for (const passengerId of new Set(result.bookings.map((b) => b.passengerId))) {
+      await this.cacheService.del(CacheService.getBookingsByPassengerKey(passengerId));
+    }
+    await this.cacheService.del(CacheService.getBookingsByTripKey(trip.id));
     await this.cacheService.del(CacheService.getTripKey(trip.id));
     await this.cacheService.del(CacheService.getTripsListKey());
     await this.cacheService.del(CacheService.getTripsListKey('all'));
@@ -1628,86 +1613,13 @@ export class TripsService {
   }
 
   async remove(id: string, driverId: string): Promise<void> {
-    this.logger.log(`Deleting trip ${id} by driver ${driverId}`);
-
-    const trip = await this.tripRepository.findOne({
-      where: { id, driverId },
-      relations: ['bookings'],
-    });
-
-    if (!trip) {
-      this.logger.warn(
-        `Trip deletion failed: Trip ${id} not found for driver ${driverId}`,
-      );
-      throw new NotFoundException('Trajet non trouvé');
-    }
-
-    if (trip.tripRequestId) {
-      throw new BadRequestException(
-        "Un trajet issu d'une demande ne peut pas être supprimé par le conducteur. Utilisez l'arrêt du trajet.",
-      );
-    }
-
-    const bookings = trip.bookings ?? [];
-    const hasPassengerOnBoard = bookings.some(
-      (booking) =>
-        this.hasBookingEmbarked(booking) &&
-        !this.hasBookingBeenDroppedOff(booking),
-    );
-
-    if (hasPassengerOnBoard) {
-      this.logger.warn(
-        `Trip deletion failed: Trip ${id} still has at least one passenger on board`,
-      );
-      throw new BadRequestException(
-        'Vous ne pouvez pas supprimer ce trajet car un passager a embarqué et son arrivée n’a pas encore été confirmée',
-      );
-    }
-
-    // If trip has bookings, we need to handle them
-    if (bookings.length > 0) {
-      this.logger.log(
-        `Trip ${id} has ${bookings.length} bookings. Handling them before deletion.`,
-      );
-
-      const bookingIds = bookings.map((booking) => booking.id);
-      const cancellableBookingIds = bookings
-        .filter(
-          (booking) =>
-            !this.hasBookingEmbarked(booking) &&
-            !this.hasBookingBeenDroppedOff(booking) &&
-            [BookingStatus.PENDING, BookingStatus.ACCEPTED].includes(
-              booking.status,
-            ),
-        )
-        .map((booking) => booking.id);
-
-      if (cancellableBookingIds.length > 0) {
-        await this.bookingRepository.update(cancellableBookingIds, {
-          status: BookingStatus.CANCELLED,
-          cancelledAt: new Date(),
-        });
-        this.logger.log(
-          `Cancelled ${cancellableBookingIds.length} non-boarded bookings before deleting trip ${id}`,
-        );
-      }
-
-      // Delete all bookings associated with this trip
-      // This will also handle cascade deletion of related messages if configured
-      await this.bookingRepository.delete({ tripId: id });
-
-      this.logger.log(`Deleted ${bookingIds.length} bookings for trip ${id}`);
-    }
-
-    // Now delete the trip
-    await this.tripRepository.remove(trip);
-
-    // Invalidate cache
+    await withdrawTripPublication(this.tripRepository, id, driverId);
+    // The transaction has committed. Keep booking/payment history untouched.
     await this.cacheService.del(CacheService.getTripKey(id));
     await this.cacheService.del(CacheService.getTripsListKey());
     await this.cacheService.del(CacheService.getTripsListKey('all'));
-
-    this.logger.log(`Trip ${id} deleted successfully`);
+    await this.cacheService.del(CacheService.getTripsListKey('allTrips'));
+    this.logger.log(`Trip ${id} publication withdrawn by driver ${driverId}; history retained`);
   }
 
   private hasBookingEmbarked(booking: Booking): boolean {
@@ -1810,6 +1722,7 @@ export class TripsService {
     const updates = {
       status: TripStatus.ACTIVE,
       estimatedArrivalDate,
+      ...(originalStartedAt ? { ongoingExpiryAnchorAt: resumedAt } : {}),
       ...(!originalStartedAt ? {
         startedAt: resumedAt,
         currentLocation: null,
@@ -1866,58 +1779,13 @@ export class TripsService {
 
   async pauseTrip(tripId: string, driverId: string): Promise<SanitizedTrip> {
     this.logger.log(`Pausing trip ${tripId} by driver ${driverId}`);
-
-    const trip = await this.tripRepository.findOne({
-      where: { id: tripId, driverId },
-      relations: ['bookings', 'bookings.passenger', 'driver'],
-    });
-
-    if (!trip) {
-      this.logger.warn(
-        `Trip pause failed: Trip ${tripId} not found for driver ${driverId}`,
-      );
-      throw new NotFoundException(
-        "Trajet non trouvé ou vous n'êtes pas le conducteur",
-      );
-    }
-
-    if (trip.status !== TripStatus.ACTIVE) {
-      this.logger.warn(
-        `Trip pause failed: Trip ${tripId} is not in ACTIVE status (current: ${trip.status})`,
-      );
-      throw new BadRequestException(
-        `Impossible d'interrompre le trajet. Le trajet doit être en cours (statut actuel : ${trip.status})`,
-      );
-    }
-
-    // Get accepted bookings
-    const acceptedBookings =
-      trip.bookings?.filter(
-        (booking) => booking.status === BookingStatus.ACCEPTED,
-      ) || [];
-
-    // A driver can interrupt a trip only if passengers have NOT yet been picked up
-    const bookingsWithPickedUpPassengers = acceptedBookings.filter(
-      (booking) => booking.pickedUp || booking.pickedUpConfirmedByPassenger,
+    const { trip, acceptedBookings } = await pauseTripBeforePickup(
+      this.tripRepository, tripId, driverId,
     );
-
-    if (bookingsWithPickedUpPassengers.length > 0) {
-      this.logger.warn(
-        `Trip pause failed: Trip ${tripId} has ${bookingsWithPickedUpPassengers.length} booking(s) with picked up passengers. Driver ${driverId} cannot interrupt an ongoing trip with passengers already picked up.`,
-      );
-      throw new BadRequestException(
-        'Vous ne pouvez pas interrompre un trajet avec des passagers déjà récupérés',
-      );
-    }
-
-    // Update trip status to PENDING (interrupted) when there are no picked-up passengers
-    const previousStatus = trip.status;
-    trip.status = TripStatus.PENDING;
-    await this.tripRepository.save(trip);
     this.logTripStateChange({
       tripId,
       driverId,
-      from: previousStatus,
+      from: TripStatus.ACTIVE,
       to: TripStatus.PENDING,
       reason: 'driver_paused_before_pickup',
       acceptedBookings: acceptedBookings.length,
@@ -1933,6 +1801,7 @@ export class TripsService {
       `Trip ${tripId} paused successfully. Notifying ${acceptedBookings.length} passengers (not yet picked up).`,
     );
 
+    await this.cacheService.del(CacheService.getTripsListKey('allTrips'));
     // Notify booked passengers (with accepted bookings) about trip interruption
     await this.notifyPassengersAboutTripPause(trip, acceptedBookings);
 
@@ -1980,10 +1849,10 @@ export class TripsService {
         reason: dto.reason ?? TripInterruptionReason.OTHER,
         note: dto.note ?? null,
         status: TripInterruptionStatus.PENDING,
-        requestedLocation: this.buildDriverInterruptionPoint(
-          dto.coordinates,
-          trip,
-        ),
+        // The request body is not financial evidence. Freeze server tracking
+        // only when all passengers agree to the pause, under the trip lock.
+        requestedLocation: null,
+        fareLocationRecordedAt: null,
         requiredPassengerCount: passengersOnBoard.length,
         confirmedPassengerCount: 0,
         rejectedPassengerCount: 0,
@@ -2116,29 +1985,6 @@ export class TripsService {
         this.hasBookingEmbarked(booking) &&
         !this.hasBookingBeenDroppedOff(booking),
     );
-  }
-
-  private buildDriverInterruptionPoint(
-    coordinates: RequestTripInterruptionDto['coordinates'],
-    trip: Trip,
-  ): Point | null {
-    if (!coordinates) {
-      return null;
-    }
-
-    const coordinate = normalizeCoordinateForTrip(
-      coordinates.latitude,
-      coordinates.longitude,
-      trip,
-    );
-
-    if (!coordinate) {
-      throw new BadRequestException(
-        "Position d'interruption invalide ou incohérente avec le trajet",
-      );
-    }
-
-    return buildPointFromCoordinate(coordinate);
   }
 
   private async invalidateDriverInterruptionCaches(
@@ -3660,7 +3506,7 @@ export class TripsService {
   }
 
   async ensureUserCanTrackTrip(tripId: string, userId: string) {
-    const { trip } = await this.verifyTripParticipant(tripId, userId);
+    const { trip, isDriver } = await this.verifyTripParticipant(tripId, userId);
 
     // Real-time tracking is only allowed for ACTIVE trips
     if (trip.status !== TripStatus.ACTIVE) {
@@ -3671,6 +3517,7 @@ export class TripsService {
         'Le suivi en temps réel est uniquement disponible pour les trajets en cours',
       );
     }
+    return { isDriver };
   }
 
   private assertDriverLocationWritable(trip: Trip | null, driverId: string): asserts trip is Trip {

@@ -430,7 +430,7 @@ describe('BookingsService trip payments', () => {
         expect(timeline.filter(e => e.type === 'driver_arrived_destination')).toHaveLength(1);
         expect(timeline.find(e => e.type === 'pickup_confirmed')!.second).toBeLessThan(200);
         expect(timeline.find(e => e.type === 'dropoff_confirmed')).toEqual({
-          second: 208, type: 'dropoff_confirmed', method: 'automatic_driver_destination_passage' });
+          second: scenario.batch ? 212 : 208, type: 'dropoff_confirmed', method: 'automatic_driver_destination_passage' });
         expect(passenger.status).toBe(BookingStatus.COMPLETED);
         expect(trip.status).toBe(TripStatus.COMPLETED);
         expect(passenger.paidAt).toBeNull();
@@ -637,6 +637,7 @@ describe('BookingsService trip payments', () => {
           departurePoint: originPoint,
           arrivalPoint: destinationPoint,
           currentLocation: interruptionPoint,
+          lastLocationUpdateAt: new Date(),
         },
       };
       bookingRepository.findOne.mockResolvedValue(interruptedBooking);
@@ -651,10 +652,17 @@ describe('BookingsService trip payments', () => {
         .spyOn(service as any, 'touchTripInteraction')
         .mockResolvedValue(undefined);
 
-      const result = await service.completeBookingByTripInterruption(
-        'booking-1',
-        interruptionPoint as any,
-      );
+      const request = { id: 'request', status: 'pending' };
+      Object.assign(service, {
+        passengerTripInterruptionRepository: { findOne: jest.fn().mockResolvedValue(request) },
+        notifyPassengerAboutPassengerInterruptionDecision: jest.fn(),
+        findOne: jest.fn().mockResolvedValue(interruptedBooking),
+      });
+      financialManager.findOne
+        .mockResolvedValueOnce(interruptedBooking.trip)
+        .mockResolvedValueOnce(interruptedBooking)
+        .mockResolvedValueOnce(request);
+      const result = await service.confirmPassengerTripInterruption('booking-1', 'driver-1');
 
       expect(result).toEqual(
         expect.objectContaining({
@@ -1619,6 +1627,15 @@ describe('BookingsService trip payments', () => {
     expect(walletService.awardLoyaltyForBooking).toHaveBeenCalledWith(
       expect.objectContaining({ paymentStatus: BookingPaymentStatus.SUCCEEDED }), 5000,
     );
+  });
+  it('does not overwrite a concurrently successful payment when automatic capture is refused', async () => {
+    const unpaid = { ...booking, status: BookingStatus.COMPLETED, paymentMode: TripPaymentMode.POINTS, paymentStatus: BookingPaymentStatus.PENDING };
+    const paid = { ...unpaid, paymentStatus: BookingPaymentStatus.SUCCEEDED };
+    bookingRepository.findOne.mockResolvedValue(paid);
+    jest.spyOn(service as any, 'capturePointsPaymentForBooking').mockRejectedValue(new Error('Passenger confirmation required'));
+    jest.spyOn(service as any, 'finalizeCompletedBooking').mockResolvedValue(undefined);
+    expect(await (service as any).settlePaymentAfterArrival(unpaid)).toEqual(paid);
+    expect(bookingRepository.save).not.toHaveBeenCalled();
   });
 
   it('rejects driver-only dropoff without changing a booking', async () => {
@@ -2908,7 +2925,12 @@ describe('BookingsService trip payments', () => {
 
   it.each([0, 1])('keeps the automatic dropoff effect chain behind the successful write (affected=%s)', async (affected) => {
     const order: string[] = [];
-    const current = { ...booking, pickedUp: true, droppedOff: false } as Booking;
+    const arrival = { type: 'Point' as const, coordinates: [15.3, -4.3] };
+    const current = { ...booking, pickedUp: true, droppedOff: false,
+      passengerDestinationPoint: arrival, passengerCurrentLocation: arrival,
+      passengerLastLocationUpdateAt: new Date(),
+      trip: { ...booking.trip, currentLocation: arrival, lastLocationUpdateAt: new Date() },
+    } as Booking;
     const settled = { ...current, status: BookingStatus.COMPLETED, droppedOff: true };
     bookingRepository.update.mockImplementation(async () => {
       order.push('write');

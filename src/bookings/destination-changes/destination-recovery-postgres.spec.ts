@@ -13,8 +13,11 @@ import { PassengerTripInterruptionRequest } from '../../trips/entities/trip-inte
 import { BookingDestinationChange, BookingDestinationChangeStatus } from './booking-destination-change.entity';
 import { DestinationRecovery } from './destination-recovery.entity';
 import { DestinationRecoveryService } from './destination-recovery.service';
+import { DestinationExitQuoteRepository } from './typeorm-destination-exit-quote.repository';
+import { DestinationExitQuotesService } from './destination-exit-quotes.service';
+import { DestinationExitQuote } from './destination-exit-quote.entity';
+import { DestinationExitQuotes1780000170000 } from '../../database/migrations/1780000170000-DestinationExitQuotes';
 import { saveDestinationRecoveryRequest } from '../../trip-requests/destination-recovery-request';
-import { calculateInterruptionFare } from '../interruption-fare';
 import { PaymentTransaction, PaymentMethod } from '../../payments/entities/payment-transaction.entity';
 
 const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
@@ -36,6 +39,14 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     const runner = db.createQueryRunner();
     try {
       await migration.up(runner);
+      await runner.query('DROP TABLE booking_destination_exit_quotes');
+      const quoteMigration = new DestinationExitQuotes1780000170000();
+      // Match production's per-migration transaction and local timeout scope.
+      for (const action of ['up', 'down', 'up'] as const) {
+        await runner.startTransaction();
+        await quoteMigration[action](runner);
+        await runner.commitTransaction();
+      }
       await migration.down(runner);
       await migration.up(runner);
       // Empty legacy history used only by the refusal migration's backfill.
@@ -47,12 +58,17 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
   });
   afterAll(async () => { protection?.restore(); await cluster.stop(); });
 
-  async function fixture() {
+  async function expireQuote(changeId: string) {
+    await db.query(`UPDATE booking_destination_exit_quotes SET
+      "issuedAt" = now() - interval '2 minutes', "expiresAt" = now() - interval '1 minute' WHERE "changeId" = $1`, [changeId]);
+  }
+
+  async function fixture(withQuote = true) {
     const driver = await db.getRepository(User).save({ firstName: 'Synthetic', lastName: 'Driver' });
     const passenger = await db.getRepository(User).save({ firstName: 'Synthetic', lastName: 'Passenger' });
     const trip = await db.getRepository(Trip).save({ driverId: driver.id, departureLocation: 'A', arrivalLocation: 'B',
       departureDate: new Date(), totalSeats: 4, availableSeats: 2, pricePerSeat: 10000, status: TripStatus.ACTIVE,
-      departurePoint: point(), arrivalPoint: point(15.4, -4.4), currentLocation: point() });
+      departurePoint: point(), arrivalPoint: point(15.4, -4.4), currentLocation: point(15.32), lastLocationUpdateAt: new Date() });
     const booking = await db.getRepository(Booking).save({ tripId: trip.id, passengerId: passenger.id, numberOfSeats: 1,
       status: BookingStatus.ACCEPTED, pickedUp: true, paymentAmount: 10000, grossPaymentAmount: 10000,
       paymentStatus: BookingPaymentStatus.PENDING });
@@ -66,12 +82,15 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     // Routes are deterministic, payments/network are never invoked by this fixture.
     const bookings: BookingsService = Object.assign(Object.create(BookingsService.prototype), {
       dataSource: db, bookingRepository: db.getRepository(Booking), passengerTripInterruptionRepository: db.getRepository(PassengerTripInterruptionRequest),
-      previewPassengerInterruptionFare: jest.fn(async () => ({ ...calculateInterruptionFare(10000, 10000, 10000, 2000),
-        bookingId: booking.id, prepaidAmount: 0, isEstimate: true })),
+      calculateRouteDistanceMeters: jest.fn(async (_origin, destination) =>
+        destination.coordinates[0] === 15.4 ? 10000 : destination.coordinates[0] === 15.32 ? 2000 : 0),
       invalidateManualRideCaches: jest.fn(), invalidateBookingCaches: jest.fn(), notifyPassengerAboutPassengerInterruptionDecision: jest.fn(),
       settleDriverInterruptionFare: jest.fn(), findOne: id => db.getRepository(Booking).findOneByOrFail({ id }),
     });
-    const service = new DestinationRecoveryService(db, bookings);
+    jest.spyOn(bookings, 'preparePassengerInterruptionFare');
+    const quoteRepository = new DestinationExitQuoteRepository(db);
+    const previews = new DestinationExitQuotesService(bookings, quoteRepository);
+    const service = new DestinationRecoveryService(db, bookings, quoteRepository);
     const dto = { changeId: change.id, mode: 'passenger_exit' as const, coordinates: { latitude: -4.32, longitude: 15.3 },
       observedAt: new Date().toISOString(), safelyExited: true, confirmedPassengerAmount: 2000 };
     const readBooking = () => db.getRepository(Booking).findOneByOrFail({ id: booking.id });
@@ -80,8 +99,41 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       db.getRepository(TripRequest).create({ passengerId: passenger.id, departureLocation: 'Current point', arrivalLocation: 'New destination',
         departurePoint: point(), arrivalPoint: change.proposedDestinationPoint, departureDateMin: new Date(Date.now() + 30000),
         departureDateMax: new Date(Date.now() + 600000), immediateDispatch: true, numberOfSeats: 1 })));
-    return { service, bookings, booking, driver, passenger, trip, change, dto, readBooking, create };
+    const preview = () => previews.preview(booking.id, passenger.id, dto.coordinates);
+    if (withQuote) await preview();
+    return { service, bookings, booking, driver, passenger, trip, change, dto, readBooking, create, preview, previews };
   }
+
+  it('never persists an indicative stop as a binding exit, even after a rejected destination', async () => {
+    const f = await fixture(false);
+    const estimate = () => f.bookings.estimatePassengerStop(f.booking.id, f.passenger.id);
+    const quotes = () => db.getRepository(DestinationExitQuote).countBy({ bookingId: f.booking.id });
+    await db.getRepository(Trip).update(f.trip.id, { lastLocationUpdateAt: new Date(Date.now() - 19 * 3600000) });
+    // The waiting ledger owns this update:false column and writes all three amounts in SQL.
+    await db.query(`UPDATE bookings SET "paymentAmount"=10500, "grossPaymentAmount"=10500,
+      "waitingFeeAmount"=500 WHERE id=$1`, [f.booking.id]);
+    await db.getRepository(Booking).update(f.booking.id, {
+      passengerCurrentLocation: point(15.31), passengerLastLocationUpdateAt: new Date(Date.now() - 180000),
+    });
+    await expect(estimate()).resolves.toMatchObject({
+      estimateSource: 'range', minimumAmount: 2000, originalPassengerAmount: 10500,
+    });
+    await db.getRepository(Booking).update(f.booking.id, { passengerLastLocationUpdateAt: new Date() });
+    await expect(estimate()).resolves.toMatchObject({
+      estimateSource: 'passenger', passengerAmount: 2000, waitingFeeAmount: 500,
+    });
+    await expect(f.preview()).rejects.toMatchObject({ response: { code: 'INTERRUPTION_DRIVER_LOCATION_UNAVAILABLE' } });
+    await expect(f.service.choose(f.booking.id, f.passenger.id, f.dto)).rejects.toMatchObject({ status: 409 });
+    await db.getRepository(Trip).update(f.trip.id, { lastLocationUpdateAt: new Date() });
+    await expect(estimate()).resolves.toMatchObject({
+      estimateSource: 'driver', passengerAmount: 2500, minimumAmount: 2000,
+    });
+    expect(await quotes()).toBe(0);
+    expect(Number((await f.readBooking()).paymentAmount)).toBe(10500);
+    expect(f.bookings.settleDriverInterruptionFare).not.toHaveBeenCalled();
+    await expect(f.preview()).resolves.toMatchObject({ passengerAmount: 2500 });
+    expect(await quotes()).toBe(1);
+  });
 
   it('commits one safe exit, keeps the debt and excludes the old driver from exactly one replacement', async () => {
     const f = await fixture();
@@ -99,6 +151,154 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     expect(exclusions).toHaveLength(1); expect(exclusions[0].driverId).toBe(f.driver.id);
     const events = await db.query('SELECT * FROM notifications WHERE "eventKey" = $1', [`destination-recovery:${f.change.id}:passenger_exit`]);
     expect(events).toHaveLength(1);
+  });
+  it('returns a committed exit on retry even after the stored quote has expired', async () => {
+    const f = await fixture();
+    const firstRecoveryId = (await f.service.choose(f.booking.id, f.passenger.id, f.dto)).recoveryId;
+    await expireQuote(f.change.id);
+    const repeated = await f.service.choose(f.booking.id, f.passenger.id, f.dto);
+    expect(firstRecoveryId).not.toBeNull();
+    expect(repeated.recoveryId).toBe(firstRecoveryId);
+    expect(await db.getRepository(DestinationRecovery).countBy({ bookingId: f.booking.id })).toBe(1);
+    expect(Number((await f.readBooking()).paymentAmount)).toBe(2000);
+    const events = await db.query('SELECT id FROM notifications WHERE "eventKey" = $1', [`destination-recovery:${f.change.id}:passenger_exit`]);
+    expect(events).toHaveLength(1);
+    expect(f.bookings.settleDriverInterruptionFare).not.toHaveBeenCalled();
+  });
+  it('cannot buy a reduced fare by declaring the departure point, but can still exit with the server quote', async () => {
+    const f = await fixture();
+    await expect(f.service.choose(f.booking.id, f.passenger.id, { ...f.dto, confirmedPassengerAmount: 1500 }))
+      .rejects.toThrow('montant a changé');
+    expect(Number((await f.readBooking()).paymentAmount)).toBe(10000);
+    expect(await db.getRepository(DestinationRecovery).countBy({ bookingId: f.booking.id })).toBe(0);
+    const state = await f.service.choose(f.booking.id, f.passenger.id, f.dto);
+    expect(state.canSearch).toBe(true);
+    expect(Number((await f.readBooking()).paymentAmount)).toBe(2000);
+    expect(f.bookings.settleDriverInterruptionFare).not.toHaveBeenCalled();
+  });
+  it('keeps the displayed fare after the driver moves away, with no routing at confirmation', async () => {
+    const f = await fixture();
+    await db.getRepository(Trip).update(f.trip.id, { currentLocation: point(15.4), lastLocationUpdateAt: new Date() });
+    jest.mocked(f.bookings.preparePassengerInterruptionFare).mockClear();
+    await f.service.choose(f.booking.id, f.passenger.id, f.dto);
+    expect(Number((await f.readBooking()).paymentAmount)).toBe(2000);
+    expect(f.bookings.preparePassengerInterruptionFare).not.toHaveBeenCalled();
+    expect(f.bookings.settleDriverInterruptionFare).not.toHaveBeenCalled();
+  });
+  it('freezes the initial server point even if the driver moves during routing without SQL locks', async () => {
+    const f = await fixture(false);
+    const prepare = f.bookings.preparePassengerInterruptionFare.bind(f.bookings);
+    jest.mocked(f.bookings.preparePassengerInterruptionFare).mockImplementationOnce(async (...args) => {
+      const result = await prepare(...args);
+      await db.transaction(async manager => {
+        await manager.query("SET LOCAL lock_timeout = '500ms'");
+        await manager.update(Trip, f.trip.id, { currentLocation: point(15.4), lastLocationUpdateAt: new Date() });
+      });
+      return result;
+    });
+    expect((await f.preview()).passengerAmount).toBe(2000);
+    await f.service.choose(f.booking.id, f.passenger.id, f.dto);
+    expect(Number((await f.readBooking()).paymentAmount)).toBe(2000);
+  });
+  it('does not extend or replace a live quote through concurrent previews on two replicas', async () => {
+    const f = await fixture();
+    const before = await db.getRepository(DestinationExitQuote).findOneByOrFail({ changeId: f.change.id });
+    await db.getRepository(Trip).update(f.trip.id, { currentLocation: point(15.4), lastLocationUpdateAt: new Date() });
+    const other = new DestinationExitQuotesService(f.bookings, new DestinationExitQuoteRepository(db));
+    const [a, b] = await Promise.all([f.preview(), other.preview(f.booking.id, f.passenger.id, f.dto.coordinates)]);
+    expect(a.passengerAmount).toBe(2000); expect(b.passengerAmount).toBe(2000);
+    expect(await db.getRepository(DestinationExitQuote).findOneByOrFail({ changeId: f.change.id })).toEqual(before);
+  });
+  it.each(['missing', 'expired'])('refuses a %s quote instead of recomputing silently or completing the ride', async state => {
+    const f = await fixture(state !== 'missing');
+    if (state === 'expired') await expireQuote(f.change.id);
+    jest.mocked(f.bookings.preparePassengerInterruptionFare).mockClear();
+    await expect(f.service.choose(f.booking.id, f.passenger.id, f.dto)).rejects.toThrow('devis');
+    expect(await f.readBooking()).toMatchObject({ status: 'accepted', interruptionFareLocked: false });
+    expect(Number((await f.readBooking()).paymentAmount)).toBe(10000);
+    expect(f.bookings.preparePassengerInterruptionFare).not.toHaveBeenCalled();
+    expect(await db.getRepository(DestinationRecovery).countBy({ bookingId: f.booking.id })).toBe(0);
+  });
+  it('creates a new estimate after expiry but requires confirmation of that new amount', async () => {
+    const f = await fixture();
+    await expireQuote(f.change.id);
+    await db.getRepository(Trip).update(f.trip.id, { currentLocation: point(15.4), lastLocationUpdateAt: new Date() });
+    expect((await f.preview()).passengerAmount).toBe(10000);
+    await expect(f.service.choose(f.booking.id, f.passenger.id, f.dto)).rejects.toThrow('montant a changé');
+    await f.service.choose(f.booking.id, f.passenger.id, { ...f.dto, confirmedPassengerAmount: 10000 });
+    expect(Number((await f.readBooking()).paymentAmount)).toBe(10000);
+  });
+  it.each(['destination', 'waiting'])('rejects %s changes between preview and confirmation', async change => {
+    const f = await fixture();
+    if (change === 'destination') await db.getRepository(Trip).update(f.trip.id, { arrivalPoint: point(15.5, -4.5) });
+    else await db.query('UPDATE bookings SET "waitingFeeAmount" = 500 WHERE id = $1', [f.booking.id]);
+    await expect(f.service.choose(f.booking.id, f.passenger.id, f.dto)).rejects.toThrow('Actualisez');
+    expect((await f.readBooking()).status).toBe('accepted');
+    expect(Number((await f.readBooking()).paymentAmount)).toBe(10000);
+  });
+  it('keeps an ordinary preview free of recovery writes and refuses a preview for another passenger', async () => {
+    const f = await fixture(false);
+    await expect(f.previews.preview(f.booking.id, f.driver.id, f.dto.coordinates)).rejects.toThrow('Réservation');
+    await db.getRepository(BookingDestinationChange).delete(f.change.id);
+    expect((await f.preview()).passengerAmount).toBe(2000);
+    expect(await db.getRepository(DestinationExitQuote).countBy({ bookingId: f.booking.id })).toBe(0);
+    expect((await f.readBooking()).status).toBe('accepted');
+  });
+  it('does not persist a quote if routing took longer than its validity window', async () => {
+    const f = await fixture(false);
+    const prepare = f.bookings.preparePassengerInterruptionFare.bind(f.bookings);
+    let clock: jest.SpyInstance | undefined;
+    jest.mocked(f.bookings.preparePassengerInterruptionFare).mockImplementationOnce(async (...args) => {
+      const result = await prepare(...args);
+      clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 61000);
+      return result;
+    });
+    try { await expect(f.preview()).rejects.toThrow('devis a expiré'); }
+    finally { clock?.mockRestore(); }
+    expect(await db.getRepository(DestinationExitQuote).countBy({ changeId: f.change.id })).toBe(0);
+    expect(Number((await f.readBooking()).paymentAmount)).toBe(10000);
+  });
+  it.each(['missing', 'stale', 'future'])('keeps the original fare with %s driver tracking and still allows a stop request', async state => {
+    const f = await fixture(false);
+    await db.getRepository(Trip).update(f.trip.id, { lastLocationUpdateAt: state === 'missing' ? null :
+      new Date(Date.now() + (state === 'future' ? 60000 : -91000)) });
+    await expect(f.preview()).rejects.toThrow('Position du conducteur');
+    await expect(f.service.choose(f.booking.id, f.passenger.id, f.dto)).rejects.toThrow('devis');
+    expect(await db.getRepository(DestinationRecovery).countBy({ bookingId: f.booking.id })).toBe(0);
+    const stop = await f.service.choose(f.booking.id, f.passenger.id, { ...f.dto, mode: 'driver_stop' });
+    expect(stop.stopStatus).toBe('pending');
+    expect(await f.readBooking()).toMatchObject({ status: 'accepted', droppedOff: false });
+    expect(Number((await f.readBooking()).paymentAmount)).toBe(10000);
+    expect(f.bookings.settleDriverInterruptionFare).not.toHaveBeenCalled();
+  });
+  it.each(['destination', 'waiting'])('does not freeze a quote if %s changes during route calculation outside SQL locks', async change => {
+    const f = await fixture(false);
+    const prepare = f.bookings.preparePassengerInterruptionFare.bind(f.bookings);
+    jest.spyOn(f.bookings, 'preparePassengerInterruptionFare').mockImplementationOnce(async (...args) => {
+      const prepared = await prepare(...args);
+      // A separate transaction can update the row: routing held no trip/booking lock.
+      await db.transaction(async manager => {
+        await manager.query("SET LOCAL lock_timeout = '500ms'");
+        if (change === 'destination') await manager.update(Trip, f.trip.id, { arrivalPoint: point(15.5, -4.5) });
+        // Protected update:false column: simulate a concurrent authorized fee command in this disposable fixture only.
+        if (change === 'waiting') await manager.query('UPDATE bookings SET "waitingFeeAmount" = 500 WHERE id = $1', [f.booking.id]);
+      });
+      return prepared;
+    });
+    await expect(f.preview()).rejects.toThrow('Actualisez');
+    expect(await db.getRepository(DestinationExitQuote).countBy({ changeId: f.change.id })).toBe(0);
+    expect(await f.readBooking()).toMatchObject({ status: 'accepted', droppedOff: false, interruptionFareLocked: false });
+    expect(Number((await f.readBooking()).paymentAmount)).toBe(10000);
+    expect(await db.getRepository(DestinationRecovery).countBy({ bookingId: f.booking.id })).toBe(0);
+    expect(await db.getRepository(PassengerTripInterruptionRequest).countBy({ bookingId: f.booking.id })).toBe(0);
+    expect(await db.query('SELECT id FROM notifications WHERE "eventKey" = $1', [`destination-recovery:${f.change.id}:passenger_exit`])).toHaveLength(0);
+  });
+  it('driver confirmation uses recorded tracking too, not the passenger stop coordinates', async () => {
+    const f = await fixture();
+    await f.service.choose(f.booking.id, f.passenger.id, { ...f.dto, mode: 'driver_stop' });
+    await f.bookings.confirmPassengerTripInterruption(f.booking.id, f.driver.id);
+    expect(Number((await f.readBooking()).paymentAmount)).toBe(2000);
+    expect((await f.readBooking()).droppedOff).toBe(true);
   });
   it('normal stop waits for driver confirmation then payment, without paying automatically', async () => {
     const f = await fixture();
@@ -134,7 +334,7 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     expect((await f.create(state.recoveryId!)).id).toBeTruthy();
   });
   it.each([true, false])('can link an existing ordinary descent without rewriting it (paid: %s)', async paid => {
-    const f = await fixture();
+    const f = await fixture(false);
     await db.getRepository(Booking).update(f.booking.id, { status: BookingStatus.COMPLETED, droppedOff: true,
       paymentMode: 'cash', paymentStatus: BookingPaymentStatus.NOT_REQUIRED });
     if (paid) await db.query('UPDATE bookings SET "cashReceivedAt" = now() WHERE id = $1', [f.booking.id]);
@@ -146,7 +346,7 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     expect(first.amountDue).toBe(paid ? 0 : 10000); expect(await f.readBooking()).toEqual(before);
     expect(await db.getRepository(DestinationRecovery).countBy({ bookingId: f.booking.id })).toBe(1);
     expect(await db.getRepository(PassengerTripInterruptionRequest).countBy({ bookingId: f.booking.id })).toBe(0);
-    expect(f.bookings.previewPassengerInterruptionFare).not.toHaveBeenCalled();
+    expect(f.bookings.preparePassengerInterruptionFare).not.toHaveBeenCalled();
     expect(f.bookings.settleDriverInterruptionFare).not.toHaveBeenCalled();
     expect(await db.query('SELECT id FROM notifications WHERE "eventKey" = $1', [`destination-recovery:${f.change.id}:driver_stop`])).toHaveLength(0);
     if (paid) {

@@ -349,7 +349,7 @@ describe('UsersService OTP routes', () => {
     });
   });
 
-  it('invalidates ownership proof when a verified account changes phone', async () => {
+  it('refuses a phone replacement from a profile session and never writes a stale identity', async () => {
     const user = {
       id: 'user-1',
       phone: '+243891234567',
@@ -374,22 +374,19 @@ describe('UsersService OTP routes', () => {
       enrichUserWithPresignedUrls: jest.fn().mockResolvedValue(user),
     } as unknown as UsersService;
 
-    await UsersService.prototype.updateProfile.call(service, user.id, {
+    await expect(UsersService.prototype.updateProfile.call(service, user.id, {
       phone: '+243899999999',
-    });
-    expect(update).toHaveBeenCalledWith(
-      user.id,
-      expect.objectContaining({
-        phone: '+243899999999',
-        isPhoneVerified: false,
-      }),
-    );
+    })).rejects.toMatchObject({ response: { code: 'PHONE_CHANGE_REQUIRES_SUPPORT' } });
+    expect(update).not.toHaveBeenCalled();
+    expect(user.phone).toBe('+243891234567');
+    expect(user.isPhoneVerified).toBe(true);
 
     update.mockClear();
     await UsersService.prototype.updateProfile.call(service, user.id, {
-      phone: '+243899999999',
+      phone: '0891234567',
     });
     const unchangedPhoneUpdate: unknown = update.mock.calls[0][1];
     expect(unchangedPhoneUpdate).not.toHaveProperty('isPhoneVerified');
+    expect(unchangedPhoneUpdate).not.toHaveProperty('phone');
   });
 });

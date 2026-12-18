@@ -55,6 +55,10 @@ export class Trip {
   @Column({ type: 'uuid', nullable: true, select: false, update: false })
   ongoingExpiryLease: string | null;
 
+  // A pause or resume starts a new expiry window without changing the initial departure.
+  @Column({ type: 'timestamp', nullable: true, select: false })
+  ongoingExpiryAnchorAt: Date | null;
+
   @Column({ type: 'text', array: true, default: () => "ARRAY['electronic','points','cash']" })
   acceptedPaymentModes: TripPaymentMode[];
 

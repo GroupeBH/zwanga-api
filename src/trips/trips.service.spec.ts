@@ -525,6 +525,7 @@ describe('TripsService trip deletion rules', () => {
     save: jest.Mock;
     update: jest.Mock;
     remove: jest.Mock;
+    manager?: any;
   };
   let bookingRepository: { update: jest.Mock; delete: jest.Mock };
   let cacheService: { del: jest.Mock };
@@ -543,6 +544,16 @@ describe('TripsService trip deletion rules', () => {
     cacheService = {
       del: jest.fn().mockResolvedValue(undefined),
     };
+    const bookingQuery = {
+      select: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(), orderBy: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getMany: jest.fn(async () => (await tripRepository.findOne({}))?.bookings ?? []),
+    };
+    tripRepository.manager = { transaction: jest.fn(async (_isolation, work) => work({
+      query: jest.fn().mockResolvedValue([{ blocked: false }]),
+      getRepository: (entity) => entity === Trip ? tripRepository : { createQueryBuilder: () => bookingQuery },
+    })) };
     service = new TripsService(
       tripRepository as any,
       {} as any,
@@ -619,7 +630,10 @@ describe('TripsService trip deletion rules', () => {
     );
 
     expect(trip.status).toBe(TripStatus.PENDING);
-    expect(tripRepository.save).toHaveBeenCalledWith(trip);
+    expect(tripRepository.update).toHaveBeenCalledWith(
+      { id: trip.id, driverId: trip.driverId }, { status: TripStatus.PENDING, ongoingExpiryAnchorAt: expect.any(Date) },
+    );
+    expect(tripRepository.save).not.toHaveBeenCalled();
   });
 
   it('blocks driver cancellation of a linked request trip', async () => {
@@ -643,7 +657,7 @@ describe('TripsService trip deletion rules', () => {
     expect(tripRepository.save).not.toHaveBeenCalled();
   });
 
-  it('cancels an accepted booking without pickup and deletes the trip', async () => {
+  it('refuses deletion of an active trip even without pickup', async () => {
     const trip = {
       id: 'trip-2',
       driverId: 'driver-1',
@@ -663,16 +677,10 @@ describe('TripsService trip deletion rules', () => {
 
     tripRepository.findOne.mockResolvedValue(trip);
 
-    await expect(service.remove('trip-2', 'driver-1')).resolves.toBeUndefined();
-    expect(bookingRepository.update).toHaveBeenCalledWith(
-      ['booking-accepted'],
-      expect.objectContaining({
-        status: BookingStatus.CANCELLED,
-        cancelledAt: expect.any(Date),
-      }),
-    );
-    expect(bookingRepository.delete).toHaveBeenCalledWith({ tripId: 'trip-2' });
-    expect(tripRepository.remove).toHaveBeenCalledWith(trip);
+    await expect(service.remove('trip-2', 'driver-1')).rejects.toBeInstanceOf(BadRequestException);
+    expect(bookingRepository.update).not.toHaveBeenCalled();
+    expect(bookingRepository.delete).not.toHaveBeenCalled();
+    expect(tripRepository.remove).not.toHaveBeenCalled();
   });
 
   it('blocks deletion while a passenger is on board', async () => {
@@ -703,7 +711,7 @@ describe('TripsService trip deletion rules', () => {
     expect(tripRepository.remove).not.toHaveBeenCalled();
   });
 
-  it('allows deletion after the passenger has been dropped off', async () => {
+  it('preserves history after the passenger has been dropped off', async () => {
     const trip = {
       id: 'trip-4',
       driverId: 'driver-1',
@@ -723,13 +731,13 @@ describe('TripsService trip deletion rules', () => {
 
     tripRepository.findOne.mockResolvedValue(trip);
 
-    await expect(service.remove('trip-4', 'driver-1')).resolves.toBeUndefined();
+    await expect(service.remove('trip-4', 'driver-1')).rejects.toBeInstanceOf(BadRequestException);
     expect(bookingRepository.update).not.toHaveBeenCalled();
-    expect(bookingRepository.delete).toHaveBeenCalledWith({ tripId: 'trip-4' });
-    expect(tripRepository.remove).toHaveBeenCalledWith(trip);
+    expect(bookingRepository.delete).not.toHaveBeenCalled();
+    expect(tripRepository.remove).not.toHaveBeenCalled();
   });
 
-  it('allows deletion when dropoff is recorded only by its timestamp', async () => {
+  it('preserves history when dropoff is recorded only by its timestamp', async () => {
     const trip = {
       id: 'trip-dropoff-timestamp',
       driverId: 'driver-1',
@@ -753,15 +761,13 @@ describe('TripsService trip deletion rules', () => {
 
     await expect(
       service.remove('trip-dropoff-timestamp', 'driver-1'),
-    ).resolves.toBeUndefined();
+    ).rejects.toBeInstanceOf(BadRequestException);
     expect(bookingRepository.update).not.toHaveBeenCalled();
-    expect(bookingRepository.delete).toHaveBeenCalledWith({
-      tripId: 'trip-dropoff-timestamp',
-    });
-    expect(tripRepository.remove).toHaveBeenCalledWith(trip);
+    expect(bookingRepository.delete).not.toHaveBeenCalled();
+    expect(tripRepository.remove).not.toHaveBeenCalled();
   });
 
-  it('allows deletion for a completed booking with legacy dropoff flags', async () => {
+  it('preserves completed bookings even with legacy dropoff flags', async () => {
     const trip = {
       id: 'trip-5',
       driverId: 'driver-1',
@@ -781,10 +787,10 @@ describe('TripsService trip deletion rules', () => {
 
     tripRepository.findOne.mockResolvedValue(trip);
 
-    await expect(service.remove('trip-5', 'driver-1')).resolves.toBeUndefined();
+    await expect(service.remove('trip-5', 'driver-1')).rejects.toBeInstanceOf(BadRequestException);
     expect(bookingRepository.update).not.toHaveBeenCalled();
-    expect(bookingRepository.delete).toHaveBeenCalledWith({ tripId: 'trip-5' });
-    expect(tripRepository.remove).toHaveBeenCalledWith(trip);
+    expect(bookingRepository.delete).not.toHaveBeenCalled();
+    expect(tripRepository.remove).not.toHaveBeenCalled();
   });
 
   it('blocks completion while an accepted passenger has not been dropped off', async () => {
@@ -1085,10 +1091,11 @@ describe('TripsService interruption confirmation', () => {
     service.notifyPassengersAboutDriverInterruptionCompleted = jest.fn();
     service.invalidateDriverInterruptionCaches = jest.fn();
     service.findOne = jest.fn().mockResolvedValue(request.trip);
-    service.bookingsService = { completeBookingByTripInterruption: jest.fn() };
+    service.bookingsService = { applyDriverInterruptionFare: jest.fn(), settleDriverInterruptionFare: jest.fn() };
     await service.confirmDriverTripInterruption('trip', 'passenger', { bookingId: 'booking' });
     expect(workflow.respond).toHaveBeenCalledWith('trip', 'passenger', 'booking', true);
     expect(service.notifyPassengersAboutDriverInterruptionCompleted).toHaveBeenCalledWith(request.trip, request);
-    expect(service.bookingsService.completeBookingByTripInterruption).not.toHaveBeenCalled();
+    expect(service.bookingsService.applyDriverInterruptionFare).not.toHaveBeenCalled();
+    expect(service.bookingsService.settleDriverInterruptionFare).not.toHaveBeenCalled();
   });
 });

@@ -30,6 +30,7 @@ import {
   PaymentStatus,
 } from '../payments/entities/payment-transaction.entity';
 import { PaymentReconciliationService } from '../payments/payment-reconciliation.service';
+import { PaymentReconciliationReview1780000167000 } from './migrations/1780000167000-PaymentReconciliationReview';
 import { PaymentsService } from '../payments/payments.service';
 import { PaymentSettlementRegistry } from '../payments/payment-settlement.registry';
 import { commitFlexPayDepositState } from '../payments/flexpay-deposit-state';
@@ -67,6 +68,7 @@ const bin = process.env.FINANCIAL_RECOVERY_TEST_POSTGRES_BIN ?? process.env.PAYO
         await runner.startTransaction();
         await new ReconcileFlexPayDeposits1780000067000().up(runner);
         await new FinancialRecovery1780000083000().up(runner);
+        await new PaymentReconciliationReview1780000167000().up(runner);
         await runner.commitTransaction();
       } catch (error) {
         await runner.rollbackTransaction();

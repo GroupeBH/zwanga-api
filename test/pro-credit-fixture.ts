@@ -8,6 +8,7 @@ import { ZwangaProFoundations1780000137000 } from '../src/database/migrations/17
 import { ZwangaProSettlements1780000138000 } from '../src/database/migrations/1780000138000-ZwangaProSettlements';
 import { ZwangaProOperations1780000139000 } from '../src/database/migrations/1780000139000-ZwangaProOperations';
 import { ServiceCommerce1780000140000 } from '../src/database/migrations/1780000140000-ServiceCommerce';
+import { CreditRefundReviews1780000168000 } from '../src/database/migrations/1780000168000-CreditRefundReviews';
 
 export async function proFixture(db: DataSource) {
   await db.query(`CREATE EXTENSION "uuid-ossp";
@@ -35,6 +36,7 @@ export async function proFixture(db: DataSource) {
     ZwangaProSettlements1780000138000,
     ZwangaProOperations1780000139000,
     ServiceCommerce1780000140000,
+    CreditRefundReviews1780000168000,
   ]) {
     await db.transaction((m) => new Migration().up(m.queryRunner!));
   }

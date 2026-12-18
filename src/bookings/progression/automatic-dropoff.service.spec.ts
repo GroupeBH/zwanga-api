@@ -12,6 +12,8 @@ function fixture() {
     pickedUp: true,
     pickedUpAt: new Date(now.getTime() - 60_000),
     droppedOff: false,
+    passengerCurrentLocation: { type: 'Point', coordinates: [15, -4] },
+    passengerLastLocationUpdateAt: now,
     trip: {
       status: TripStatus.ACTIVE,
       currentLocation: { type: 'Point', coordinates: [15, -4] },
@@ -46,7 +48,7 @@ function fixture() {
 }
 
 describe('automatic dropoff use case', () => {
-  it('confirms direct GPS arrival without passenger GPS, with effects only after the write', async () => {
+  it('confirms concordant GPS arrival, with effects only after the write', async () => {
     const h = fixture();
     let release!: (value: boolean) => void;
     h.repository.confirmDropoff.mockImplementationOnce(
@@ -125,6 +127,9 @@ describe('automatic dropoff use case', () => {
     'inactive',
     'alreadyDropped',
     'staleDriver',
+    'missingPassenger',
+    'distantPassenger',
+    'stalePassenger',
   ] as const)('does not complete for %s', async (reason) => {
     const h = fixture();
     if (reason === 'notBoarded') {
@@ -136,6 +141,9 @@ describe('automatic dropoff use case', () => {
     if (reason === 'alreadyDropped') h.booking.droppedOff = true;
     if (reason === 'staleDriver')
       h.booking.trip.lastLocationUpdateAt = new Date(0);
+    if (reason === 'missingPassenger') h.booking.passengerCurrentLocation = null;
+    if (reason === 'distantPassenger') h.booking.passengerCurrentLocation = { type: 'Point', coordinates: [15.1, -4] };
+    if (reason === 'stalePassenger') h.booking.passengerLastLocationUpdateAt = new Date(0);
     expect(
       await h.service.tryConfirmAutomaticDropoff(h.booking, h.effects),
     ).toBeNull();

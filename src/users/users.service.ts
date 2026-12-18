@@ -9,7 +9,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, DeepPartial, Not, In, DataSource } from 'typeorm';
+import { Repository, Not, In, DataSource } from 'typeorm';
 import type { Point } from 'typeorm';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
@@ -41,12 +41,11 @@ import { Message } from '../chat/entities/message.entity';
 import { Rating } from '../ratings/entities/rating.entity';
 import { Vehicle } from '../vehicles/entities/vehicle.entity';
 import { FileUploadService } from '../common/services/file-upload.service';
-import { KycValidationService } from '../common/services/kyc-validation.service';
 import { OtpService } from '../otp/otp.service';
 import { Express } from 'express';
 import { UserRole } from './entities/user.entity';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
-import { assertSelfServiceUserRole, isAdminRole } from './user-role.policy';
+import { assertSelfServiceUserRole, isBackOfficeRole } from './user-role.policy';
 import { activateRequestedDriver } from './driver-activation';
 import { resolveDriverCategory } from './driver-category';
 import { accountReservesPhone } from './registration-phone.policy';
@@ -86,7 +85,6 @@ export class UsersService {
     @InjectRepository(Vehicle)
     private vehicleRepository: Repository<Vehicle>,
     private fileUploadService: FileUploadService,
-    private kycValidationService: KycValidationService,
     private otpService: OtpService,
     private subscriptionsService: SubscriptionsService,
     private readonly dataSource: DataSource,
@@ -328,7 +326,7 @@ export class UsersService {
 
     const categoryChanges = updateProfileDto.driverCategory === undefined ? {} : {
       driverCategory: resolveDriverCategory(updateProfileDto.driverCategory,
-        !isAdminRole(user.role) && (user.role === UserRole.DRIVER || user.isDriver ||
+        !isBackOfficeRole(user.role) && (user.role === UserRole.DRIVER || user.isDriver ||
           Boolean(user.driverOnboardingRequestedAt) || updateProfileDto.role === UserRole.DRIVER)),
     };
 
@@ -342,7 +340,7 @@ export class UsersService {
           'Le rôle ne peut pas être modifié dans les informations du profil.',
         );
       }
-      if (isAdminRole(user.role))
+      if (isBackOfficeRole(user.role))
         throw new BadRequestException(
           'Le rôle de ce compte ne peut pas être modifié ici.',
         );
@@ -354,7 +352,7 @@ export class UsersService {
       // identifier, especially while a historical collision awaits review.
       let previousIdentity: string | null = null;
       try { if (user.phone) previousIdentity = canonicalAccountPhone(user.phone); }
-      catch { /* A malformed legacy phone can still be replaced by a valid one. */ }
+      catch { /* A malformed legacy identity must also be reviewed by support. */ }
       if (previousIdentity === updateProfileDto.phone) updateProfileDto.phone = user.phone;
     }
     const phoneChanged =
@@ -362,20 +360,14 @@ export class UsersService {
     if (phoneChanged) {
       // The registered number is the financial second factor. A stolen session
       // must not be able to redirect that factor through ordinary profile edit.
-      if (isAdminRole(user.role)) throw new ForbiddenException({
+      if (isBackOfficeRole(user.role)) throw new ForbiddenException({
         code: 'ADMIN_PHONE_CHANGE_REQUIRES_SUPPORT',
         message: 'Le numéro de sécurité administrateur ne peut pas être modifié depuis le profil. Contactez le responsable de sécurité.',
       });
-      const existingUser = await this.userRepository.findOne({
-        where: { phone: accountPhoneWhere(updateProfileDto.phone!, false) },
+      throw new ForbiddenException({
+        code: 'PHONE_CHANGE_REQUIRES_SUPPORT',
+        message: 'Le numéro de connexion ne peut pas être remplacé depuis le profil. Contactez le support pour un changement sécurisé.',
       });
-
-      if (existingUser && existingUser.id !== user.id) {
-        this.logger.warn(
-          'Profile update failed: phone identity already exists',
-        );
-        throw new BadRequestException('Ce numéro de téléphone existe déjà');
-      }
     }
 
     const previousProfilePicture = user.profilePicture;
@@ -428,18 +420,14 @@ export class UsersService {
       }
     }
 
-    if (updateProfileDto.phone) {
-      user.phone = updateProfileDto.phone;
-    }
-
     // A profile write must not restore a stale role after concurrent activation.
     const profileChanges = {
       ...categoryChanges,
       firstName: user.firstName,
       lastName: user.lastName,
       gender: user.gender,
-      phone: user.phone,
-      ...(phoneChanged ? { isPhoneVerified: false } : {}),
+      // A regular profile save must never restore a stale phone/ownership flag,
+      // including when the client resends its unchanged phone for compatibility.
       profilePicture: user.profilePicture,
     };
     if (updateProfileDto.role === UserRole.DRIVER) {
@@ -485,7 +473,15 @@ export class UsersService {
       selfie?: Express.Multer.File[];
     },
   ): Promise<KycDocument> {
-    this.logger.log(`Uploading KYC documents for user: ${userId}`);
+    const provider = this.configService.get<string>('KYC_PROVIDER')?.trim().toLowerCase();
+    if (provider === 'aws' || provider === 'didit' ||
+        this.configService.get('AWS_KYC_ENABLED') === 'true' ||
+        this.configService.get('DIDIT_KYC_ENABLED') === 'true') {
+      throw new BadRequestException({
+        code: 'KYC_APP_UPDATE_REQUIRED',
+        message: 'Utilisez le parcours de vérification d’identité de l’application à jour.',
+      });
+    }
 
     // 1. User Existence Check (Fail Fast)
     const user = await this.userRepository.findOne({ where: { id: userId } });
@@ -510,10 +506,6 @@ export class UsersService {
           'ÉCHEC : Vous avez déjà un document KYC en attente de vérification. Veuillez patienter pendant que nous examinons votre demande.',
         );
       }
-      // If REJECTED, we continue: the new document will replace/update the old one
-      this.logger.log(
-        `[KYC Upload] Previous KYC was REJECTED, allowing new submission`,
-      );
     }
 
     // 3. File Presence Check
@@ -539,305 +531,57 @@ export class UsersService {
       );
     }
 
-    // 4. S3 File Upload (External execution, before the transaction starts)
-    const uploadedCniFrontUrls = await Promise.all(
-      cniFrontFiles.map((file) => this.fileUploadService.saveFile(file, 'kyc')),
-    );
-    const cniFrontUrls = uploadedCniFrontUrls.filter((url): url is string =>
-      Boolean(url),
-    );
-    const [cniBackUrl, selfieUrl] = await Promise.all([
-      cniBackFile
-        ? this.fileUploadService.saveFile(cniBackFile, 'kyc')
-        : Promise.resolve(null),
-      this.fileUploadService.saveFile(selfieFile, 'kyc'),
-    ]);
+    // Legacy uploads are evidence for human review only. Facial similarity is not proof of identity.
+    const uploaded: string[] = [];
+    const store = async (file: Express.Multer.File) => {
+      const key = await this.fileUploadService.saveFile(file, 'kyc');
+      if (!key) throw new BadRequestException('Document KYC non enregistré.');
+      uploaded.push(key);
+      return key;
+    };
 
-    // Keep first CNI front URL for backward compatibility
-    const cniFrontUrl = cniFrontUrls[0] ?? null;
-
-    // 5. KYC Validation (with error handling)
-    let kycStatus = KycStatus.PENDING;
-    let rejectionReason: string | null = null;
-    let isApprovalConfirmed = false;
-
-    // Only perform KYC validation if AWS Rekognition is enabled
-    const kycValidationEnabled =
-      this.configService.get<string>('AWS_REKOGNITION_KYC_ENABLED') === 'true' &&
-      this.configService.get<string>('AWS_KYC_ENABLED') !== 'true';
-
-    this.logger.log(`[KYC Upload] ========================================`);
-    this.logger.log(`[KYC Upload] Processing KYC upload for user: ${userId}`);
-    this.logger.log(
-      `[KYC Upload] KYC validation enabled: ${kycValidationEnabled}`,
-    );
-    this.logger.log(
-      `[KYC Upload] CNI front files: ${cniFrontFiles.length} photo(s)`,
-    );
-    cniFrontFiles.forEach((file, idx) => {
-      this.logger.log(
-        `[KYC Upload]   - CNI front ${idx + 1}: ${file.originalname} (${file.size} bytes)`,
-      );
-    });
-    this.logger.log(
-      `[KYC Upload] Selfie file: ${selfieFile.originalname} (${selfieFile.size} bytes)`,
-    );
-
-    if (kycValidationEnabled && cniFrontFiles.length > 0) {
-      try {
-        this.logger.log(
-          `[KYC Upload] Starting AI validation for user: ${userId}`,
-        );
-        const cniFrontBuffers = cniFrontFiles.map((file) => file.buffer);
-        const validationResult = await this.kycValidationService.validateKyc(
-          cniFrontBuffers,
-          selfieFile.buffer,
-        );
-
-        this.logger.log(`[KYC Upload] Validation result received:`);
-        this.logger.log(`[KYC Upload]   - Valid: ${validationResult.isValid}`);
-        this.logger.log(
-          `[KYC Upload]   - Face match: ${validationResult.faceMatch.matched} (similarity: ${validationResult.faceMatch.similarity.toFixed(2)}%)`,
-        );
-        this.logger.log(
-          `[KYC Upload]   - CNI face detected: ${validationResult.faceDetection.cniFront}`,
-        );
-        this.logger.log(
-          `[KYC Upload]   - Selfie face detected: ${validationResult.faceDetection.selfie}`,
-        );
-        if (validationResult.reason) {
-          this.logger.log(
-            `[KYC Upload]   - Reason: ${validationResult.reason}`,
-          );
-        }
-
-        if (validationResult.isValid) {
-          kycStatus = KycStatus.APPROVED;
-          isApprovalConfirmed = true;
-          this.logger.log(
-            `[KYC Upload] ✅ KYC validation SUCCESSFUL for user: ${userId} - Status set to APPROVED`,
-          );
-        } else {
-          kycStatus = KycStatus.REJECTED;
-          // Construire un message d'erreur détaillé avec toutes les informations
-          let detailedReason =
-            validationResult.reason || 'ÉCHEC : Validation KYC échouée';
-
-          // Ajouter les détails techniques si disponibles
-          if (validationResult.details) {
-            const details = validationResult.details;
-            detailedReason += '\n\nDétails techniques :';
-
-            if (details.issue) {
-              detailedReason += `\n- Problème identifié : ${details.issue}`;
-            }
-
-            if (details.cniFrontFaces !== undefined) {
-              detailedReason += `\n- Visages détectés sur CNI : ${details.cniFrontFaces}`;
-            }
-
-            if (details.selfieFaces !== undefined) {
-              detailedReason += `\n- Visages détectés sur selfie : ${details.selfieFaces}`;
-            }
-
-            if (details.similarityScore !== undefined) {
-              detailedReason += `\n- Score de similarité : ${details.similarityScore.toFixed(1)}% (minimum requis : ${details.minRequiredSimilarity || this.configService.get<string>('AWS_REKOGNITION_KYC_MIN_SIMILARITY') || '40'}%)`;
-            }
-
-            if (
-              details.cniQuality !== undefined ||
-              details.selfieQuality !== undefined
-            ) {
-              detailedReason += '\n- Qualité des images :';
-              if (details.cniQuality !== undefined) {
-                if (Array.isArray(details.cniQuality)) {
-                  detailedReason += `\n  • CNI : ${details.cniQuality.map((q) => q.toFixed(1)).join('%, ')}%`;
-                } else {
-                  detailedReason += `\n  • CNI : ${details.cniQuality.toFixed(1)}%`;
-                }
-              }
-              if (details.selfieQuality !== undefined) {
-                detailedReason += `\n  • Selfie : ${details.selfieQuality.toFixed(1)}%`;
-              }
-              if (details.minRequiredQuality !== undefined) {
-                detailedReason += `\n  • Minimum requis : ${details.minRequiredQuality}%`;
-              }
-            }
-
-            if (details.recommendation) {
-              detailedReason += `\n\n💡 Recommandation : ${details.recommendation}`;
-            }
-          }
-
-          rejectionReason = detailedReason;
-          this.logger.warn(
-            `[KYC Upload] ❌ KYC validation FAILED for user: ${userId}`,
-          );
-          this.logger.warn(`[KYC Upload] Reason: ${validationResult.reason}`);
-          if (validationResult.details?.issue) {
-            this.logger.warn(
-              `[KYC Upload] Issue type: ${validationResult.details.issue}`,
-            );
-          }
-          this.logger.warn(`[KYC Upload] Status set to REJECTED`);
-        }
-      } catch (error: any) {
-        this.logger.error(
-          `[KYC Upload] ❌ KYC validation ERROR for user: ${userId}:`,
-        );
-        this.logger.error(`[KYC Upload] Error message: ${error.message}`);
-        this.logger.error(`[KYC Upload] Error stack: ${error.stack}`);
-
-        // En cas d'erreur technique du service IA, mettre le statut à PENDING pour validation manuelle
-        kycStatus = KycStatus.PENDING;
-
-        // Construire un message clair pour l'utilisateur
-        const errorMessage = error.message || 'Erreur inconnue';
-        rejectionReason = `VALIDATION MANUELLE REQUISE : Le service de validation automatique n'est pas disponible actuellement.\n\nVotre demande sera examinée manuellement par notre équipe dans les plus brefs délais.\n\nRaison technique : ${errorMessage}`;
-
-        this.logger.warn(
-          `[KYC Upload] ⚠️ KYC validation service unavailable - Status set to PENDING for manual review`,
-        );
-        this.logger.warn(
-          `[KYC Upload] User will be notified that manual review is required`,
-        );
-      }
-    } else if (kycValidationEnabled) {
-      rejectionReason = `VALIDATION MANUELLE REQUISE : Le recto de la carte d'identité n'a pas été fourni. La validation automatique ne peut pas comparer le document au selfie.`;
-      this.logger.warn(
-        `[KYC Upload] ⚠️ KYC validation skipped because cniFront was not provided`,
-      );
-      this.logger.warn(
-        `[KYC Upload] Action: Keeping status as PENDING for manual review`,
-      );
-      kycStatus = KycStatus.PENDING;
-    } else {
-      const kycEnabledConfig = this.configService.get<string>(
-        'AWS_REKOGNITION_KYC_ENABLED',
-      );
-
-      this.logger.warn(`[KYC Upload] ⚠️ KYC validation is DISABLED`);
-      this.logger.warn(
-        `[KYC Upload] Reason: AWS_REKOGNITION_KYC_ENABLED="${kycEnabledConfig || 'NOT SET'}" (must be "true" to enable)`,
-      );
-      this.logger.warn(
-        `[KYC Upload] Action: Keeping status as PENDING for manual review`,
-      );
-      this.logger.warn(
-        `[KYC Upload] To enable AI validation, set AWS_REKOGNITION_KYC_ENABLED=true and grant Rekognition permissions to the ECS task role`,
-      );
-
-      // When KYC validation is disabled, keep status as PENDING for manual review
-      kycStatus = KycStatus.PENDING;
-    }
-
-    this.logger.log(`[KYC Upload] Final KYC status: ${kycStatus}`);
-    this.logger.log(`[KYC Upload] ========================================`);
-
-    // 6. Start Database Transaction (Atomicity)
-    // This is crucial to link the KYC save and the user status update.
-    const queryRunner = this.dataSource.createQueryRunner();
-    await queryRunner.connect();
-    await queryRunner.startTransaction();
-
+    let saved: KycDocument;
+    let commitPending = false;
     try {
-      // Prepare the KYC document (TypeORM FIX: Pass the 'user' object)
-      const lockedUser = await queryRunner.manager.getRepository(User).findOne({
-        where: { id: userId },
-        lock: { mode: 'pessimistic_write' },
+      const cniFrontUrls: string[] = [];
+      for (const file of cniFrontFiles) cniFrontUrls.push(await store(file));
+      const cniBackUrl = cniBackFile ? await store(cniBackFile) : null;
+      const selfieUrl = await store(selfieFile);
+
+      saved = await this.dataSource.transaction(async manager => {
+        const lockedUser = await manager.getRepository(User).findOne({
+          where: { id: userId }, lock: { mode: 'pessimistic_write' },
+        });
+        if (!lockedUser) throw new NotFoundException('Utilisateur introuvable');
+        const documents = manager.getRepository(KycDocument);
+        const latest = await documents.findOne({ where: { userId }, order: LATEST_IDENTITY_ORDER });
+        if (latest?.id !== existingKyc?.id || (latest && latest.status !== KycStatus.REJECTED)) {
+          throw new BadRequestException('Votre dossier a changé. Actualisez votre statut KYC.');
+        }
+
+        // Never overwrite an earlier decision or reuse its provider session and reviewer.
+        const row = await documents.save(documents.create({
+          userId, provider: KycProvider.LEGACY, status: KycStatus.PENDING,
+          cniFrontUrl: cniFrontUrls[0], cniFrontUrls, cniBackUrl, selfieUrl,
+          documentNumber: uploadKycDto.documentNumber,
+        }));
+        commitPending = true;
+        return row;
       });
-      if (!lockedUser) throw new NotFoundException('Utilisateur introuvable');
-      // Serialize with AWS/Didit/admin. An old mobile upload must never replace
-      // a newer dossier after its long-running uploads/analysis complete.
-      const latestKyc = await queryRunner.manager.getRepository(KycDocument).findOne({
-        where: { userId }, order: LATEST_IDENTITY_ORDER,
-      });
-      if (latestKyc && (latestKyc.status !== KycStatus.REJECTED || latestKyc.id !== existingKyc?.id))
-        throw new BadRequestException('Votre dossier a changé. Actualisez votre statut KYC.');
-      let kycDocument = existingKyc
-        && existingKyc.provider !== KycProvider.AWS
-        ? this.kycDocumentRepository.merge(existingKyc, {})
-        : this.kycDocumentRepository.create({
-            userId, // <-- TypeORM BUG FIX: Pass the user object
-            cniFrontUrl,
-            cniFrontUrls, // Store array of CNI front URLs
-            cniBackUrl,
-            selfieUrl,
-            status: kycStatus,
-            rejectionReason,
-            documentNumber: uploadKycDto.documentNumber,
-          });
-
-      kycDocument = queryRunner.manager.merge(KycDocument, kycDocument, {
-        provider: KycProvider.LEGACY,
-        user: user, // <-- TypeORM BUG FIX: Pass the user object
-        cniFrontUrl,
-        cniFrontUrls, // Store array of CNI front URLs
-        cniBackUrl,
-        selfieUrl,
-        status: kycStatus,
-        rejectionReason,
-        documentNumber: uploadKycDto.documentNumber,
-      } as DeepPartial<KycDocument>);
-
-      const savedKyc = await queryRunner.manager.save(kycDocument);
-
-      // Update user status ONLY if approval is confirmed
-      if (
-        isApprovalConfirmed &&
-        lockedUser.isActive &&
-        ![UserStatus.SUSPENDED, UserStatus.INACTIVE].includes(lockedUser.status)
-      ) {
-        await queryRunner.manager
-          .getRepository(User)
-          .update(userId, { status: UserStatus.ACTIVE });
-        this.logger.log(
-          `User ${userId} status updated to ACTIVE after KYC approval`,
-        );
+    } catch (error) {
+      // On a lost COMMIT reply the evidence might already be referenced.
+      if (!commitPending) {
+        const cleanup = await Promise.allSettled(uploaded.map(key => this.fileUploadService.deleteFile(key)));
+        if (cleanup.some(result => result.status === 'rejected')) {
+          this.logger.warn('Nettoyage incomplet des pièces KYC non enregistrées.');
+        }
+      } else {
+        this.logger.warn('Confirmation de transaction KYC manquante. Vérifier les pièces enregistrées.');
       }
-
-      await activateRequestedDriver(queryRunner.manager, userId);
-
-      await queryRunner.commitTransaction();
-
-      this.logger.log(
-        `KYC documents uploaded successfully for user: ${userId} (Status: ${kycStatus})`,
-      );
-
-      // Convert S3 keys to presigned URLs
-      return await this.enrichKycWithPresignedUrls(savedKyc);
-    } catch (error: any) {
-      await queryRunner.rollbackTransaction();
-      this.logger.error(`Transaction failed for user ${userId}`, error.stack);
-
-      // 7. NEW: S3 File Cleanup Process 🗑️
-      try {
-        this.logger.warn(
-          `Transaction failed. Starting cleanup for S3 files for user: ${userId}`,
-        );
-
-        // Parallel deletion of all uploaded files
-        await Promise.all([
-          ...cniFrontUrls.map((url) => this.fileUploadService.deleteFile(url)),
-          ...(cniBackUrl
-            ? [this.fileUploadService.deleteFile(cniBackUrl)]
-            : []),
-          this.fileUploadService.deleteFile(selfieUrl),
-        ]);
-
-        this.logger.log(`S3 files cleaned up successfully for user: ${userId}`);
-      } catch (cleanupError: any) {
-        // If cleanup fails, we log the error but still throw the original transaction error.
-        this.logger.error(
-          `FATAL: Failed to clean up S3 files after transaction rollback. Orphaned files remaining.`,
-          cleanupError.stack,
-        );
-      }
-
-      throw error; // Throw the original transaction error
-    } finally {
-      await queryRunner.release();
+      throw error;
     }
+
+    return this.enrichKycWithPresignedUrls(saved);
   }
 
   async getKycStatus(userId: string): Promise<KycDocument | null> {
@@ -983,7 +727,7 @@ export class UsersService {
       select: ['id', 'role', 'phone', 'password', 'isActive', 'status'],
     });
     if (!user) throw new NotFoundException('Utilisateur introuvable');
-    if (isAdminRole(user.role)) {
+    if (isBackOfficeRole(user.role)) {
       throw new BadRequestException(
         'Utilisez le changement de mot de passe administrateur pour ce compte',
       );
@@ -1021,25 +765,6 @@ export class UsersService {
       );
     }
 
-    const isOldPinValid = await bcrypt.compare(
-      changePinDto.oldPin,
-      user.password,
-    );
-
-    if (!isOldPinValid) {
-      this.logger.warn(`PIN change failed: Invalid old PIN for user ${userId}`);
-      throw new UnauthorizedException('Ancien code PIN invalide');
-    }
-
-    if (changePinDto.oldPin === changePinDto.newPin) {
-      this.logger.warn(
-        `PIN change failed: New PIN is the same as old PIN for user ${userId}`,
-      );
-      throw new BadRequestException(
-        "Le nouveau code PIN doit être différent de l'ancien",
-      );
-    }
-
     if (!/^\d{6}$/.test(changePinDto.otp || '')) {
       throw new BadRequestException({
         code: 'PIN_CHANGE_OTP_REQUIRED',
@@ -1057,6 +782,16 @@ export class UsersService {
         code: 'PIN_CHANGE_OTP_INVALID',
         message: 'Code OTP invalide ou expiré.',
       });
+    }
+
+    // Consume the dedicated one-time phone proof BEFORE testing the PIN.
+    // A stolen session alone must not provide an unlimited four-digit oracle.
+    const isOldPinValid = await bcrypt.compare(changePinDto.oldPin, user.password);
+    if (!isOldPinValid) {
+      throw new UnauthorizedException('Ancien code PIN invalide. Demandez un nouveau code SMS pour réessayer.');
+    }
+    if (changePinDto.oldPin === changePinDto.newPin) {
+      throw new BadRequestException("Le nouveau code PIN doit être différent de l'ancien");
     }
 
     const saltRounds = 10;

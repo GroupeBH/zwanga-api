@@ -1,3 +1,4 @@
+import { MarketingFilterDto } from '../marketing/marketing-filter';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -5,6 +6,7 @@ import {
   IsArray,
   IsBoolean,
   IsDefined,
+  IsObject,
   IsIn,
   IsInt,
   IsISO8601,
@@ -19,7 +21,9 @@ import {
   ValidateNested,
 } from 'class-validator';
 
-export class SmsAudienceDto {
+export class SmsAudienceDto extends MarketingFilterDto {
+  @IsOptional() @IsInt() @Min(1) @Max(50) controlPercent?: number;
+  @IsOptional() @IsUUID('4') experimentId?: string;
   @IsArray()
   @ArrayMaxSize(2)
   @ArrayUnique()
@@ -47,6 +51,7 @@ export class SmsAudienceDto {
 }
 export class SmsEstimateDto {
   @IsDefined()
+  @IsObject()
   @ValidateNested()
   @Type(() => SmsAudienceDto)
   audience: SmsAudienceDto;

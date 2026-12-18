@@ -9,7 +9,7 @@ const application = { fullName: 'Test applicant', phone: '+243812345678', vehicl
 describe('Zwanga Services document options', () => {
   it('offers the HVK sticker in the documents catalogue served to zwanga-admin and the public form', async () => {
     const offerings = [{ code: 'documents', name: 'Documents et autorisations', description: '', availability: 'open', terms: null }];
-    const store = new ProServiceStore({ getRepository: () => ({ find: jest.fn().mockResolvedValue(offerings) }) } as any);
+    const store = new ProServiceStore({ manager: { findOne: async () => null }, getRepository: () => ({ find: jest.fn().mockResolvedValue(offerings) }) } as any);
     const [documents] = await store.catalogue(true);
     expect(documents.documentOptions).toContainEqual({ code: 'autocollant-hvk', label: 'Autocollant HVK (Hôtel de Ville de Kinshasa)' });
   });

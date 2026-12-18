@@ -1,5 +1,498 @@
 # Audit sécurité, fiabilité et robustesse — 14 décembre 2026
 
+## Quatorzième lot local — 15 décembre 2026 — interface d'arbitrage des retours (N39)
+
+L'admin expose désormais file, anciens cas sans dossier, propositions explicites,
+seconde validation et historique paginé. Les permissions proviennent du backend ;
+elles distinguent consultation, proposition et décision indépendante. La cloche
+ouvre le dossier ; styles existants conservés. Les réponses incertaines conservent
+la même clé/contenu et les confirmations périmées ne sont pas envoyées.
+
+**36 tests backend (dont 22 PostgreSQL/HTTP isolés), 430 tests admin (dont 23 dédiés),
+32 contrôles d'architecture, TypeScript backend/admin et ESLint ciblé réussis.**
+Pas de recette visuelle, de notification réelle ou de déploiement dans ce lot.
+N39 reste partiellement ouvert pour l'exécution compensatoire et sa validation :
+une approbation ne rembourse toujours rien et ne libère pas le recouvrement.
+[Suivi et réserves](audit-2026-12-15-reserves-paiements-courses-credit.md).
+
+## Treizième lot local — 15 décembre 2026 — revue des retours financiers (N39)
+
+Module `financing/refunds` : ouverture atomique d'un dossier avec le retour/refus,
+file paginée, alertes en outbox, propositions motivées avec montants explicites,
+seconde validation indépendante et historique immuable. Autorisations relues en
+base, contrôle de révision et de situation financière ; une sélection ancienne
+du worker ne permet plus de prélever après un retour validé.
+
+**108 tests PostgreSQL isolés, 30 tests de règles/architecture financière et
+32 contrôles d'architecture globaux réussis ; TypeScript réussi.** Aucun
+remboursement ni effacement de dette automatique : l'approbation reste
+`approved_pending_execution`. N39 reste partiellement ouvert pour le raccordement
+admin et l'exécution comptable compensatoire. Migration `1780000168000` testée
+uniquement sur bases jetables ; aucune production modifiée, aucune variable ajoutée.
+[Garanties et limites](../finance/credit-refund-reviews.md).
+
+## Douzième lot local — 15 décembre 2026 — journaux HTTP/WebSocket (N46)
+
+N46 corrigé dans l'intercepteur : les champs de journalisation sont transmis
+dans l'événement, et non dans les arguments réservés au contexte ou à la trace
+de l'adaptateur Nest/Winston. Statut HTTP, durée, chemin et identité technique
+restent exploitables ; le contexte demeure `LoggingInterceptor`. Les formats
+existants sont extraits dans un fichier sans effet de bord pour tester exactement
+le rendu console et JSON avec des transports en mémoire.
+
+**63 tests ciblés et 32 contrôles d'architecture réussis ; TypeScript réussi.**
+Les scénarios incluent les succès, refus 4xx, erreurs 5xx, uploads interrompus,
+masquage des liens de suivi/désinscription et valeurs de requête, événements
+WebSocket et échantillonnage GPS. Aucun corps de requête/réponse ajouté aux logs.
+Le niveau `warn` de production reste inchangé. Pas de test CloudWatch ni de
+déploiement ; aucune variable ou migration supplémentaire.
+
+La relecture de **N39** confirme que l'audit et l'indicateur de réponse existent,
+mais pas la file d'arbitrage financier. Le parcours de remboursement à double
+validation reste à implémenter dans son module dédié ; cette réserve n'est pas
+clôturée. [Détails, preuves et suite](audit-2026-12-15-reserves-paiements-courses-credit.md).
+
+## Onzième lot local — 15 décembre 2026 — activation de crédit et reçus Expo (N44/N45)
+
+- **N44 corrigé localement** : l'avance documentaire explicitement autorisée est
+  limitée aux états `pending/processing`. Un document retourné ou refusé ne peut
+  plus activer un financement, même si sa politique autorise une avance. Le
+  contrôle s'effectue sur le contrat relu sous verrou avant toute écriture
+  financière. Aucun remboursement ni effacement de dette automatique.
+- **N45 corrigé localement** : les reçus Expo des invitations expirées restent
+  vérifiables. Leur traitement ne modifie ni leur visibilité, ni leur lecture,
+  ni leur contenu. Un identifiant de bail unique et le ticket courant protègent
+  les écritures contre les anciens workers ; un jeton de téléphone remplacé est
+  préservé. Aucun renvoi d'invitation périmée.
+
+**85 tests unitaires, 57 scénarios PostgreSQL isolés et 32 contrôles d'architecture
+réussis**, avec TypeScript sans émission. PostgreSQL couvre notamment le retour
+concurrent à l'activation, les reçus après expiration, les baux concurrents et
+la rotation du jeton. Les appels Expo sont simulés, pas des push réels.
+ESLint syntaxique des nouveaux fichiers passe ; ESLint avec analyse de types
+reste non validé après dépassement de la limite mémoire Node de 1 000 Mio.
+
+Aucune nouvelle migration ni variable pour ce lot ; aucun déploiement, aucune
+écriture dans la base habituelle. Le suivi de réception ne prouve pas une
+sonnerie iPhone. N39 (retours après activation et arbitrage financier), N46
+(journaux HTTP) et les autres réserves restent distincts et ouverts.
+[Détails et limites](audit-2026-12-15-reserves-paiements-courses-credit.md).
+
+## Dixième lot local — 15 décembre 2026 — revue admin et alerte N5/N17
+
+L'écran « Paiements à revoir » est raccordé dans `zwanga-admin`, avec contrôle
+super-admin, pagination, indice FlexPay pour les dépôts et reprise sur révision.
+Style conservé, pas de paiement réémis. Une alarme Terraform sur les nouvelles
+transitions de revue est préparée vers le SNS existant, sans nouvelle variable.
+
+108 tests admin ciblés, 66 tests backend unitaires/HTTP, TypeScript admin,
+5 politiques infra, `terraform validate`, formatage ciblé et contrôle documentaire
+réussis. **Aucun déploiement ni alerte réelle.** Recette navigateur, livraison SNS
+et format de preuve FlexPay réel restent à valider ; les autres réserves ouvertes
+ne sont pas clôturées par ce lot. [Procédure](../finance/payment-reconciliation-review.md).
+
+## Neuvième lot local — 15 décembre 2026 — rapprochements N5/N17
+
+Récupération des commandes FlexPay manquantes implémentée avec preuve prestataire
+stricte, contrôle sous verrou et unicité ; jamais de liaison sur la seule foi
+du callback. Les rapprochements insolubles passent en revue durable, sans changer
+le statut financier ni relancer de débit. Reprise super-admin auditée et liée à
+la révision, réveil sur preuve nouvelle, voies réservées aux deux prestataires.
+
+**256 tests unitaires/HTTP et 37 scénarios PostgreSQL isolés réussis**, ainsi que
+32 contrôles d'architecture et 2 politiques CI. Migration additive `1780000167000`
+requise avant les nouvelles API. Aucune nouvelle variable, action AWS ou écriture
+dans la base habituelle. Le format de preuve réel FlexPay, l'écran admin de revue
+et l'acheminement d'une alerte opérateur restent à valider/raccorder : **ce n'est
+pas une clôture de production de N5/N17**.
+[Contrat, preuves et limites](audit-2026-12-15-reserves-paiements-courses-credit.md).
+
+## Huitième lot local — 15 décembre 2026 — interruption conducteur (N32)
+
+N32 corrigé localement : le prix n'utilise plus les coordonnées de la demande.
+La position récente du conducteur est figée sous verrou lors de l'accord final
+des passagers et liée au devis jusqu'à sa validation. Sans preuve, la pause,
+l'attente et la reprise restent possibles, mais pas une nouvelle sortie tarifée.
+Les anciens devis non prouvés sont refusés pour une nouvelle décision ; les
+règlements déjà engagés restent reprenables.
+
+**142 tests unitaires, 35 scénarios PostgreSQL isolés et 32 contrôles
+d'architecture réussis.** Les essais croisés ont aussi révélé puis permis de
+corriger une course de concurrence N3 sur le double clic après sortie validée.
+Migration additive `1780000166000` à appliquer avant le nouveau code ; aucune
+variable d'environnement, action AWS ou migration de la base habituelle.
+[Preuves, compatibilité historique et limites](audit-2026-12-15-reserves-paiements-courses-credit.md).
+Les sections suivantes décrivent les étapes antérieures, pas un état courant
+de production. Les autres réserves restent ouvertes sauf clôture explicite.
+
+## Septième lot local — 15 décembre 2026 — prix de sortie anticipée (N3)
+
+Après autorisation de correction, les sorties passager utilisent désormais une
+position récente du conducteur enregistrée côté serveur, jamais le point fourni
+dans la demande. Position, parcours et paramètres tarifaires sont revérifiés
+sous verrou après le calcul d'itinéraire, réalisé hors transaction. La
+confirmation conducteur d'un arrêt demandé par le passager partage le contrôle.
+
+**117 tests unitaires, 24 scénarios PostgreSQL isolés et 32 contrôles
+d'architecture réussis**, ainsi que TypeScript applicatif. Ni migration ni
+nouvelle variable ni déploiement.
+La demande d'arrêt reste disponible sans GPS exploitable, mais un nouveau prix
+ne peut alors pas être validé automatiquement. N32 reste distinct et ouvert.
+[Détails et limites du correctif](audit-2026-12-15-reserves-paiements-courses-credit.md).
+Les sections d'audit suivantes sont conservées comme état antérieur au correctif.
+
+## Suite d’audit — 15 décembre 2026 — réserves financières et notifications
+
+Voir le [complément paiements, courses, crédit et notifications](audit-2026-12-15-reserves-paiements-courses-credit.md).
+N3/N5/N17 restent ouverts dans le code local ; ajout de N44 (activation d’un
+document retourné) et inscription de N45/N46 (reçus Expo et métadonnées HTTP).
+34 contrôles architecture/infrastructure et 17 tests de compatibilité passent ;
+22 caractérisations isolées reproduisent les comportements documentés, y compris
+les défauts. Après libération de mémoire, **149 tests unitaires et 70 scénarios
+PostgreSQL jetables passent**, ainsi que le contrôle TypeScript applicatif.
+Ces scénarios existants ne couvrent pas toutes les réserves et ne les ferment
+donc pas. Aucun correctif applicatif, accès AWS ou paiement réel dans cette
+passe. Les correctifs locaux antérieurs ci-dessous restent distincts d’un
+déploiement ; l’audit global n’est pas déclaré terminé.
+
+## Suivi des correctifs locaux — 14 décembre 2026
+
+Cette section est postérieure au rapport ci-dessous ; le texte d'audit original
+est conservé comme état de référence. **Aucun déploiement ni changement AWS.**
+
+### Sixième lot local — 15 décembre 2026 — souscriptions concurrentes (N13)
+
+Le défaut d'initiation électronique a été confirmé et corrigé localement :
+
+- Réservation de l'achat sous verrou utilisateur commun avec les achats en
+  jetons ; création de l'abonnement et de son paiement **dans le même commit**.
+  L'appel au prestataire a lieu ensuite, sans conserver la connexion transactionnelle.
+- Seul le créateur envoie le paiement. Les doubles demandes, autres réplicas et
+  changements de moyen/téléphone réutilisent la paire persistée. La route interne
+  générique de paiement ne peut plus contourner ce parcours Pro.
+- Plus d'annulation fondée sur l'âge du paiement. Réponse perdue, liaison absente,
+  multiples dossiers en attente et paiements orphelins ne donnent jamais une
+  autorisation implicite de repayer. Les cas incohérents demandent une vérification.
+- Le retour d'initiation n'écrase plus une activation concurrente avec une copie
+  périmée. Le règlement existant est conservé, y compris l'idempotence des dates.
+- Un refus définitif est finalisé avant la nouvelle tentative. Le test de
+  basculement a aussi révélé une fenêtre entre rejet de configuration FlexPay et
+  envoi PawaPay : ce rejet intermédiaire ne clôt plus prématurément l'achat Pro.
+- Un paiement électronique réussi mais pas encore activé bloque également le
+  débit en jetons. Pas de changement de prix, de récompenses ou d'API publique.
+
+Validation : **176 tests unitaires dans 8 suites**, **15 scénarios sur PostgreSQL
+jetable réel**, **32 contrôles d'architecture** et **2 contrôles de couverture CI**.
+TypeScript applicatif et sémantique des nouveaux tests vérifiés séparément.
+La suite SQL utilise les métadonnées des entités et les clés étrangères de la
+souscription ; elle ne requiert pas PostGIS et ne charge pas toutes les migrations.
+Les prestataires et les effets portefeuille/parrainage sont simulés, pas débités.
+
+Sources : `src/payments/subscription-payment-claim.ts`, `payments.service.ts`,
+`src/subscriptions/subscriptions.service.ts` ; contrat et reprise dans
+[la note de sécurité des souscriptions](../finance/subscription-payment-safety.md).
+`AUDIT_TEST_POSTGRES_BIN` est déjà activé dans les workflows ; le test de politique
+CI contrôle maintenant aussi sa présence. Aucune nouvelle variable ni migration.
+
+**Réserves** : N13 est corrigé/testé localement, pas en production. Tous les
+producteurs doivent utiliser la nouvelle version ; un ancien réplica conserve le
+chemin dangereux. Les dossiers déjà débités deux fois restent à rapprocher.
+**N5 (numéro FlexPay perdu) et N17 (file de rapprochement) restent ouverts** :
+un arrêt entre commit et envoi laisse volontairement un paiement à vérifier plutôt
+que de risquer un double envoi. Aucun paiement réel, modification `.env`, appel AWS,
+redémarrage applicatif ou déploiement n'a été réalisé. L'audit global reste ouvert.
+
+### Cinquième lot local — 15 décembre 2026 — essais de connexion progressifs (A1)
+
+La protection progressive manquante est maintenant appliquée dans les deux
+parcours `AuthService.login` et `adminLogin`, avant la vérification SQL/bcrypt,
+puis terminée avant toute émission ou persistance de JWT :
+
+- Identité téléphonique canonique commune, quelle que soit l'IP, le réplica ou
+  la route de connexion. Compteur Redis partagé, sans PIN ni numéro en clair.
+- Quatre échecs conservent leur 401 ; à partir du cinquième, délai de 30 s,
+  puis 60, 120, 240, 480 et au maximum 900 s. Réponse 429 documentée avec
+  `Retry-After` et `retryAfterSeconds`. Les refus pendant le délai n'allongent
+  pas celui-ci et n'incrémentent pas le compteur d'échecs.
+- Une seule vérification simultanée par numéro, sans sommeil ni transaction
+  SQL ouverte pendant l'attente. Propriétaire aléatoire et expiration de 120 s :
+  un traitement retardé ne peut libérer le verrou du suivant ni effacer ses
+  échecs. Les autres comptes ne sont pas sérialisés avec celui-ci.
+- Une erreur opérationnelle ne devient pas un mauvais PIN. Si Redis répond
+  de façon ambiguë/invalide ou si le verrou expire, refus 503 **avant les JWT**,
+  sans réessai automatique ni repli permissif en mémoire.
+- Un succès remet seulement le compteur progressif à zéro ; il expire aussi
+  après 24 h sans nouvel échec vérifié. Les quotas HTTP et ceux de 20 tentatives
+  par 15 min / 60 par 24 h sont conservés, sans remise à zéro sur succès/reset.
+- La récupération du PIN utilise toujours ses propres limites et preuves OTP.
+  Elle reste accessible pendant le délai, mais une nouvelle connexion après
+  reset peut encore attendre les quotas existants. Aucun contournement OAuth,
+  de rôle, de suspension ou du contrôle SQL de session n'est introduit.
+
+Sources : `src/auth/login-attempt.ts`, `src/auth/login-attempt.scripts.ts`,
+`src/auth/auth.service.ts`, `src/common/filters/api-exception.filter.ts`.
+Le filtre HTTP conserve aussi les délais bornés des réponses OTP 429 existantes,
+sans copier de champs arbitraires provenant des exceptions.
+
+Validation finale : **384 tests réussis dans 20 suites ciblées**, **49 tests sur
+Redis temporaire réel** (dont 30 tests OTP antérieurs), **77 tests sur PostgreSQL
+jetable** et **32 contrôles d'architecture**. Le lot SQL utilise un Redis simulé ;
+la concurrence Redis est vérifiée séparément avec deux connexions réelles.
+Deux assertions SQL anciennes ont été adaptées pour vérifier également le hash
+du mot de passe transmis au contrôle de session, sans retirer la vérification
+d'identité existante. TypeScript applicatif et sémantique des tests ciblés
+vérifiés séparément ; aucune migration, nouvelle variable ou dépendance.
+
+**Limites** : A1 est corrigé et testé localement, pas validé en production ; il
+faut remplacer toutes les API pour garantir cette protection entre réplicas.
+Un PIN à quatre chiffres reste peu robuste et une attaque ciblée peut encore
+provoquer un blocage temporaire. MFA, anciens PIN admin, OTP obligatoire à
+l'inscription (N10), autres réserves de N21 et constats financiers restent à
+traiter. Aucun SMS réel, fournisseur, test sur téléphone, redémarrage applicatif
+ou changement AWS. Ce lot ne clôture pas l'audit global.
+
+Contrat et consignes de livraison : [protection des connexions](../auth/login-protection.md).
+
+### Quatrième lot local — 15 décembre 2026 — disponibilité des OTP (N21)
+
+La relecture des usages OTP a confirmé deux interactions : une demande publique
+consommait le même quota par numéro que l'OTP financier et tout nouvel envoi
+effaçait les challenges des autres usages. Correctifs locaux :
+
+- Quotas par numéro séparés entre **public** (`phone_verification`, `pin_reset`),
+  **compte** (`pin_change`) et **admin** (`admin_bootstrap`, `admin_finance`).
+  Les limites existantes restent applicables dans chaque classe.
+- **Plafond global payant inchangé**, partagé atomiquement par les réplicas.
+  Les envois publics et les changements de PIN s'arrêtent à 80 % du compteur
+  total ; seuls les usages admin peuvent consommer les 20 % restants. Un compte
+  créé sans OTP ne permet donc pas de consommer la réserve administrative.
+  Aucun nouveau paramètre, aucune hausse du budget global.
+- Un renvoi Mobishastra ne remplace que son propre usage. Un échec d'envoi
+  public ne détruit ni l'OTP financier ni sa liaison à l'opération attendue.
+  Délais, consommation unique, compteurs d'essais et protection des preuves
+  d'inscription conservés.
+- Keccel validant par numéro et non par usage, un nouvel envoi public est refusé
+  avant facturation si un challenge Keccel protégé est actif. Les autres
+  challenges Keccel sont invalidés quand nécessaire, jamais les challenges
+  Mobishastra d'un autre usage. Les ambiguïtés historiques restent refusées.
+- Une réponse Redis malformée bloque l'envoi ; un refus de quota ne prélève
+  aucun autre compteur, et un timeout fournisseur reste compté par prudence.
+
+Sources : `src/otp/otp-purpose.policy.ts:17`, `src/otp/otp-send-budget.ts:26`,
+`src/otp/otp.service.ts:40`. Les appels protégés restent réservés aux parcours
+contrôlés dans `src/users/users.service.ts:956`, `src/otp/finance-otp.service.ts:61`
+et `src/auth/auth.service.ts:764`, pas à un paramètre libre d'une route publique.
+
+Validation : **255 tests réussis dans 15 suites ciblées**, **30 tests réussis
+sur un Redis temporaire réel** (dont concurrence de 30 demandes publiques puis
+30 demandes administratives, sans dépasser 10 réservations sur un budget de 10),
+et **32 contrôles d'architecture réussis**. TypeScript applicatif et sémantique
+des tests ciblés vérifiés séparément ; `git diff --check` réussi. Aucun `.env`, SMS réel, fournisseur actif,
+base applicative, schéma PostgreSQL ou service AWS modifié.
+
+**N21 reste partiellement ouvert** : les usages publics peuvent encore épuiser
+leur capacité, le choix des pays autorisés reste à décider, et une opération en
+cours retient brièvement le verrou du téléphone. Un compte privilégié compromis
+reste soumis aux budgets mais peut consommer sa capacité autorisée. La réserve
+globale n'est pleinement garantie qu'après remplacement de toutes les anciennes
+API. Conserver les clés Redis existantes ; ne pas vider les compteurs. Un budget
+déjà épuisé n'est pas recrédité. Le compteur progressif d'échecs de connexion PIN
+**A1**, la preuve obligatoire à l'inscription **N10** et les autres réserves du
+rapport restent ouverts. Ce lot ne vaut pas certification globale ni déploiement.
+
+Contrat, limites et consignes de livraison : `docs/auth/otp-providers.md`.
+
+### Troisième lot local — 15 décembre 2026 — récupération de compte et WebSocket
+
+Poursuite de la revue sur les chemins d'authentification, de récupération du PIN,
+de modification du profil et d'enregistrement des sessions WebSocket. Les
+constats de l'audit initial ne sont pas tous réaudités ni clôturés par ce lot.
+
+- **A2 corrigé selon la décision produit** : le changement de numéro est
+  interdit dans `PUT /users/me`, avec un message demandant de contacter le
+  support (`PHONE_CHANGE_REQUIRES_SUPPORT`). Le renvoi du numéro actuel, même
+  sous un format équivalent, reste compatible. Une sauvegarde du profil n'écrit
+  jamais le numéro ni son indicateur de vérification : elle ne peut donc pas
+  restaurer une ancienne identité après une modification de sécurité concurrente.
+  Aucun nouveau parcours de changement de numéro ni outil support n'est ajouté.
+- **N10, récupération corrigée** : la réinitialisation du PIN efface les liens
+  Google/Apple et révoque les deux jetons dans la même transaction. En cas
+  d'échec du COMMIT, ces changements sont annulés ensemble. Les promotions
+  explicites du mécanisme d'initialisation admin effacent également ces liens ;
+  cela ne réautorise pas les promotions via la route HTTP de création admin.
+- **A4/N10, liaison par email corrigée** : Google/Apple ne peuvent plus rattacher
+  automatiquement une identité à un compte existant par son seul email, même
+  vérifié. Sinon, l'identité du tiers qui avait préinscrit le numéro pouvait être
+  rattachée immédiatement après le reset du PIN. Réponse
+  `OAUTH_ACCOUNT_LINK_REQUIRED`, sans écriture ni délivrance de session. Les
+  connexions OAuth déjà liées restent disponibles ; après un reset, la reconnexion
+  se fait par numéro/PIN. Un éventuel flux explicite de liaison reste à concevoir.
+  Les nouvelles inscriptions Google exigent un email vérifié par Google ; Apple
+  aussi lorsqu'un email est fourni. La preuve vérifiée est propagée par les
+  adaptateurs mobile/web, pas fournie par une déclaration libre du client.
+- **Constat complémentaire corrigé : connexion concurrente à une récupération**.
+  Une connexion déjà validée pouvait encore écrire ses jetons après la révocation.
+  Les connexions PIN, admin, Google et Apple conditionnent maintenant l'écriture
+  de session au secret ou identifiant réellement vérifié, au rôle, au statut,
+  à l'activité et au numéro lus. Si ces éléments ont changé, réponse
+  `AUTHENTICATION_CHANGED` et aucun jeton renvoyé. Pour ces connexions, la
+  vérification du prestataire, bcrypt et la signature JWT restent hors verrou SQL.
+- **R1 corrigé** : une socket déconnectée pendant les vérifications asynchrones
+  JWT, Redis ou SQL n'est plus inscrite dans le registre. Un JWT expiré pendant
+  la lecture SQL est refusé. Les plafonds de connexions, les contrôles d'accès
+  et les vérifications périodiques restent actifs.
+
+Validation locale de ce lot, Node 24.22.1 :
+
+- **394 tests réussis dans 19 suites Jest** : authentification, récupération,
+  profil, initialisation admin, sessions WebSocket et échanges Socket.IO locaux.
+  Prestataires et stockage des tests unitaires simulés ; aucun SMS réel.
+- **21 tests PostgreSQL réussis dans 2 suites isolées** : reset du PIN,
+  rollback, rotation des sessions et quatre connexions concurrentes (PIN,
+  admin, Google, Apple). Les tests attendent un vrai verrou de ligne puis
+  vérifient que la connexion obsolète ne restaure pas la session après le reset.
+  Clusters temporaires locaux, sans `.env` ni base applicative.
+- **32 contrôles d'architecture réussis** ; TypeScript applicatif, vérification
+  sémantique des tests ciblés et `git diff --check` réussis. Aucun changement de schéma : le typage
+  nullable des identifiants OAuth conserve explicitement les colonnes `varchar`.
+- Non exécutés : suite backend complète, recette mobile/admin, connexion OAuth
+  réelle, parcours BullMQ complet, tests de charge et contrôles AWS.
+
+**Réserves importantes encore ouvertes** : le compteur progressif d'échecs A1,
+la preuve obligatoire du numéro à l'inscription (partie de N10 toujours
+configurable) et l'isolement des budgets/usages OTP N21. Aucun nettoyage
+rétroactif des anciennes identités OAuth n'a été exécuté. Les réserves des lots
+précédents restent valables, notamment la preuve terminale du prestataire N12,
+le gel du classement N2 et la politique des pauses N16. Les sujets financiers
+N5/N13/M3/M6/N31, les tarifs/états des courses N3/N4/N14/N32/F1, la confidentialité
+A3/D3, le SOS H1 et les autres sujets d'infrastructure du rapport ne sont pas
+déclarés corrigés ici. Ce lot n'est pas un feu vert global de déploiement.
+
+### Complément du 15 décembre 2026 — interface financière admin
+
+Les écrans de `zwanga-admin` prennent maintenant en charge les quatre nouvelles
+actions OTP de N2/N11/N12 : jetons (deux points d'entrée), bonus terrain,
+libération de fonds conducteur et clôture d'incident. Super-admin obligatoire,
+code lié aux paramètres exacts, plafond du bonus 50 000 FC = 5 000 jetons.
+Une réponse perdue conserve l'identifiant de l'ajustement ; même un OTP refusé
+ne permet pas d'oublier cet identifiant et de recréer le mouvement par erreur.
+Code SMS absent du stockage persistant et masqué dans les actions Redux DevTools.
+Pas de modification des fichiers CSS.
+
+**349 tests admin réussis**, incluant **76 tests financiers ciblés** et leurs
+cas de double clic, OTP absent/refusé, changement d'action, statut canonique
+devenu terminal, réponse perdue/reprise et plafond. TypeScript admin réussi.
+Tests de handlers/UI rendue et requêtes simulées, pas une recette navigateur
+authentifiée ni un test de livraison SMS. Aucun nouveau test PostgreSQL ou
+déploiement dans ce complément. La vérification terminale chez le prestataire
+(N12) et le gel mensuel du classement (N2) restent ouverts. Détails :
+`docs/finance/admin-finance-step-up.md`.
+
+### Premier lot backend
+
+- **M1, rectification** : le code contient déjà un plafond de subvention de
+  7 500 FC par réservation (`first-trip-subsidy.policy.ts`), appelé par
+  `applyBookingSubsidy`, et un contrôle des retraits historiques hors plafond.
+  L'absence de prix maximal par place est un sujet différent. La version
+  effectivement déployée n'a pas été vérifiée.
+- **A1, contournement corrigé** : les gardes et les DTO de connexion refusent
+  les téléphones non-chaînes, y compris avec conversion implicite Nest active.
+  Ils utilisent la même identité canonique pour les formats locaux/internationaux.
+  Les quotas Redis existants (20/15 minutes, 60/jour), communs aux deux connexions
+  et aux IP, restent actifs. Un compteur spécifique d'échecs avec temporisation
+  progressive reste un complément non implémenté par ce lot.
+- **N1, route de création corrigée** : aucun remplacement d'un compte existant,
+  même par un super-admin. Pas de nouveau flux de promotion implicite ; un tel
+  flux nécessiterait une autorisation explicite, ré-authentification et audit.
+- **N15/N38, garde-fou ajouté** : sous verrou du trajet et des réservations,
+  report de l'expiration si une réservation non déposée est embarquée, présente
+  un paiement initié/réussi/inconnu, une référence de paiement, un paiement mixte,
+  un reçu cash, ou un montant électronique positif. Aucun autre passager du
+  trajet n'est expiré dans ce cas. Notification durable dédupliquée aux parties
+  concernées, puis nouvelle vérification horaire. Le traitement manuel du dossier
+  reste nécessaire ; aucune dépose, capture ni restitution n'est inventée.
+  Une réservation cash **non embarquée** peut libérer sa réserve de commission
+  par les déclencheurs SQL : l'ancienne formule « sans écritures financières »
+  des tests simplifiés ne couvrait pas cet effet.
+- **N8/N9, configuration préparée** : CIDR ALB injectés par Terraform, absence
+  refusée au démarrage HTTP production, profils ALB sur `/health/live`. Staging
+  Caddy adapté séparément. Voir `infra-aws/docs/CHANGELOG.md`, entrée
+  `INFRA-2026-12-14-001`, pour l'ordre de livraison impératif.
+- **N16 non clos** : l'ancienneté reste mesurée depuis le premier démarrage,
+  pas remise à zéro à chaque reprise. La politique des pauses nécessite un lot
+  distinct ; pas d'élargissement silencieux aux trajets en pause.
+
+Validation de ce lot :
+
+- 82 tests ciblés Jest réussis (connexion, quotas, proxy, comptes admin, expiration).
+- PostgreSQL isolé : 54 tests d'expiration et 161 tests financiers réussis ;
+  3 tests financiers ignorés par la suite existante. Les cinq nouveaux scénarios
+  financiers utilisent les vrais déclencheurs cash/crédit : réservation embarquée
+  conservée, paiement électronique initié/réussi conservé, et libération de la
+  seule réserve cash non embarquée sans nouveau gain ni débit du solde.
+- Le dernier passage financier utilise `--testTimeout=30000` : une préparation
+  de fixture existante avait dépassé 5 s lors d'un passage précédent. Aucun délai
+  ni contrôle métier de production n'a été augmenté.
+- 44 contrôles architecture/infrastructure, 2 contrôles ALB/SSM et 18 tests
+  staging réussis. `tsc --noEmit -p tsconfig.build.json` et `git diff --check`
+  réussis avec Node 24.22.1.
+- Non vérifiés dans ce lot : Terraform `validate`, déploiement AWS, recette
+  mobile/admin, livraison réelle des notifications, parcours BullMQ e2e complet.
+
+Les autres constats de ce rapport ne sont pas déclarés corrigés. Ce lot ne
+constitue pas une certification de sécurité globale ni un feu vert de déploiement.
+
+### Deuxième lot local — privilèges financiers et sessions
+
+- **N2** : plafond demandé de **50 000 FC**, soit **5 000 jetons** avec
+  `TOKEN_VALUE_CDF = 10`, sans variable d'environnement. Contrôle dans le DTO,
+  le service d'attribution et l'entrée du grand livre. Super-admin actif et
+  OTP financier obligatoires ; un seul bonus par mois et atomicité conservés.
+  Le classement n'est pas encore figé automatiquement à la clôture du mois.
+- **N11** : ajustements de portefeuille réservés au super-admin avec OTP,
+  rôle/statut relus en base ; bornes et idempotence conservées.
+- **N12 partiel** : même restriction pour `resolve-not-paid` et
+  `close-late-success`, avec relecture de l'opérateur avant et dans la
+  transaction. La preuve hors ligne existante n'est pas remplacée par une
+  preuve terminale vérifiée chez le prestataire : ce volet reste ouvert.
+- **N22** : changement de mot de passe admin et révocation des deux jetons
+  dans une écriture conditionnelle unique. Une modification concurrente du
+  mot de passe ou du rôle n'est pas écrasée ; reconnexion nécessaire.
+- **A4/N10 partiel** : Google/Apple ne peuvent plus connecter ni lier un compte
+  back-office. La preuve du numéro, le détachement OAuth après reset du PIN
+  et la liaison par email restent à traiter séparément.
+
+Le contrat des quatre nouvelles actions OTP, les conséquences pour l'admin et
+les limites sont documentés dans `docs/finance/admin-finance-step-up.md`.
+L'admin doit être adapté avant de réutiliser ces mutations ; ce lot n'en change
+pas l'interface. Aucun second approbateur ajouté, aucune migration, aucune
+modification des montants historiques, aucun SMS/paiement réel.
+
+Validation du deuxième lot (Node 24.22.1) :
+
+- 170 tests ciblés réussis dans 7 suites Jest (gardes HTTP, empreintes OTP,
+  rejeu, droits, plafond, portefeuille, OAuth et mots de passe).
+- 88 tests PostgreSQL réussis dans 4 suites isolées : bonus mensuel et vrai
+  grand livre, récupération/relance des retraits, outbox transactionnelle.
+  Vérification du plafond, de la concurrence, des annulations transactionnelles
+  et de l'absence de double crédit. Prestataires simulés ; clusters supprimés
+  après les essais, sans utilisation de `.env` ni base applicative.
+- Pour limiter la mémoire, exécution séquentielle avec transpilation ts-jest
+  isolée et plafond Node de 512 Mio ; contrôle TypeScript applicatif séparé.
+  Aucun contrôle d'autorisation ni assertion métier désactivé.
+- `tsc --noEmit -p tsconfig.build.json`, 34 contrôles architecture/proxy/ALB
+  et `git diff --check` réussis.
+- Aucun déploiement AWS, recette mobile/admin ou OTP réel validé par ces essais.
+
+Complément du 15 décembre 2026 : 19 contrôles légers réussis
+(`test/dependency-security.test.cjs` et `test/audit-priority-infra.test.cjs`),
+ainsi que `git diff --check`. Ce passage vérifie les versions verrouillées et
+la compatibilité locale de dépendances, les transports et la politique ALB/SSM ;
+il ne constitue pas un nouvel audit des vulnérabilités publiées. Environ 1 Gio
+de RAM libre mesuré : pas de suite complète ni de charge relancée. Les résultats
+Jest/PostgreSQL ci-dessus restent ceux du passage précédent. Aucun code
+applicatif ni service en production modifié pendant ce complément.
+
 ## Synthèse
 
 Audit en lecture seule du backend sur la branche `LAB-8-Mettre-en-place-le-parrainage-dans-la-plateforme`, base `196e1bc`, y compris les 14 fichiers modifiés ou ajoutés non commités (`src/trips/ongoing-expiry`, `src/pro-services/document-case.*`, `src/background-jobs`). Périmètre : code NestJS (environ 150 000 lignes hors tests), Terraform `infra-aws`, workflows GitHub, image Docker. Aucun fichier applicatif, aucune ressource AWS et aucun paiement n'ont été modifiés. Ce rapport est le seul fichier ajouté.

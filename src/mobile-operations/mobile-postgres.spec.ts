@@ -1,5 +1,7 @@
+import { UserRole } from '../users/entities/user.entity';
 import { randomUUID } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
+import { marketingSegmentFunction } from '../database/migrations/1780000172000-MarketingManager';
 import { DataSource, EntitySchema } from 'typeorm';
 import { IsolatedPostgres } from '../../test/isolated-postgres';
 import { AddAppUpdates1780000049000 } from '../database/migrations/1780000049000-AddAppUpdates';
@@ -104,12 +106,14 @@ const bin =
     beforeAll(async () => {
       db = await cluster.start();
       await db.query(`CREATE EXTENSION "uuid-ossp";
-      CREATE TABLE users(id uuid PRIMARY KEY,role text DEFAULT 'passenger',"isActive" boolean DEFAULT true,"createdAt" timestamptz DEFAULT now());
+      CREATE TABLE users(id uuid PRIMARY KEY,role text DEFAULT 'passenger',"isActive" boolean DEFAULT true,"createdAt" timestamptz DEFAULT now(),
+        status text DEFAULT 'active',"deletedAt" timestamp,"passwordChangeRequired" boolean DEFAULT false,"lastLoginAt" timestamp);
       CREATE TABLE notifications(id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),"eventKey" varchar(200) UNIQUE,"userId" uuid,"fcmToken" varchar NOT NULL DEFAULT '',title text,body text,data jsonb,
         "isAutomatic" boolean,status varchar,"isActive" boolean,"pushAttempts" int DEFAULT 0,"pushPermanentFailure" boolean DEFAULT false,
         "pushRetryAt" timestamptz,"errorMessage" text,"messageId" varchar,"createdAt" timestamptz DEFAULT now(),"updatedAt" timestamptz DEFAULT now());
       CREATE TABLE trips(id uuid PRIMARY KEY,"driverId" uuid,status text,"completedAt" timestamptz);
       CREATE TABLE bookings(id uuid PRIMARY KEY,"tripId" uuid,"passengerId" uuid,status text);`);
+      await db.query(marketingSegmentFunction);
       const q = db.createQueryRunner();
       try {
         for (const x of [
@@ -328,6 +332,29 @@ const bin =
         confirmed: true,
       });
       expect(await mobileCampaignToken(db.manager, n.data)).toBeNull();
+    });
+    it('keeps manager campaigns promotional and honors revocation after enqueue', async () => {
+      const role = UserRole.MARKETING_MANAGER;
+      await db.query("UPDATE users SET role='marketing_manager' WHERE id=$1",[actor]);
+      await expect(campaigns.save(actor,campaign(),undefined,role)).rejects.toMatchObject({status:403});
+      const otherCampaign = await campaigns.save(approver,campaign());
+      await expect(campaigns.preview(otherCampaign.id,role)).rejects.toMatchObject({status:403});
+      await expect(campaigns.stats(otherCampaign.id,role)).rejects.toMatchObject({status:403});
+      await installations.register(id,secret,{...input(),preferences:{marketing:true,updates:false,operational:false}});
+      await installations.link(id,secret,user,1);
+      const dto = {...campaign(),kind:'marketing',audience:{...campaign().audience,segment:'all' as const}};
+      await campaigns.save(actor,dto,undefined,role);
+      expect((await campaigns.preview(dto.id,role)).eligibleInstallations).toBe(1);
+      const approved=await campaigns.action(approver,dto.id,'approve',{revision:1,confirmed:true});
+      await campaigns.action(actor,dto.id,'launch',{revision:approved.revision,confirmed:true},role);
+      await campaigns.enqueue();
+      const [n]=await db.query('SELECT * FROM notifications');
+      expect(await mobileCampaignToken(db.manager,n.data)).toBe(input().pushToken);
+      await db.query(`INSERT INTO store_access_grants("userId",profile,permissions) VALUES ($1,'custom','[]')`,[actor]);
+      expect(await mobileCampaignToken(db.manager,n.data)).toBeNull();
+      await db.query('DELETE FROM store_access_grants WHERE "userId"=$1',[actor]);
+      await db.query('UPDATE users SET "passwordChangeRequired"=true WHERE id=$1',[actor]);
+      expect(await mobileCampaignToken(db.manager,n.data)).toBeNull();
     });
     it('does not send promotions without opt-in or trust a declared driver role', async () => {
       await installations.register(id, secret, input());

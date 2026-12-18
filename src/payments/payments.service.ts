@@ -1,4 +1,6 @@
 import { assertPayoutPurposeAllowed } from './token-withdrawal.policy';
+import { RedisService } from '../common/services/redis.service';
+import { claimUnboundDepositCheck } from './flexpay-callback-limit';
 import {
   BadGatewayException,
   BadRequestException,
@@ -29,8 +31,15 @@ import {
   PawaPayPaymentSnapshot,
   PawaPayService,
 } from './pawapay.service';
+import { PaymentFailover } from './payment-failover';
+import { PaymentRequestRejectedError } from './payment-request-rejection';
 import {
-  canFailoverPaymentProvider,
+  type ClientPaymentTransaction,
+  toClientPayment,
+} from './payment-client-projection';
+import { isFlexPayCredentialRejection } from './flexpay-availability';
+import { switchPaymentProvider } from './switch-payment-provider';
+import {
   PaymentGatewayUnavailableError,
   isUncertainProviderDelivery,
   parseEnabledPaymentProviders,
@@ -54,6 +63,9 @@ import { recoverTopUpClaim } from './topup-recovery';
 import { commitFlexPayDepositState } from './flexpay-deposit-state';
 import { claimReferralPayoutPayment } from './referral-payout-claim';
 import { adminPayoutReference, claimAdminPayoutPayment } from './admin-payout-claim';
+import { claimSubscriptionPayment, SubscriptionPaymentClaim } from './subscription-payment-claim';
+import { Subscription } from '../subscriptions/entities/subscription.entity';
+import { assertRecoverableDeposit, bindVerifiedDepositOrder } from './flexpay-deposit-recovery';
 
 export interface InitiatePaymentInput {
   tokenQuantity?: number;
@@ -74,6 +86,7 @@ export interface InitiatePaymentInput {
   referencePrefix?: string;
   preferredProvider?: PaymentProvider | null;
   pawaPayOperator?: string;
+  pawaPayOperatorConfirmed?: boolean;
 }
 
 export interface InitiatePayoutInput {
@@ -89,6 +102,7 @@ export interface InitiatePayoutInput {
   referencePrefix?: string;
   preferredProvider?: PaymentProvider | null;
   pawaPayOperator?: string;
+  pawaPayOperatorConfirmed?: boolean;
 }
 
 export interface NormalizedFlexPayCallback {
@@ -135,7 +149,12 @@ export class PaymentsService {
     private readonly flexPayService: FlexPayService,
     private readonly pawaPayService: PawaPayService,
     private readonly settlementRegistry: PaymentSettlementRegistry,
-  ) {}
+    private readonly redis?: RedisService,
+  ) {
+    this.failover = new PaymentFailover(redis);
+  }
+
+  private readonly failover: PaymentFailover;
 
   onModuleInit(): void {
     if (this.configService.get<string>('FLEXPAY_VERIFY_CALLBACKS')?.trim().toLowerCase() === 'false' &&
@@ -173,12 +192,24 @@ export class PaymentsService {
       if (payment.provider === PaymentProvider.PAWAPAY &&
           (this.configService.get<string>('PAWAPAY_RECONCILIATION_ENABLED') === 'false' ||
             !this.pawaPayService.isConfigured())) return false;
-      payment = await this.checkTransactionAndApply(payment);
+      // The reconciliation worker owns the single domain dispatch below.
+      payment = payment.provider === PaymentProvider.PAWAPAY
+        ? await this.checkPawaPayTransactionAndApply(payment)
+        : await this.checkTransactionAndApply(payment);
     }
     if (!this.isTerminalPaymentStatus(payment.status)) return false;
     // Mark the durable job complete only AFTER the domain has applied the result.
     await this.settlementRegistry.apply(payment);
     return true;
+  }
+
+  /** Read-only provider check, then short locked binding; never initiates a debit. */
+  async recoverFlexPayDepositOrder(paymentId: string, order: string): Promise<PaymentTransaction> {
+    const payment = await this.findTransactionById(paymentId);
+    assertRecoverableDeposit(payment, order);
+    const check = await this.flexPayService.checkTransaction(order);
+    const bound = await bindVerifiedDepositOrder(this.paymentTransactionRepository, paymentId, order, check);
+    return this.applyFlexPayCheckResult(bound, check);
   }
 
   listPaymentProviders() {
@@ -187,7 +218,7 @@ export class PaymentsService {
       parsePaymentProvider(
         this.configService.get<string>('PAYMENT_PRIMARY_PROVIDER'),
       ) ?? PaymentProvider.FLEXPAY;
-    const pawaPayConfigured = this.pawaPayService?.isConfigured() ?? false;
+    const pawaPayConfigured = this.pawaPayAvailable();
     const pawaPayDepositsEnabled = this.configService.get<string>('PAWAPAY_DEPOSITS_ENABLED') === 'true';
     const pawaPayPayoutsEnabled = this.configService.get<string>('PAWAPAY_PAYOUTS_ENABLED') === 'true';
     const providers = [
@@ -237,10 +268,52 @@ export class PaymentsService {
   async initiatePayment(
     input: InitiatePaymentInput,
   ): Promise<PaymentTransaction> {
+    if (input.purpose === PaymentPurpose.SUBSCRIPTION_PRO) {
+      throw new BadRequestException('Utilisez le parcours de souscription Pro pour ce paiement.');
+    }
+    const { transaction, providers } = await this.prepareDeposit(input);
+    const isIdempotentTopUp = Boolean(input.purpose === PaymentPurpose.WALLET_TOP_UP && input.userId && input.idempotencyKey);
+    if (isIdempotentTopUp) transaction.reference = topUpReference(input.userId!, input.idempotencyKey!);
+    const claim = isIdempotentTopUp
+      ? await claimTopUpPayment(this.paymentTransactionRepository, transaction)
+      : input.purpose === PaymentPurpose.TRIP_BOOKING
+        ? await claimBookingPayment(this.paymentTransactionRepository, transaction)
+      : { payment: await this.paymentTransactionRepository.save(transaction), created: true };
+    if (!claim.created) {
+      // A replay must reconcile the existing attempt, never initiate a new one.
+      return isIdempotentTopUp && claim.payment.orderNumber
+        ? this.checkPaymentStatus(claim.payment.orderNumber, input.userId!)
+        : claim.payment;
+    }
+    return this.sendClaimedDeposit(claim.payment, input, providers, isIdempotentTopUp);
+  }
+
+  async initiateSubscriptionPayment(
+    input: InitiatePaymentInput,
+    draft: Subscription,
+  ): Promise<SubscriptionPaymentClaim> {
+    const { transaction, providers } = await this.prepareDeposit(input);
+    const claim = await claimSubscriptionPayment(this.paymentTransactionRepository, draft, transaction);
+    if (!claim.created || !claim.payment) return claim;
+    try {
+      const payment = await this.sendClaimedDeposit(claim.payment, input, providers);
+      return { ...claim, payment };
+    } catch (error) {
+      // Provider initiation has finished. Do not mark ambiguous/lost responses failed.
+      const current = await this.paymentTransactionRepository.findOneBy({ id: claim.payment.id });
+      if (current && this.isTerminalPaymentStatus(current.status)) {
+        await this.settlementRegistry.apply(current);
+      }
+      throw error;
+    }
+  }
+
+  private async prepareDeposit(input: InitiatePaymentInput) {
     if (input.purpose === PaymentPurpose.ADMIN_PAYOUT)
       throw new BadRequestException('Un virement administratif doit utiliser le parcours de décaissement.');
     this.ensurePaymentInputIsUsable(input);
-    const providers = this.resolveProviders(input.method, 'deposits', input.preferredProvider);
+    const providers = await this.failover.order('deposits',
+      this.resolveProviders(input.method, 'deposits', input.preferredProvider));
     if (providers.length === 0) {
       throw new BadRequestException(
         "Aucun prestataire de paiement n'est disponible",
@@ -259,7 +332,7 @@ export class PaymentsService {
         input.referencePrefix,
         input.userId,
       ),
-      orderNumber: null,
+      orderNumber: providers[0] === PaymentProvider.PAWAPAY ? randomUUID() : null,
       providerReference: null,
       providerStatusCode: null,
       providerMessage: null,
@@ -280,20 +353,15 @@ export class PaymentsService {
       paidAt: null,
     });
 
-    const isIdempotentTopUp = input.purpose === PaymentPurpose.WALLET_TOP_UP && input.userId && input.idempotencyKey;
-    if (isIdempotentTopUp) transaction.reference = topUpReference(input.userId!, input.idempotencyKey!);
-    const claim = isIdempotentTopUp
-      ? await claimTopUpPayment(this.paymentTransactionRepository, transaction)
-      : input.purpose === PaymentPurpose.TRIP_BOOKING
-        ? await claimBookingPayment(this.paymentTransactionRepository, transaction)
-      : { payment: await this.paymentTransactionRepository.save(transaction), created: true };
-    if (!claim.created) {
-      // A replay must reconcile the existing attempt, never initiate a new one.
-      return isIdempotentTopUp && claim.payment.orderNumber
-        ? this.checkPaymentStatus(claim.payment.orderNumber, input.userId!)
-        : claim.payment;
-    }
-    let savedTransaction = claim.payment;
+    return { transaction, providers };
+  }
+
+  private async sendClaimedDeposit(
+    savedTransaction: PaymentTransaction,
+    input: InitiatePaymentInput,
+    providers: PaymentProvider[],
+    isIdempotentTopUp = false,
+  ): Promise<PaymentTransaction> {
     this.logger.warn(
       `Payment transaction created: id=${savedTransaction.id}, reference=${savedTransaction.reference}, userId=${savedTransaction.userId ?? 'anonymous'}, purpose=${savedTransaction.purpose}, method=${savedTransaction.method}, amount=${savedTransaction.amount} ${savedTransaction.currency}, related=${savedTransaction.relatedEntityType ?? 'none'}:${savedTransaction.relatedEntityId ?? 'none'}`,
     );
@@ -302,14 +370,12 @@ export class PaymentsService {
     for (let index = 0; index < providers.length; index += 1) {
       const provider = providers[index];
       if (index > 0) {
-        this.resetProviderAttempt(
-          savedTransaction,
-          provider,
-          'deposits',
-          input.callbackUrl,
+        const attempt = await switchPaymentProvider(
+          this.paymentTransactionRepository, savedTransaction, provider,
+          this.getProviderCallbackUrl(provider, 'deposits', input.callbackUrl),
         );
-        savedTransaction =
-          await this.paymentTransactionRepository.save(savedTransaction);
+        if (!attempt.switched) return attempt.payment;
+        savedTransaction = attempt.payment;
       }
       this.logger.warn(
         `Starting ${provider} initiation: paymentId=${savedTransaction.id}, reference=${savedTransaction.reference}, method=${savedTransaction.method}`,
@@ -322,7 +388,7 @@ export class PaymentsService {
       } catch (error) {
         lastError = error;
         const canFailover =
-          index < providers.length - 1 && canFailoverPaymentProvider(error);
+          index < providers.length - 1 && await this.failover.maySwitch('deposits', provider, error);
         if (canFailover) {
           this.logger.warn(
             `Deposit failover from ${provider} to ${providers[index + 1]}: paymentId=${savedTransaction.id}`,
@@ -377,7 +443,7 @@ export class PaymentsService {
     );
     const providers = input.purpose === PaymentPurpose.ADMIN_PAYOUT
       ? availableProviders.filter(provider => provider === PaymentProvider.FLEXPAY)
-      : availableProviders;
+      : await this.failover.order('payouts', availableProviders);
     if (providers.length === 0) {
       throw new BadRequestException(
         "Aucun prestataire de versement n'est disponible",
@@ -397,7 +463,7 @@ export class PaymentsService {
         input.referencePrefix,
         input.userId,
       ),
-      orderNumber: null,
+      orderNumber: providers[0] === PaymentProvider.PAWAPAY ? randomUUID() : null,
       providerReference: null,
       providerStatusCode: null,
       providerMessage: null,
@@ -435,25 +501,23 @@ export class PaymentsService {
     for (let index = 0; index < providers.length; index += 1) {
       const provider = providers[index];
       if (index > 0) {
-        this.resetProviderAttempt(
-          savedTransaction,
-          provider,
-          'payouts',
-          input.callbackUrl,
+        const attempt = await switchPaymentProvider(
+          this.paymentTransactionRepository, savedTransaction, provider,
+          this.getProviderCallbackUrl(provider, 'payouts', input.callbackUrl),
         );
-        savedTransaction =
-          await this.paymentTransactionRepository.save(savedTransaction);
+        if (!attempt.switched) return attempt.payment;
+        savedTransaction = attempt.payment;
       }
 
       try {
         return provider === PaymentProvider.PAWAPAY
           ? await this.initiatePawaPayPayout(savedTransaction, input)
-          : await this.initiateFlexPayPayout(savedTransaction, input);
+          : await this.initiateFlexPayPayout(savedTransaction, input, index < providers.length - 1);
       } catch (error) {
         lastError = error;
         const canFailover =
           index < providers.length - 1 &&
-          canFailoverPaymentProvider(error);
+          await this.failover.maySwitch('payouts', provider, error);
         if (canFailover) {
           this.logger.warn(
             `Payout failover from ${provider} to ${providers[index + 1]}: paymentId=${savedTransaction.id}`,
@@ -470,7 +534,7 @@ export class PaymentsService {
         this.logger.error(
           `Payout initiation failed: paymentId=${savedTransaction.id}, reference=${savedTransaction.reference}`,
         );
-        if (deliveryIsUncertain) {
+        if (deliveryIsUncertain || savedTransaction.status === PaymentStatus.SUCCEEDED) {
           return savedTransaction;
         }
         throw error;
@@ -527,7 +591,16 @@ export class PaymentsService {
     if (transaction.provider === PaymentProvider.PAWAPAY) {
       throw new BadRequestException('Cette transaction ne dépend pas de FlexPay');
     }
-    if (!this.isPayoutTransaction(transaction)) assertFlexPayDepositCallbackIdentity(transaction, callback);
+    if (!this.isPayoutTransaction(transaction)) {
+      if (!transaction.orderNumber && callback.orderNumber && callback.reference === transaction.reference) {
+        // The public callback cannot attest a payment. Query FlexPay with our
+        // credentials and require the exact merchant reference before binding.
+        assertRecoverableDeposit(transaction, callback.orderNumber);
+        await claimUnboundDepositCheck(this.redis, transaction.id);
+        return this.recoverFlexPayDepositOrder(transaction.id, callback.orderNumber);
+      }
+      assertFlexPayDepositCallbackIdentity(transaction, callback);
+    }
     if (
       (this.isPayoutTransaction(transaction) ||
         transaction.purpose === PaymentPurpose.WALLET_TOP_UP) &&
@@ -571,7 +644,7 @@ export class PaymentsService {
     transaction.providerStatusCode = callback.code;
     transaction.providerReference =
       callback.providerReference ?? transaction.providerReference;
-    // Only the authenticated initiation response can bind the provider order.
+    // Already-bound path: never copy an order from the callback itself.
     transaction.rawCallbackPayload = callback.raw;
 
     if (
@@ -850,9 +923,11 @@ export class PaymentsService {
     }
   }
 
-  formatPaymentForClient(transaction: PaymentTransaction): PaymentTransaction {
+  formatPaymentForClient(
+    transaction: PaymentTransaction,
+  ): ClientPaymentTransaction {
     return {
-      ...transaction,
+      ...toClientPayment(transaction),
       providerMessage: this.getClientPaymentMessage(transaction),
     };
   }
@@ -1339,35 +1414,18 @@ export class PaymentsService {
       ),
       enabled: this.getEnabledProviders().filter((provider) =>
         provider !== PaymentProvider.PAWAPAY || pawaPayEnabled),
-      pawaPayConfigured: pawaPayEnabled && (this.pawaPayService?.isConfigured?.() ?? false),
+      pawaPayConfigured: pawaPayEnabled && this.pawaPayAvailable(),
     });
+  }
+
+  private pawaPayAvailable(): boolean {
+    return this.configService.get<string>('PAWAPAY_RECONCILIATION_ENABLED') !== 'false' &&
+      (this.pawaPayService?.isConfigured?.() ?? false);
   }
 
   private getEnabledProviders(): PaymentProvider[] {
     return parseEnabledPaymentProviders(
       this.configService.get<string>('PAYMENT_ENABLED_PROVIDERS'),
-    );
-  }
-
-  private resetProviderAttempt(
-    transaction: PaymentTransaction,
-    provider: PaymentProvider,
-    kind: 'deposits' | 'payouts',
-    domainCallbackUrl?: string,
-  ): void {
-    transaction.provider = provider;
-    transaction.status = PaymentStatus.PENDING;
-    transaction.orderNumber = null;
-    transaction.providerReference = null;
-    transaction.providerStatusCode = null;
-    transaction.providerMessage = null;
-    transaction.paymentUrl = null;
-    transaction.rawInitiationResponse = null;
-    transaction.paidAt = null;
-    transaction.callbackUrl = this.getProviderCallbackUrl(
-      provider,
-      kind,
-      domainCallbackUrl,
     );
   }
 
@@ -1391,6 +1449,8 @@ export class PaymentsService {
     if (transaction.provider === PaymentProvider.PAWAPAY) {
       return commitPawaPayState(this.paymentTransactionRepository, transaction, {
         status: transaction.status, providerMessage: transaction.providerMessage,
+        // A top-up answers with the failed payment, so its code must be readable there.
+        ...(error instanceof PaymentRequestRejectedError ? { providerStatusCode: error.code } : {}),
       });
     }
     if (this.isPayoutTransaction(transaction)) {
@@ -1428,6 +1488,13 @@ export class PaymentsService {
       `FlexPay initiation received: paymentId=${savedTransaction.id}, reference=${savedTransaction.reference}, code=${flexPayResponse.code}, orderNumber=${flexPayResponse.orderNumber ?? 'none'}, hasPaymentUrl=${Boolean(flexPayResponse.paymentUrl)}, response=${formatPaymentLogPayload(flexPayResponse.raw)}`,
     );
 
+    // Do not expose a transient FAILED state between two provider attempts.
+    if (input.method === PaymentMethod.MOBILE_MONEY &&
+        !this.flexPayService.isSuccessfulCode(flexPayResponse.code) &&
+        isFlexPayCredentialRejection(flexPayResponse)) {
+      throw new PaymentGatewayUnavailableError(PaymentProvider.FLEXPAY,
+        'FlexPay a refusé la configuration de paiement', { retryable: true });
+    }
     savedTransaction.orderNumber = flexPayResponse.orderNumber;
     savedTransaction.providerStatusCode = flexPayResponse.code;
     savedTransaction.paymentUrl = flexPayResponse.paymentUrl;
@@ -1438,8 +1505,19 @@ export class PaymentsService {
     );
     savedTransaction.rawInitiationResponse = flexPayResponse.raw;
 
+    if (input.method === PaymentMethod.MOBILE_MONEY &&
+        !(flexPayResponse.orderNumber && this.flexPayService.isSuccessfulCode(flexPayResponse.code)) &&
+        !(flexPayResponse.code === '1' && !flexPayResponse.orderNumber && !flexPayResponse.paymentUrl)) {
+      throw new PaymentGatewayUnavailableError(PaymentProvider.FLEXPAY,
+        'Confirmation FlexPay en attente', { uncertainDelivery: true });
+    }
     if (!this.flexPayService.isSuccessfulCode(flexPayResponse.code)) {
-      savedTransaction.status = PaymentStatus.FAILED;
+      // For Pro, a definitive configuration rejection may still be followed by
+      // a second provider. Keep the claim open until the whole initiation ends:
+      // reconciliation must not close it and authorize another purchase between
+      // the rejection and failover. The outer catch persists the final failure.
+      savedTransaction.status = savedTransaction.purpose === PaymentPurpose.SUBSCRIPTION_PRO
+        ? PaymentStatus.PENDING : PaymentStatus.FAILED;
       savedTransaction.providerMessage = this.getInitiationFailureMessage(
         flexPayResponse.message,
       );
@@ -1447,15 +1525,6 @@ export class PaymentsService {
       // A callback may have confirmed this payment while initiation was in flight.
       // Never fail over to a second provider after that confirmation.
       if (persisted.status === PaymentStatus.SUCCEEDED) return persisted;
-      if (this.looksLikeFlexPayTokenError(flexPayResponse.message)) {
-        this.logger.error(
-          `FlexPay token configuration rejected: paymentId=${savedTransaction.id}, reference=${savedTransaction.reference}, code=${flexPayResponse.code}, response=${formatPaymentLogPayload(flexPayResponse.raw)}`,
-        );
-        if (flexPayResponse.code && !flexPayResponse.orderNumber) {
-          throw new PaymentGatewayUnavailableError(PaymentProvider.FLEXPAY,
-            'FlexPay a refusé la configuration de paiement', { retryable: true });
-        }
-      }
       this.logger.warn(
         `Payment refused by FlexPay: paymentId=${savedTransaction.id}, reference=${savedTransaction.reference}, code=${flexPayResponse.code}, response=${formatPaymentLogPayload(flexPayResponse.raw)}`,
       );
@@ -1474,10 +1543,8 @@ export class PaymentsService {
     savedTransaction: PaymentTransaction,
     input: InitiatePaymentInput,
   ): Promise<PaymentTransaction> {
-    const depositId = randomUUID();
-    savedTransaction.orderNumber = depositId;
-    savedTransaction =
-      await this.paymentTransactionRepository.save(savedTransaction);
+    const depositId = savedTransaction.orderNumber;
+    if (!depositId) throw new BadRequestException('Identifiant de dépôt PawaPay absent');
 
     const result = await this.pawaPayService.initiateDeposit({
       paymentId: depositId,
@@ -1487,6 +1554,7 @@ export class PaymentsService {
       description: input.description,
       clientReferenceId: savedTransaction.reference,
       operator: input.pawaPayOperator,
+      operatorConfirmed: input.pawaPayOperatorConfirmed,
     });
 
     savedTransaction.rawInitiationResponse = result.raw;
@@ -1513,6 +1581,7 @@ export class PaymentsService {
   private async initiateFlexPayPayout(
     savedTransaction: PaymentTransaction,
     input: InitiatePayoutInput,
+    hasBackup: boolean,
   ): Promise<PaymentTransaction> {
     const flexPayResponse = await this.flexPayService.initiatePayout({
       reference: savedTransaction.reference,
@@ -1535,12 +1604,16 @@ export class PaymentsService {
     savedTransaction.rawInitiationResponse = flexPayResponse.raw;
 
     if (flexPayResponse.pending) {
+      if (hasBackup) await this.failover.markUnavailable('payouts');
       savedTransaction.status = PaymentStatus.PENDING;
       savedTransaction.providerMessage = PAYOUT_MESSAGES.pending;
       return commitFlexPayPayoutState(this.paymentTransactionRepository, savedTransaction);
     }
 
     if (!this.flexPayService.isSuccessfulCode(flexPayResponse.code)) {
+      if (hasBackup && flexPayResponse.status === '0XX4') {
+        await this.failover.markUnavailable('payouts');
+      }
       savedTransaction.status = PaymentStatus.FAILED;
       savedTransaction.providerMessage = getPayoutFailureMessage(
         flexPayResponse.message,
@@ -1561,10 +1634,8 @@ export class PaymentsService {
     savedTransaction: PaymentTransaction,
     input: InitiatePayoutInput,
   ): Promise<PaymentTransaction> {
-    const payoutId = randomUUID();
-    savedTransaction.orderNumber = payoutId;
-    savedTransaction =
-      await this.paymentTransactionRepository.save(savedTransaction);
+    const payoutId = savedTransaction.orderNumber;
+    if (!payoutId) throw new BadRequestException('Identifiant de versement PawaPay absent');
 
     const result = await this.pawaPayService.initiatePayout({
       paymentId: payoutId,
@@ -1574,6 +1645,7 @@ export class PaymentsService {
       description: input.description,
       clientReferenceId: savedTransaction.reference,
       operator: input.pawaPayOperator,
+      operatorConfirmed: input.pawaPayOperatorConfirmed,
     });
     savedTransaction.rawInitiationResponse = result.raw;
     savedTransaction.providerStatusCode = result.status;

@@ -7,19 +7,20 @@ import { SensitiveThrottle } from '../common/decorators/sensitive-throttle.decor
 import { UserRole } from '../users/entities/user.entity';
 import { FinanceOtpService } from '../otp/finance-otp.service';
 import type { FinanceAction } from '../otp/finance-otp.service';
+import { FINANCE_ACTIONS } from '../otp/finance-actions';
 
 export class FinanceOtpRequestDto {
   @ApiProperty({
-    enum: ['direct_payout', 'driver_payout_retry', 'referral_withdrawal_retry'],
+    enum: [...FINANCE_ACTIONS],
   })
-  @IsIn(['direct_payout', 'driver_payout_retry', 'referral_withdrawal_retry'])
+  @IsIn(FINANCE_ACTIONS)
   action: FinanceAction;
   @ApiProperty({ required: false, format: 'uuid' })
   @IsOptional()
   @IsUUID()
   targetId?: string;
   @ApiProperty({
-    description: 'Paramètres exacts du virement/de la relance, sans code OTP.',
+    description: 'Paramètres exacts de l’opération financière, sans code OTP.',
   })
   @IsObject()
   payload: Record<string, unknown>;

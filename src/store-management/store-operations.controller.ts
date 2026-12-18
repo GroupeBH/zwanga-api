@@ -41,7 +41,7 @@ interface Actor {
 @ApiTags('Admin Store Management')
 @Controller(['admin/stores', 'admin/store-management'])
 @Auth()
-@Roles(UserRole.ADMIN, UserRole.MARKETER)
+@Roles(UserRole.ADMIN, UserRole.MARKETER, UserRole.MARKETING_MANAGER)
 @StorePermission('store.access')
 export class StoreOperationsController {
   constructor(

@@ -12,6 +12,7 @@ import { PaymentsService } from './payments.service';
 import { PawaPayOperationsController } from './pawapay-operations.controller';
 import { PawaPayOperationsService } from './pawapay-operations.service';
 import { PaymentReconciliationService } from './payment-reconciliation.service';
+import { PaymentReviewRepository } from './payment-review.repository';
 
 @Module({
   imports: [
@@ -26,7 +27,8 @@ import { PaymentReconciliationService } from './payment-reconciliation.service';
     PawaPayOperationsService,
     PaymentSettlementRegistry,
     PaymentReconciliationService,
+    PaymentReviewRepository,
   ],
-  exports: [PaymentsService],
+  exports: [PaymentsService, PaymentReviewRepository],
 })
 export class PaymentsModule {}

@@ -2,6 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 import type { RideDeclarationsService } from '../ride-declarations/ride-declarations.service';
 import type { Booking } from './entities/booking.entity';
 import { BookingsController } from './bookings.controller';
+import type { DestinationExitQuotesService } from './destination-changes/destination-exit-quotes.service';
 import { BookingsService } from './bookings.service';
 import { BookingReadsService } from './queries/booking-reads.service';
 import { TypeOrmBookingReadRepository } from './repositories/typeorm-booking-read.repository';
@@ -50,9 +51,35 @@ describe('booking detail participant access', () => {
     const controller = new BookingsController(
       service,
       {} as RideDeclarationsService,
+      {} as DestinationExitQuotesService,
     );
     await controller.findOne({ user: { userId: 'viewer' } }, booking.id);
     expect(read).toHaveBeenCalledWith(booking.id, 'viewer');
+  });
+
+  it('routes the existing mobile preview through the durable quote service with authenticated ownership', async () => {
+    const preview = jest.fn().mockResolvedValue({ passengerAmount: 2000, quoteExpiresAt: '2026-12-17T12:01:00Z' });
+    const controller = new BookingsController(service, {} as RideDeclarationsService,
+      { preview } as unknown as DestinationExitQuotesService);
+    const coordinates = { latitude: -4.32, longitude: 15.3 };
+    const result = await controller.previewTripInterruption({ user: { userId: 'viewer' } }, booking.id, { coordinates });
+    expect(preview).toHaveBeenCalledWith(booking.id, 'viewer', coordinates);
+    expect(result).toMatchObject({ passengerAmount: 2000 });
+  });
+
+  it('keeps early stop estimates separate from durable exit quotes and ignores request GPS', async () => {
+    const preview = jest.fn();
+    const estimate = jest.spyOn(service, 'estimatePassengerStop').mockResolvedValue({
+      bookingId: booking.id, currency: 'CDF', estimateSource: 'range', isEstimate: true,
+      originalPassengerAmount: 8000, minimumAmount: 1500, prepaidAmount: 0, waitingFeeAmount: 0,
+    });
+    const controller = new BookingsController(service, {} as RideDeclarationsService,
+      { preview } as unknown as DestinationExitQuotesService);
+    const result = await controller.previewTripInterruption({ user: { userId: 'viewer' } },
+      booking.id, { coordinates: { latitude: -4.32, longitude: 15.3 } }, 'early_stop');
+    expect(estimate).toHaveBeenCalledWith(booking.id, 'viewer');
+    expect(result).toMatchObject({ estimateSource: 'range' });
+    expect(preview).not.toHaveBeenCalled();
   });
 
   it.each(['passenger', 'driver'])(

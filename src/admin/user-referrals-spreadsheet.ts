@@ -23,6 +23,7 @@ const roles: Record<UserRole, string> = {
   admin: 'Administrateur',
   super_admin: 'Super administrateur',
   marketer: 'Marketeur',
+  marketing_manager: 'Responsable marketing',
 };
 const statuses: Record<UserStatus, string> = {
   active: 'Actif',

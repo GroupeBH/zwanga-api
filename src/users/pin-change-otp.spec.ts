@@ -94,13 +94,15 @@ describe('Authenticated PIN change requires old PIN and its own OTP', () => {
     },
   );
 
-  it('checks the old PIN before consuming an OTP', async () => {
+  it('consumes one phone proof per old PIN attempt', async () => {
     const f = fixture();
     await expect(
       f.service.changePin('user-a', { ...dto, oldPin: '9999' }),
     ).rejects.toMatchObject({ status: 401 });
-    expect(f.otpService.verifyOtp).not.toHaveBeenCalled();
+    expect(f.otpService.verifyOtp).toHaveBeenCalledWith(f.user.phone, dto.otp, 'pin_change');
     expect(f.userRepository.update).not.toHaveBeenCalled();
+    f.otpService.verifyOtp.mockResolvedValue({ valid: false });
+    await expect(f.service.changePin('user-a', dto)).rejects.toMatchObject({ response: { code: 'PIN_CHANGE_OTP_INVALID' } });
   });
 
   it('refuses a missing OTP even if DTO validation were bypassed', async () => {
@@ -120,6 +122,13 @@ describe('Authenticated PIN change requires old PIN and its own OTP', () => {
     await expect(f.service.changePin('user-a', dto)).rejects.toMatchObject({
       response: { code: 'PIN_CHANGE_OTP_INVALID' },
     });
+    expect(f.userRepository.update).not.toHaveBeenCalled();
+  });
+
+  it.each(['0000', '1234', '9999'])('reveals nothing about old PIN %s without the OTP proof', async oldPin => {
+    const f = fixture();
+    f.otpService.verifyOtp.mockResolvedValue({ valid: false });
+    await expect(f.service.changePin('user-a', { ...dto, oldPin })).rejects.toMatchObject({ response: { code: 'PIN_CHANGE_OTP_INVALID' } });
     expect(f.userRepository.update).not.toHaveBeenCalled();
   });
 

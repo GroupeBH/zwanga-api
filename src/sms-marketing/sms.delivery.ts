@@ -1,3 +1,4 @@
+import { assertManagerCampaign, debitManagerBudget, managerBudget } from './sms.manager';
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { randomUUID } from 'node:crypto';
@@ -44,6 +45,7 @@ export class SmsDeliveryService implements OnModuleDestroy {
     const claimed = await this.repository.transaction(async (m) => {
       const user = await this.repository.actor(m, actor, 'sms.write');
       const c = await this.repository.lock(m, id);
+      assertManagerCampaign(user.role, c);
       const key = `test:${actor}:${dto.requestId}`;
       if (await this.repository.intent(m, key, id, dto)) {
         const [previous] = await m.query(
@@ -112,6 +114,8 @@ export class SmsDeliveryService implements OnModuleDestroy {
           'Le budget SMS est atteint ou un envoi vient de commencer. Patientez.',
           429,
         );
+      if (user.role === 'marketing_manager' && !(await debitManagerBudget(m,this.config.credits)))
+        smsError('SMS_MANAGER_BUDGET', 'Plafond quotidien marketing atteint.',409);
       const [test] = await m.query(
         `INSERT INTO sms_test_sends("campaignId","actorId",revision,"requestKey",code,status)
         VALUES($1,$2,$3,$4,$5,'sending') RETURNING id`,
@@ -195,8 +199,10 @@ export class SmsDeliveryService implements OnModuleDestroy {
         await m.query(`SELECT * FROM sms_campaigns WHERE status='scheduled' AND "scheduledAt"<=now()
         ORDER BY "scheduledAt",id LIMIT 1 FOR UPDATE SKIP LOCKED`);
       if (!c) return;
+      let senderRole: string;
       try {
-        await this.repository.sender(m, c);
+        senderRole = await this.repository.sender(m, c);
+        assertManagerCampaign(senderRole, c);
       } catch {
         await m.query(
           `UPDATE sms_campaigns SET status='paused',"pauseReason"='PERMISSION_REVOKED',revision=revision+1,"updatedAt"=now() WHERE id=$1`,
@@ -209,6 +215,16 @@ export class SmsDeliveryService implements OnModuleDestroy {
         c.audience,
         c.message,
       );
+      if (senderRole === 'marketing_manager') {
+        const changed = Math.abs(estimate.recipients - c.expectedRecipients) > Math.max(10, c.expectedRecipients * 0.1);
+        const reason = changed ? 'SMS_AUDIENCE_CHANGED'
+          : estimate.credits > (await managerBudget(m)).remaining ? 'SMS_MANAGER_BUDGET' : null;
+        if (reason) {
+          await m.query(`UPDATE sms_campaigns SET status='paused',"pauseReason"=$2,revision=revision+1,"updatedAt"=now() WHERE id=$1`, [c.id, reason]);
+          await this.repository.audit(m,null,'scheduled_paused',c.id,{reason});
+          return;
+        }
+      }
       if (estimate.recipients > this.config.maxRecipients) {
         await m.query(
           `UPDATE sms_campaigns SET status='paused',"pauseReason"='SMS_AUDIENCE_TOO_LARGE',revision=revision+1,"updatedAt"=now() WHERE id=$1`,
@@ -235,8 +251,9 @@ export class SmsDeliveryService implements OnModuleDestroy {
         AND EXISTS(SELECT 1 FROM sms_campaign_recipients r WHERE r."campaignId"=c.id AND r.status='queued')
         ORDER BY kind='field' DESC,"startedAt",id LIMIT 1 FOR UPDATE SKIP LOCKED`);
       if (!c) return null;
+      let senderRole: string;
       try {
-        await this.repository.sender(m, c);
+        senderRole = await this.repository.sender(m, c);
       } catch {
         await m.query(
           `UPDATE sms_campaigns SET status='paused',"pauseReason"='PERMISSION_REVOKED',revision=revision+1,"updatedAt"=now() WHERE id=$1`,
@@ -275,6 +292,13 @@ export class SmsDeliveryService implements OnModuleDestroy {
         return { skipped: true };
       }
       if (!(await this.budget(m, r.segments))) return null;
+      if (senderRole === 'marketing_manager'
+        && !(await debitManagerBudget(m, r.segments * this.config.credits))) {
+        await m.query('UPDATE sms_runtime SET used=used-$1 WHERE id=1',[r.segments]);
+        await m.query(`UPDATE sms_campaigns SET status='paused',"pauseReason"='SMS_MANAGER_BUDGET',revision=revision+1,"updatedAt"=now() WHERE id=$1`,[c.id]);
+        await this.repository.audit(m,null,'manager_budget_exhausted',c.id);
+        return null;
+      }
       const lease = randomUUID();
       await m.query(
         `UPDATE sms_campaign_recipients SET status='sending',"leaseId"=$2,"leaseUntil"=now()+interval '2 minutes' WHERE id=$1`,
@@ -326,7 +350,8 @@ export class SmsDeliveryService implements OnModuleDestroy {
           : await this.exclusion(m, r);
       if (!reason) {
         try {
-          await this.repository.sender(m, c);
+          const role = await this.repository.sender(m, c);
+          assertManagerCampaign(role, c);
         } catch {
           reason = 'PERMISSION_REVOKED';
         }

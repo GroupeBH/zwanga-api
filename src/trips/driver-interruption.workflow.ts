@@ -20,6 +20,14 @@ import {
   DriverInterruptionDecisionDto,
   DriverInterruptionFareQueryDto,
 } from './dto/trip-interruption.dto';
+import {
+  assertDriverInterruptionQuoteRevision,
+  driverInterruptionEvidence,
+  driverQuoteRevision,
+  DriverInterruptionStoredQuote,
+  freezeDriverInterruptionLocation,
+  publicDriverInterruptionQuote,
+} from './driver-interruption-evidence';
 
 /** Transitions serialize on the trip row; decisions first lock their booking,
  * matching GPS/completion's booking -> trip order. Route/payment I/O stays outside. */
@@ -108,10 +116,13 @@ export class DriverInterruptionWorkflow {
       if (paused) {
         request.status = Status.CONFIRMED;
         request.confirmedAt = new Date();
-        // Freeze the interruption position. Waiting never completes a booking or releases its seat.
-        request.requestedLocation =
-          request.requestedLocation ?? trip.currentLocation;
+        // Discard even a legacy client point. Waiting never completes a booking.
+        Object.assign(
+          request,
+          freezeDriverInterruptionLocation(trip, request.confirmedAt),
+        );
         trip.status = TripStatus.PENDING;
+        trip.ongoingExpiryAnchorAt = request.confirmedAt;
         await manager.save(Trip, trip);
       }
       await manager.save(Interruption, request);
@@ -193,13 +204,37 @@ export class DriverInterruptionWorkflow {
     );
     if (request.status !== Status.CONFIRMED)
       throw new BadRequestException("Le trajet n'est plus en pause.");
-    if (confirmation.fareQuote) return confirmation.fareQuote;
+    // Committed stops retain their original settlement evidence, including legacy ones.
+    if (confirmation.decision === 'stop' && confirmation.fareQuote)
+      return publicDriverInterruptionQuote(confirmation.fareQuote);
+    const evidence = driverInterruptionEvidence(request);
+    const where = { id: dto.bookingId, passengerId, tripId };
+    const booking = await this.manager.findOne(Booking, {
+      where,
+      relations: ['trip'],
+    });
+    if (!booking || booking.status !== BookingStatus.ACCEPTED)
+      throw new BadRequestException(
+        'Cette réservation ne peut plus être interrompue.',
+      );
+    this.assertPaused(booking.trip, request);
+    const revision = driverQuoteRevision(
+      evidence.revision,
+      booking,
+      booking.trip,
+    );
+    if (confirmation.fareQuote?.locationRevision === revision)
+      return publicDriverInterruptionQuote(confirmation.fareQuote);
     // Potential network I/O before taking any lock.
     const calculation = await this.bookings.quoteDriverInterruptionFare(
-      dto.bookingId,
-      request.requestedLocation,
+      booking,
+      evidence.location,
     );
     return this.manager.transaction(async (manager) => {
+      const locked = await manager.findOne(Booking, {
+        where,
+        lock: { mode: 'pessimistic_write' },
+      });
       const trip = await this.lockTrip(manager, tripId);
       const current = await this.getPassengerContext(
         manager,
@@ -208,16 +243,32 @@ export class DriverInterruptionWorkflow {
         dto,
       );
       this.assertPaused(trip, current.request);
-      if (current.confirmation.fareQuote) return current.confirmation.fareQuote;
-      const quote: InterruptionFareQuote = {
+      if (
+        current.confirmation.decision === 'stop' &&
+        current.confirmation.fareQuote
+      )
+        return publicDriverInterruptionQuote(current.confirmation.fareQuote);
+      if (!locked || locked.status !== BookingStatus.ACCEPTED)
+        throw new BadRequestException(
+          'Cette réservation ne peut plus être interrompue.',
+        );
+      const currentEvidence = driverInterruptionEvidence(current.request);
+      assertDriverInterruptionQuoteRevision(
+        revision,
+        driverQuoteRevision(currentEvidence.revision, locked, trip),
+      );
+      if (current.confirmation.fareQuote?.locationRevision === revision)
+        return publicDriverInterruptionQuote(current.confirmation.fareQuote);
+      const quote: DriverInterruptionStoredQuote = {
         ...calculation,
         id: randomUUID(),
         requestId: dto.requestId,
         bookingId: dto.bookingId,
+        locationRevision: revision,
       };
       current.confirmation.fareQuote = quote;
       await manager.save(Confirmation, current.confirmation);
-      return quote;
+      return publicDriverInterruptionQuote(quote);
     });
   }
 
@@ -263,6 +314,13 @@ export class DriverInterruptionWorkflow {
       ) {
         throw new BadRequestException(
           "Cette réservation n'est plus en cours. Actualisez le trajet.",
+        );
+      }
+      if (dto.decision === 'stop') {
+        const evidence = driverInterruptionEvidence(request);
+        assertDriverInterruptionQuoteRevision(
+          confirmation.fareQuote?.locationRevision,
+          driverQuoteRevision(evidence.revision, booking, trip),
         );
       }
       confirmation.decision = dto.decision;
@@ -312,6 +370,7 @@ export class DriverInterruptionWorkflow {
       request.status = Status.COMPLETED;
       request.completedAt = new Date();
       trip.status = TripStatus.ACTIVE;
+      trip.ongoingExpiryAnchorAt = request.completedAt;
       // Keep the original start, pickup flags, agreed prices and current position on resume.
       await manager.save(Interruption, request);
       await manager.save(Trip, trip);

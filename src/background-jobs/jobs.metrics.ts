@@ -1,4 +1,5 @@
 import type { JobEvent } from './jobs.runtime';
+import { isFailureCategory } from './job-failure';
 
 export function jobMetrics(event: JobEvent, environment = 'local') {
   if (!/^[a-zA-Z0-9_-]{1,32}$/.test(environment))
@@ -23,6 +24,7 @@ export function jobMetrics(event: JobEvent, environment = 'local') {
     ...dimensions,
     ...metrics,
     event: event.event,
+    ...(event.event === 'job-failed' && isFailureCategory(event.category) ? { category: event.category } : {}),
     _aws: {
       Timestamp: Date.now(),
       CloudWatchMetrics: [

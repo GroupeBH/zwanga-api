@@ -6,6 +6,7 @@ import { RolesGuard } from '../common/guards/roles.guard';
 import { UserRole } from '../users/entities/user.entity';
 import { AwardFieldBonusDto, FieldPerformanceQuery } from './field-performance.dto';
 import { FieldPerformanceService } from './field-performance.service';
+import { RequireFinanceOtp } from '../otp/finance-otp.guard';
 
 @Controller('partners/organizations/:id/field/performance')
 @Auth()
@@ -28,5 +29,7 @@ export class AdminFieldPerformanceController {
   @Get() @Header('Cache-Control', 'private, no-store')
   ranking(@Query() query: FieldPerformanceQuery) { return this.performance.adminRanking(query); }
   @Post('bonus')
+  @Roles(UserRole.SUPER_ADMIN)
+  @RequireFinanceOtp('field_performance_bonus')
   award(@Request() req: { user: { userId: string } }, @Body() dto: AwardFieldBonusDto) { return this.performance.award(req.user.userId, dto); }
 }

@@ -1,3 +1,4 @@
+import { assertActiveSuperAdmin } from '../users/privileged-admin.policy';
 import {
   BadRequestException,
   ConflictException,
@@ -42,7 +43,6 @@ import { AwsKycSession } from '../users/aws-kyc/aws-kyc-session.entity';
 import { identityHash } from '../users/aws-kyc/aws-kyc.policy';
 import { Vehicle, VehicleType } from '../vehicles/entities/vehicle.entity';
 import {
-  ADMIN_USER_ROLES,
   BACK_OFFICE_USER_ROLES,
   assertSuperAdminRole,
   isAdminRole,
@@ -490,7 +490,7 @@ export class AdminService {
     const { pageNumber, pageSize } = this.normalizePagination(page, limit);
 
     const [accounts, total] = await this.userRepository.findAndCount({
-      where: { role: In([...ADMIN_USER_ROLES, UserRole.MARKETER]) },
+      where: { role: In([...BACK_OFFICE_USER_ROLES]) },
       skip: (pageNumber - 1) * pageSize,
       take: pageSize,
       order: { createdAt: 'DESC' },
@@ -512,11 +512,14 @@ export class AdminService {
       adminId,
       'Seul un administrateur peut créer un compte marketeur.',
     );
-    const requestedRole =
-      dto.role === UserRole.MARKETER ? UserRole.MARKETER : UserRole.ADMIN;
-    if (requestedRole === UserRole.ADMIN && !isSuperAdminRole(actor.role)) {
+    const requestedRole = dto.role ?? UserRole.ADMIN;
+    if (![UserRole.ADMIN, UserRole.MARKETER, UserRole.MARKETING_MANAGER].includes(requestedRole)) {
+      throw new BadRequestException("Rôle de compte non autorisé.");
+    }
+    if (requestedRole === UserRole.MARKETING_MANAGER) assertActiveSuperAdmin(actor);
+    if (requestedRole !== UserRole.MARKETER && !isSuperAdminRole(actor.role)) {
       throw new ForbiddenException(
-        'Seul un super administrateur peut créer un compte administrateur.',
+        'Seul un super administrateur peut créer ce type de compte.',
       );
     }
 
@@ -531,13 +534,15 @@ export class AdminService {
             role: requestedRole,
             passwordChangeRequired: true,
             isPhoneVerified: false,
-            existingAccountStrategy: 'promote_self_service',
+            // Account creation must never take over an existing customer's
+            // credentials, even when the caller is a super administrator.
+            existingAccountStrategy: 'reject',
             lockExistingAccount: true,
           }),
       );
 
       this.logger.warn(
-        `${actor.role} ${adminId} created or promoted ${requestedRole} account ${admin.id}`,
+        `${actor.role} ${adminId} created ${requestedRole} account ${admin.id}`,
       );
 
       return this.serializeAdminAccount(admin);
@@ -944,7 +949,7 @@ export class AdminService {
         'Un administrateur ne peut pas suspendre son propre compte',
       );
     }
-    if (isAdminRole(user.role) && !isSuperAdminRole(admin.role)) {
+    if ((isAdminRole(user.role) || user.role === UserRole.MARKETING_MANAGER) && !isSuperAdminRole(admin.role)) {
       throw new ForbiddenException(
         'Seul un super administrateur peut suspendre un compte administrateur',
       );
@@ -975,7 +980,7 @@ export class AdminService {
         message: 'Un compte supprimé ne peut pas être réactivé. La réutilisation du numéro dépend de l’origine de sa suppression.',
       });
     }
-    if (isAdminRole(user.role) && !isSuperAdminRole(admin.role)) {
+    if ((isAdminRole(user.role) || user.role === UserRole.MARKETING_MANAGER) && !isSuperAdminRole(admin.role)) {
       throw new ForbiddenException(
         'Seul un super administrateur peut reactiver un compte administrateur',
       );
@@ -1221,23 +1226,39 @@ export class AdminService {
     this.logger.warn(
       `Admin ${adminId} deactivating trip request ${tripRequestId}`,
     );
-    tripRequest.status = TripRequestStatus.CANCELLED;
-    await this.tripRequestRepository.save(tripRequest);
-    await this.driverOfferRepository.update(
-      { tripRequestId, status: In([DriverOfferStatus.PENDING]) },
-      { status: DriverOfferStatus.CANCELLED },
-    );
+    if (![TripRequestStatus.CANCELLED, TripRequestStatus.EXPIRED].includes(tripRequest.status)) {
+      await this.tripRequestsService.cancel(tripRequest.passengerId, tripRequestId);
+    }
 
     return this.getTripRequest(tripRequestId);
   }
 
   async deleteTripRequest(tripRequestId: string, adminId: string): Promise<void> {
     await this.ensureAdmin(adminId, 'Only admins can delete trip requests');
-    await this.findTripRequestOrFail(tripRequestId);
-
-    this.logger.warn(`Admin ${adminId} deleting trip request ${tripRequestId}`);
-    await this.driverOfferRepository.delete({ tripRequestId });
-    await this.tripRequestRepository.delete({ id: tripRequestId });
+    await this.tripRequestRepository.manager.transaction(async manager => {
+      const requests = manager.getRepository(TripRequest);
+      const request = await requests.findOne({
+        where: { id: tripRequestId }, lock: { mode: 'pessimistic_write' },
+      });
+      if (!request) throw new NotFoundException('Demande de trajet introuvable.');
+      if (![TripRequestStatus.CANCELLED, TripRequestStatus.EXPIRED].includes(request.status)) {
+        throw new ConflictException('Désactivez la demande avant de la supprimer.');
+      }
+      const activeOffer = await manager.withRepository(this.driverOfferRepository).exists({
+        where: { tripRequestId, status: In([DriverOfferStatus.PENDING, DriverOfferStatus.ACCEPTED]) },
+      });
+      if (activeOffer || (request.tripId && await manager.getRepository(Booking).exists({
+        where: {
+          tripId: request.tripId, passengerId: request.passengerId,
+          status: In([BookingStatus.PENDING, BookingStatus.ACCEPTED, BookingStatus.BOARDING_UNCERTAIN]),
+        },
+      }))) {
+        throw new ConflictException('Une offre ou une réservation active reste liée à cette demande.');
+      }
+      const result = await requests.softDelete({ id: tripRequestId, status: request.status });
+      if (result.affected !== 1) throw new ConflictException('La demande a changé.');
+    });
+    this.logger.warn(`Admin ${adminId} archived trip request ${tripRequestId}`);
   }
 
   private async ensureAdmin(adminId: string, message: string): Promise<User> {

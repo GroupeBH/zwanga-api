@@ -14,6 +14,7 @@ import {
 import { Booking } from '../bookings/entities/booking.entity';
 import { BookingDestinationChange } from '../bookings/destination-changes/booking-destination-change.entity';
 import { DestinationRecovery } from '../bookings/destination-changes/destination-recovery.entity';
+import { DestinationExitQuote } from '../bookings/destination-changes/destination-exit-quote.entity';
 import { BookingPassengerSeparation, BookingWait } from '../bookings/waiting/booking-wait.entity';
 import { Message } from '../chat/entities/message.entity';
 import { Rating } from '../ratings/entities/rating.entity';
@@ -65,6 +66,7 @@ export const typeOrmEntities = [
   Booking,
   BookingDestinationChange,
   DestinationRecovery,
+  DestinationExitQuote,
   BookingWait,
   BookingPassengerSeparation,
   Message,

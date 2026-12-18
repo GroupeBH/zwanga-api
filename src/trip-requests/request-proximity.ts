@@ -43,9 +43,19 @@ export const nearbyRequestDriverVisibilitySql = (requestId: string, driverId: st
       AND v.type::text = ANY(${requestVehicleTypesSql('vehicle_request')})
       WHERE vehicle_request.id = ${requestId})`;
 
+// Keep the 404 contract. Only a failed proximity check invites a location refresh.
+export class RequestOutOfZoneException extends NotFoundException {
+  constructor() {
+    super({
+      code: 'TRIP_REQUEST_OUT_OF_ZONE',
+      message: 'Cette commande est hors de votre zone de prise en charge. Actualisez votre position.',
+    });
+  }
+}
+
 /** Recheck before exposing contact details or committing a new pickup. Existing
  * assignments/history are deliberately not gated by the driver's current position. */
 export async function assertRequestDriverProximity(manager: EntityManager, requestId: string, driverId: string) {
   const rows = await manager.query(`SELECT 1 WHERE ${requestDriverProximitySql('$1', '$2')}`, [requestId, driverId]);
-  if (!rows.length) throw new NotFoundException('Cette commande est hors de votre zone de prise en charge. Actualisez votre position.');
+  if (!rows.length) throw new RequestOutOfZoneException();
 }

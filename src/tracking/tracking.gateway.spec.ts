@@ -22,7 +22,7 @@ describe('TrackingGateway boarding detection recovery', () => {
 
   beforeEach(() => {
     tripsService = {
-      ensureUserCanTrackTrip: jest.fn().mockResolvedValue(undefined),
+      ensureUserCanTrackTrip: jest.fn().mockResolvedValue({ isDriver: false }),
       updateDriverLocation: jest.fn(),
     };
     bookingsService = {
@@ -66,10 +66,21 @@ describe('TrackingGateway boarding detection recovery', () => {
       'passenger-1',
     );
     expect(client.join).toHaveBeenCalledWith('trip:trip-1');
+    expect(client.join).toHaveBeenCalledTimes(1);
     expect(
       bookingsService.evaluateAutomaticRideProgressForTrip,
     ).toHaveBeenCalledWith('trip-1');
     expect(client.emit).toHaveBeenCalledWith('booking_auto_progress', progress);
+  });
+
+  it('grants the private GPS room only to the verified driver and leaves both rooms', async () => {
+    const client = createClient();
+    tripsService.ensureUserCanTrackTrip.mockResolvedValue({ isDriver: true });
+    await gateway.handleJoinTrip(client, { tripId: 'trip-1' });
+    expect(client.join).toHaveBeenCalledWith('trip-driver:trip-1');
+    await gateway.handleLeaveTrip(client, { tripId: 'trip-1' });
+    expect(client.leave).toHaveBeenCalledWith('trip-driver:trip-1');
+    expect(client.leave).toHaveBeenCalledWith('trip:trip-1');
   });
 
   it('re-evaluates explicitly on foreground resume without emitting an empty duplicate event', async () => {

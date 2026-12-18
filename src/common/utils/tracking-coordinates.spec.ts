@@ -64,4 +64,13 @@ describe('tracking coordinates', () => {
       isFreshLocationTimestamp('2026-07-27T10:00:00.000Z', now),
     ).toBe(false);
   });
+  it('bounds future timestamps by the same five-second device clock tolerance', () => {
+    const now = new Date('2026-12-17T10:00:00Z');
+    for (const skew of [1, 4999, 5000]) {
+      expect(isFreshLocationTimestamp(new Date(now.getTime() + skew), now)).toBe(true);
+    }
+    for (const skew of [5001, 60_000, 86_400_000]) {
+      expect(isFreshLocationTimestamp(new Date(now.getTime() + skew), now)).toBe(false);
+    }
+  });
 });

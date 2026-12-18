@@ -573,6 +573,21 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
     await expect(shared.context(other.user.id, r.id)).rejects.toMatchObject({ status: 404 });
   });
 
+  it('hides even an expired invitation after a subsequent explicit request refusal', async () => {
+    const d = await driver(), r = await request(), reads = browsing();
+    await service.tick();
+    const [offer] = await offers(r.id);
+    await source.query(`UPDATE trip_request_dispatch_offers SET status='expired',
+      "expiresAt"=now() - interval '1 second' WHERE id=$1`, [offer.id]);
+    // The end of the ring alone does not constitute a refusal.
+    await expect(service.getOffer(d.user.id, offer.id)).resolves.toMatchObject({ actionable: false });
+    await expect(reads.findOne(r.id, d.user.id)).resolves.toMatchObject({ id: r.id });
+    await service.declineNearbyRequest(d.user.id, r.id);
+    await expect(reads.findOne(r.id, d.user.id)).rejects.toMatchObject({ status: 404 });
+    await expect(service.getOffer(d.user.id, offer.id)).rejects.toMatchObject({ status: 404 });
+    await expect(reads.findOne(r.id, r.passengerId)).resolves.toMatchObject({ id: r.id });
+  });
+
   it('never broadcasts a targeted refusal until its owner explicitly broadens the request', async () => {
     const chosen = await driver(), other = await driver(15.32), r = await request(), edits = editor();
     (edits as any).driverDispatch = service;
@@ -580,6 +595,8 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
     await service.tick();
     const [offer] = await offers(r.id);
     await service.respond(chosen.user.id, offer.id, 'decline');
+    await expect(service.getOffer(chosen.user.id, offer.id)).rejects.toMatchObject({ status: 404 });
+    await expect(browsing().findOne(r.id, chosen.user.id)).rejects.toMatchObject({ status: 404 });
     await service.tick();
     expect((await offers(r.id)).map(o => o.driverId)).toEqual([chosen.user.id]);
     await expect(edits.openToNearbyDrivers(other.user.id, r.id)).rejects.toMatchObject({ status: 404 });

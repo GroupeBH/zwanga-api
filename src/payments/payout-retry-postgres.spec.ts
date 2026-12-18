@@ -30,6 +30,9 @@ import {
 } from './entities/payment-transaction.entity';
 import { claimDriverPayoutPayment } from './flexpay-payout-state';
 import { claimReferralPayoutPayment } from './referral-payout-claim';
+import { PaymentsService } from './payments.service';
+import { PaymentSettlementRegistry } from './payment-settlement.registry';
+import { FlexPayPayoutPreparationError } from './flexpay-availability';
 import { TripPaymentMode } from './enums/trip-payment-mode.enum';
 
 const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
@@ -75,6 +78,7 @@ const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
           firstName: 'Synthetic',
           lastName: 'Admin',
           role: UserRole.SUPER_ADMIN,
+          status: UserStatus.ACTIVE,
         });
       await db
         .getRepository(KycDocument)
@@ -253,6 +257,57 @@ const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
     describe.each<PayoutRetryKind>(['driver_payout', 'referral_withdrawal'])(
       '%s',
       (kind) => {
+        it('switches a concurrent withdrawal to PawaPay once and preserves the reservation', async () => {
+          const { user } = await fixture(kind);
+          const common = {
+            id: randomUUID(), idempotencyKey: randomUUID(), amount: 10000, currency: 'CDF',
+            phone: '243891234567', requestedAt: new Date(),
+          };
+          if (kind === 'driver_payout') {
+            await db.getRepository(DriverPayout).save({
+              ...common, driverId: user.id, status: DriverPayoutStatus.PENDING,
+            });
+          } else {
+            await db.getRepository(ReferralWithdrawal).save({
+              ...common, userId: user.id, tokens: 1000, moneyPerToken: 10,
+              status: ReferralWithdrawalStatus.PENDING,
+            });
+          }
+          const payments = db.getRepository(PaymentTransaction);
+          const flex = { initiatePayout: jest.fn().mockRejectedValue(
+            new FlexPayPayoutPreparationError('Authentication unavailable'),
+          ) };
+          const pawa = {
+            isConfigured: () => true,
+            initiatePayout: jest.fn(async ({ paymentId }) => {
+              const stored = await payments.findOneByOrFail({ relatedEntityId: common.id });
+              expect(stored).toMatchObject({ orderNumber: paymentId, status: PaymentStatus.PENDING,
+                provider: PaymentProvider.PAWAPAY });
+              return { accepted: true, status: 'ACCEPTED', raw: {} };
+            }),
+          };
+          const service = new PaymentsService(payments,
+            { get: key => key === 'PAWAPAY_PAYOUTS_ENABLED' ? 'true' : undefined } as any,
+            flex as any, pawa as any, new PaymentSettlementRegistry());
+          const send = () => service.initiatePayout({
+            userId: user.id, relatedEntityType: kind, relatedEntityId: common.id,
+            purpose: kind === 'driver_payout' ? PaymentPurpose.DRIVER_PAYOUT : PaymentPurpose.REFERRAL_PAYOUT,
+            currency: common.currency, amount: common.amount, phone: common.phone,
+            description: 'Synthetic withdrawal',
+          });
+          const results = await Promise.all([send(), send(), send()]);
+          const final = await send();
+          expect(results.every(r => r.id === final.id)).toBe(true);
+          expect(final).toMatchObject({ provider: PaymentProvider.PAWAPAY, status: PaymentStatus.INITIATED });
+          expect(await payments.countBy({ relatedEntityId: common.id })).toBe(1);
+          expect(flex.initiatePayout).toHaveBeenCalledTimes(1);
+          expect(pawa.initiatePayout).toHaveBeenCalledTimes(1);
+          expect(pawa.initiatePayout).toHaveBeenCalledWith(expect.objectContaining({
+            amount: common.amount, phone: common.phone, paymentId: final.orderNumber,
+            clientReferenceId: final.reference,
+          }));
+        });
+
         it('serializes simultaneous admin retries, preserves value/recipient, and never resends on replay', async () => {
           const f = await fixture(kind);
           expect(await payoutRetryDetails(db.manager, kind, f.original, f.payment)).toMatchObject({

@@ -22,6 +22,8 @@ import { RedisService } from '../common/services/redis.service';
 import { KeccelOtpService } from '../keccel-otp/keccel-otp.service';
 import { OTP_SMS_MESSAGES } from '../keccel-otp/otp-messages';
 import { OtpService } from '../otp/otp.service';
+import { loginAttemptKeys } from './login-attempt';
+import { loginAccountLimitKey } from './login-account-limits';
 
 describe('PIN reset security', () => {
   const userId = '123e4567-e89b-42d3-a456-426614174000';
@@ -38,6 +40,7 @@ describe('PIN reset security', () => {
     verifyOtp: jest.Mock;
   };
   let redisService: {
+    getClient: jest.Mock;
     get: jest.Mock;
     set: jest.Mock;
     consumeIfValueMatches: jest.Mock;
@@ -50,6 +53,7 @@ describe('PIN reset security', () => {
   };
   let failCommit: boolean;
   let values: Map<string, string>;
+  let resetProtection: jest.Mock;
 
   afterEach(() => jest.restoreAllMocks());
 
@@ -65,6 +69,8 @@ describe('PIN reset security', () => {
       accessToken: 'access-token',
       refreshToken: 'refresh-token',
       lastPinResetTokenHash: null,
+      googleId: 'old-google-identity',
+      appleId: 'old-apple-identity',
     } as User;
     failCommit = false;
     values = new Map([[`auth:pin-reset-otp:${userId}`, 'pending']]);
@@ -101,7 +107,9 @@ describe('PIN reset security', () => {
       sendOtp: jest.fn().mockResolvedValue({ success: true }),
       verifyOtp: jest.fn().mockResolvedValue({ valid: true }),
     };
+    resetProtection = jest.fn().mockResolvedValue(0);
     redisService = {
+      getClient: jest.fn(() => ({ eval: resetProtection })),
       get: jest.fn(async (key) => values.get(key) ?? null),
       set: jest.fn(async (key, value) => {
         values.set(key, value);
@@ -154,7 +162,6 @@ describe('PIN reset security', () => {
   it('defensively refuses a PIN change without the old PIN', async () => {
     const usersService = new UsersService(
       userRepository as any,
-      {} as any,
       {} as any,
       {} as any,
       {} as any,
@@ -302,6 +309,8 @@ describe('PIN reset security', () => {
     await service.resetPin({ resetToken, newPin: '5678' });
     expect(await bcrypt.compare('5678', user.password)).toBe(true);
     expect(user.accessToken).toBeNull();
+    expect(user.googleId).toBeNull();
+    expect(user.appleId).toBeNull();
     expect(user.refreshToken).toBeNull();
     await expect(
       service.verifyPinResetOtp({ phone: user.phone, otp: '123456' }),
@@ -411,6 +420,8 @@ describe('PIN reset security', () => {
       password: user.password,
       accessToken: null,
       refreshToken: null,
+      googleId: null,
+      appleId: null,
       lastPinResetTokenHash: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
     expect(transactionManager.findOne).toHaveBeenCalledWith(
@@ -439,6 +450,43 @@ describe('PIN reset security', () => {
     });
   }
 
+  it('clears only this canonical account login protection after a verified recovery', async () => {
+    const dto = await issueProof();
+    user.phone = '0831919710';
+    await service.resetPin(dto);
+    expect(resetProtection.mock.calls.map(call => call[1].keys)).toEqual([
+      loginAttemptKeys(user.phone),
+      [`throttle:v2:${loginAccountLimitKey(user.phone)}`],
+      [`throttle:v2:${loginAccountLimitKey(user.phone, 86400000)}`],
+    ]);
+    expect(transactionManager.update.mock.invocationCallOrder[0])
+      .toBeLessThan(resetProtection.mock.invocationCallOrder[0]);
+    resetProtection.mockClear();
+    await expect(service.resetPin(dto)).rejects.toBeInstanceOf(BadRequestException);
+    expect(resetProtection).not.toHaveBeenCalled();
+  });
+
+  it('keeps the proof and rolls back the PIN if resetting login protection fails', async () => {
+    const dto = await issueProof();
+    resetProtection.mockRejectedValueOnce(new Error('internal Redis address withheld'));
+    await expect(service.resetPin(dto)).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(user.password).toBe('previous-hash');
+    expect(user.lastPinResetTokenHash).toBeNull();
+    expect(user.googleId).toBe('old-google-identity');
+    expect(values.has(`auth:pin-reset:${userId}`)).toBe(true);
+    await expect(service.resetPin(dto)).resolves.toHaveProperty('message');
+  });
+
+  it('bounds a stalled unlock under the row lock and allows retry', async () => {
+    const dto = await issueProof();
+    resetProtection.mockImplementationOnce(() => new Promise(() => undefined));
+    await expect(service.resetPin(dto)).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(user.password).toBe('previous-hash');
+    expect(user.lastPinResetTokenHash).toBeNull();
+    expect(values.has(`auth:pin-reset:${userId}`)).toBe(true);
+    await expect(service.resetPin(dto)).resolves.toHaveProperty('message');
+  });
+
   it('keeps the proof and old PIN after a database write failure, allowing a retry', async () => {
     const dto = await issueProof();
     const proof = values.get(`auth:pin-reset:${userId}`);
@@ -448,6 +496,8 @@ describe('PIN reset security', () => {
     await expect(service.resetPin(dto)).rejects.toThrow('database unavailable');
     expect(user.password).toBe('previous-hash');
     expect(user.lastPinResetTokenHash).toBeNull();
+    expect(user.googleId).toBe('old-google-identity');
+    expect(user.appleId).toBe('old-apple-identity');
     expect(values.get(`auth:pin-reset:${userId}`)).toBe(proof);
     await expect(service.resetPin(dto)).resolves.toHaveProperty('message');
     expect(await bcrypt.compare('5678', user.password)).toBe(true);
@@ -459,6 +509,8 @@ describe('PIN reset security', () => {
     await expect(service.resetPin(dto)).rejects.toThrow('commit failed');
     expect(user.password).toBe('previous-hash');
     expect(values.has(`auth:pin-reset:${userId}`)).toBe(true);
+    expect(user.googleId).toBe('old-google-identity');
+    expect(user.appleId).toBe('old-apple-identity');
     failCommit = false;
     await expect(service.resetPin(dto)).resolves.toHaveProperty('message');
   });
@@ -513,6 +565,7 @@ describe('PIN reset security', () => {
         BadRequestException,
       );
       expect(transactionManager.update).not.toHaveBeenCalled();
+      expect(resetProtection).not.toHaveBeenCalled();
     },
   );
 
@@ -531,6 +584,7 @@ describe('PIN reset security', () => {
         BadRequestException,
       );
       expect(transactionManager.update).not.toHaveBeenCalled();
+      expect(resetProtection).not.toHaveBeenCalled();
     },
   );
 });

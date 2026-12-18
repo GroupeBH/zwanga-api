@@ -15,7 +15,7 @@ import {
 } from './entities/vehicle.entity';
 import { User } from '../users/entities/user.entity';
 import { lockAvailableAccounts } from '../users/account-availability';
-import { isAdminRole } from '../users/user-role.policy';
+import { isBackOfficeRole } from '../users/user-role.policy';
 import { activateRequestedDriver } from '../users/driver-activation';
 import { Trip, TripStatus } from '../trips/entities/trip.entity';
 import {
@@ -485,7 +485,7 @@ export class VehiclesService {
   }
 
   private assertPublicOwnerCanRegisterVehicle(owner: User): void {
-    if (isAdminRole(owner.role)) {
+    if (isBackOfficeRole(owner.role)) {
       throw new BadRequestException(
         'Les comptes administrateurs ne peuvent pas enregistrer de véhicule conducteur',
       );

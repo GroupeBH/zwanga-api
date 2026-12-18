@@ -172,10 +172,11 @@ async function bootstrap() {
   });
 
   const configService = app.get(ConfigService);
-  const trustedProxies = trustedProxyCidrs(configService.get<string>('TRUSTED_PROXY_CIDRS'));
+  const trustedProxies = trustedProxyCidrs(
+    configService.get<string>('TRUSTED_PROXY_CIDRS'),
+    configService.get<string>('NODE_ENV'),
+  );
   app.set('trust proxy', trustedProxies);
-  if (!trustedProxies && configService.get('NODE_ENV') === 'production')
-    app.get(WINSTON_MODULE_NEST_PROVIDER).warn('TRUSTED_PROXY_CIDRS absent: configure the load-balancer subnet CIDRs before enabling pre-auth IP limits.', 'Bootstrap');
   const apiPrefix = configService.get<string>('API_PREFIX') || 'api/v1';
   configureHttpSecurity(app.getHttpAdapter().getInstance(), apiPrefix);
   const redisIoAdapter = new RedisSocketIoAdapter(app, configService);

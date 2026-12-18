@@ -51,6 +51,11 @@ describe('self-service user role policy', () => {
     expect(roleHasAccess(UserRole.ADMIN, UserRole.SUPER_ADMIN)).toBe(false);
     expect(isAdminRole(UserRole.MARKETER)).toBe(false);
     expect(isMarketerRole(UserRole.MARKETER)).toBe(true);
+    expect(isBackOfficeRole(UserRole.MARKETING_MANAGER)).toBe(true);
+    expect(isSelfServiceUserRole(UserRole.MARKETING_MANAGER)).toBe(false);
+    expect(roleHasAccess(UserRole.MARKETING_MANAGER, UserRole.ADMIN)).toBe(false);
+    expect(roleHasAccess(UserRole.MARKETING_MANAGER, UserRole.SUPER_ADMIN)).toBe(false);
+    expect(roleHasAccess(UserRole.MARKETER, UserRole.MARKETING_MANAGER)).toBe(false);
     expect(isBackOfficeRole(UserRole.MARKETER)).toBe(true);
     expect(isBackOfficeRole(UserRole.ADMIN)).toBe(true);
     expect(isBackOfficeRole(UserRole.PASSENGER)).toBe(false);

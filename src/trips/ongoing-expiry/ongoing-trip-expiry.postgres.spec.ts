@@ -4,6 +4,7 @@ import { DataSource, EntitySchema } from 'typeorm';
 import { IsolatedPostgres } from '../../../test/isolated-postgres';
 import { Notification } from '../../notifications/entities/notification.entity';
 import { OngoingTripExpiry1780000155000 } from '../../database/migrations/1780000155000-OngoingTripExpiry';
+import { TripLifecycleGuards1780000171000 } from '../../database/migrations/1780000171000-TripLifecycleGuards';
 import { TypeOrmOngoingTripExpiryRepository } from './typeorm-ongoing-trip-expiry.repository';
 import {
   EMPTY_ONGOING_EXPIRY_AGE_MS,
@@ -52,7 +53,10 @@ const now = new Date('2026-12-06T12:00:00Z');
         "completedAt" timestamp,"departurePoint" geography(Point,4326),"arrivalPoint" geography(Point,4326),
         "updatedAt" timestamp DEFAULT now());
       CREATE TABLE bookings(id uuid PRIMARY KEY,"tripId" uuid REFERENCES trips,"passengerId" uuid,
-        status text DEFAULT 'accepted',"pickedUp" boolean DEFAULT true,
+        status text DEFAULT 'accepted',"pickedUp" boolean DEFAULT false,
+        "pickedUpAt" timestamp,"pickedUpConfirmedByPassenger" boolean DEFAULT false,"pickedUpConfirmedAt" timestamp,
+        "paymentMode" text DEFAULT 'points',"paymentTransactionId" uuid,"paymentReference" text,
+        "mixedPaymentAt" timestamptz,"mixedTokenAmount" numeric DEFAULT 0,
         "droppedOff" boolean DEFAULT false,"droppedOffAt" timestamp,
         "droppedOffConfirmedByPassenger" boolean DEFAULT false,"droppedOffConfirmedAt" timestamp,
         "arrivalPrompt" jsonb DEFAULT '{"state":"pending"}',"updatedAt" timestamp DEFAULT now(),
@@ -62,6 +66,7 @@ const now = new Date('2026-12-06T12:00:00Z');
       try {
         await runner.startTransaction();
         await new OngoingTripExpiry1780000155000().up(runner);
+        await new TripLifecycleGuards1780000171000().up(runner);
         await runner.commitTransaction();
       } finally {
         await runner.release();
@@ -119,6 +124,21 @@ const now = new Date('2026-12-06T12:00:00Z');
       );
       return { trip, booking };
     }
+    it('ages from the last explicit pause or resume while preserving the original start', async () => {
+      const resumed = await seed({ empty: true });
+      const paused = await seed({ empty: true, status: 'upcoming' });
+      const anchor = new Date(now.getTime() - EMPTY_ONGOING_EXPIRY_AGE_MS);
+      await db.query('UPDATE trips SET "ongoingExpiryAnchorAt"=$1', [anchor]);
+      expect(await repository.claim(now)).toHaveLength(0);
+      const later = new Date(now.getTime() + 1);
+      const batch = await repository.claim(later);
+      expect(batch).toHaveLength(2);
+      expect(await repository.expireEmpty(batch.find(c => c.id === paused.id)!, later)).toBe(true);
+      const original = (await state(resumed.id)).trip.startedAt;
+      await db.query('UPDATE trips SET "ongoingExpiryAnchorAt"=$2 WHERE id=$1', [resumed.id, now]);
+      expect(await repository.expireEmpty(batch.find(c => c.id === resumed.id)!, later)).toBe(false);
+      expect((await state(resumed.id)).trip.startedAt).toEqual(original);
+    });
     it('expires only ongoing rides strictly older than 24 h, leaving exactly 24 h and terminal rides alone', async () => {
       const eligible = await seed();
       await seed({ age: ONGOING_EXPIRY_AGE_MS });
@@ -129,7 +149,7 @@ const now = new Date('2026-12-06T12:00:00Z');
         eligible.id,
       ]);
     });
-    it('expires trip, unresolved booking and its request atomically without dropoff or financial writes', async () => {
+    it('expires trip, unpaid unboarded booking and its request atomically without dropoff or changing payment fields', async () => {
       const f = await seed({ request: true });
       const [candidate] = await repository.claim(now);
       expect(
@@ -146,7 +166,7 @@ const now = new Date('2026-12-06T12:00:00Z');
       });
       expect(booking).toMatchObject({
         status: 'expired',
-        pickedUp: true,
+        pickedUp: false,
         droppedOff: false,
         droppedOffAt: null,
         droppedOffConfirmedByPassenger: false,
@@ -213,6 +233,62 @@ const now = new Date('2026-12-06T12:00:00Z');
       const previous = (await state(f.id)).booking;
       expect(await repository.expire(candidate, 12000, now)).toBe(true);
       expect((await state(f.id)).booking).toEqual(previous);
+    });
+    it.each([
+      `"paymentStatus"='succeeded'`,
+      `"paymentStatus"='initiated'`,
+      `"paymentStatus"=NULL`,
+      `"paymentMode"='electronic'`,
+      `"paymentTransactionId"=gen_random_uuid()`,
+      `"paymentReference"='test-reference'`,
+      `"mixedPaymentAt"=now()`,
+      `"mixedTokenAmount"=10`,
+      `"cashReceivedAt"=now()`,
+      `"pickedUp"=true,"paymentMode"='cash'`,
+      `"pickedUp"=true`,
+      `"pickedUpAt"=now()`,
+      `"pickedUpConfirmedByPassenger"=true`,
+      `"pickedUpConfirmedAt"=now()`,
+    ])('defers the entire ride without financial/boarding mutation when %s', async change => {
+      const f = await seed({ request: true });
+      const [candidate] = await repository.claim(now);
+      await db.query(`UPDATE bookings SET ${change} WHERE id=$1`, [f.bookingId]);
+      const before = (await state(f.id)).booking;
+      expect(await repository.expire(candidate, 12000, now)).toBe(false);
+      const after = await state(f.id);
+      expect(after.booking).toEqual(before);
+      expect(after.trip).toMatchObject({ status: 'ongoing', expiredAt: null, ongoingExpiryLease: null });
+      expect((await db.query('SELECT status FROM trip_requests WHERE id=$1', [f.requestId]))[0].status)
+        .toBe('driver_selected');
+      expect(await repository.claim(now)).toHaveLength(0);
+      const later = new Date(now.getTime() + 3600001);
+      const [retry] = await repository.claim(later);
+      expect(await repository.expire(retry, 12000, later)).toBe(false);
+      const notifications = await db.query('SELECT * FROM notifications');
+      expect(notifications).toHaveLength(2);
+      expect(notifications.every(n => n.data.type === 'trip_expiry_review_required')).toBe(true);
+    });
+    it('rechecks a payment committed concurrently before touching any other booking', async () => {
+      const f = await seed();
+      const other = randomUUID();
+      await db.query('INSERT INTO bookings(id,"tripId","passengerId") VALUES($1,$2,$3)', [other, f.id, randomUUID()]);
+      const [candidate] = await repository.claim(now);
+      const runner = db.createQueryRunner();
+      await runner.startTransaction();
+      let expiry: Promise<boolean> | undefined;
+      try {
+        await runner.query(`UPDATE bookings SET "paymentStatus"='initiated' WHERE id=$1`, [f.bookingId]);
+        expiry = repository.expire(candidate, 12000, now);
+        // Commit while the expiry worker is contending for the booking lock.
+        await runner.commitTransaction();
+        expect(await expiry).toBe(false);
+        expect((await state(f.id)).trip.status).toBe('ongoing');
+        expect((await db.query('SELECT status FROM bookings WHERE id=$1', [other]))[0].status).toBe('accepted');
+      } finally {
+        if (runner.isTransactionActive) await runner.rollbackTransaction();
+        await expiry?.catch(() => {});
+        await runner.release();
+      }
     });
     it('claims empty rides strictly after 5 h regardless of road distance or coordinates', async () => {
       const f = await seed({

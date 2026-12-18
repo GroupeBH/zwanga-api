@@ -11,7 +11,7 @@ export async function createDocumentContinuation(
   application: ServiceApplication, dto: UpdateDocumentCaseDto, addedDocuments: string[],
 ) {
   const draft = await manager.findOne(ProServiceCase, { where: { ownerId: source.ownerId!, serviceCode: 'documents',
-    status: In(['submitted', 'reviewing', 'needs_info', 'quoted', 'rejected', 'cancelled']) }, order: { createdAt: 'DESC' } });
+    status: In(['submitted', 'reviewing', 'needs_info', 'quoted', 'rejected']) }, order: { createdAt: 'DESC' } });
   if (draft) throw new ConflictException({ code: 'DOCUMENT_REQUEST_ALREADY_EXISTS', existingCaseId: draft.id,
     message: 'Une demande de documents attend déjà votre suivi. Complétez-la avant d’en ouvrir une autre.' });
   if (await manager.findOneBy(ProServiceCase, { submissionKey: dto.mutationId }))

@@ -4,7 +4,7 @@ import {
   KycStatus,
 } from './entities/kyc-document.entity';
 import { User, UserRole, UserStatus } from './entities/user.entity';
-import { isAdminRole } from './user-role.policy';
+import { isBackOfficeRole } from './user-role.policy';
 
 export const LATEST_IDENTITY_ORDER = { createdAt: 'DESC', id: 'DESC' } as const;
 export type ProfileIdentityStatus =
@@ -69,7 +69,7 @@ export function buildProfileState(user: User): ProfileState {
   const isDriver = user.role === UserRole.DRIVER;
   const requested = isDriver || Boolean(user.driverOnboardingRequestedAt);
   const restricted =
-    isAdminRole(user.role) ||
+    isBackOfficeRole(user.role) ||
     !user.isActive ||
     user.status === UserStatus.SUSPENDED ||
     user.status === UserStatus.INACTIVE;

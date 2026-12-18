@@ -62,14 +62,25 @@ export class WsSessionService implements OnModuleInit, OnModuleDestroy {
   async connect(socket: Socket, jwt: JwtService, config: ConfigService): Promise<boolean> {
     try {
       if (this.stopping) { socket.disconnect(); return false; }
+      if (!socket.connected) return false;
       if (this.sessions.size >= 2000 || !(await authenticateSocket(socket, jwt, config))) {
         socket.disconnect();
         return false;
       }
+      if (!socket.connected) return false;
       const token = socket.handshake.auth?.token ?? /^Bearer\s+(\S+)$/i.exec(String(socket.handshake.headers.authorization ?? ''))?.[1];
       const userId = socketUserId(socket);
       const attempts = await new RedisThrottlerStorage(this.redis).increment(`ws:connect:${userId}`, 60_000);
-      if (attempts.totalHits > 30 || !this.allowed((await this.users([userId]))[0], token)) {
+      if (!socket.connected) return false;
+      if (attempts.totalHits > 30) {
+        this.close(socket);
+        return false;
+      }
+      const user = (await this.users([userId]))[0];
+      // disconnect may have fired during JWT, Redis or SQL verification, before
+      // any registered session/listener existed. Never retain that dead socket.
+      if (!socket.connected) return false;
+      if (!this.allowed(user, token) || Number(socket.data.authExpiresAt) <= Date.now()) {
         this.close(socket);
         return false;
       }

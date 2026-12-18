@@ -114,6 +114,29 @@ describe('PawaPay refund lifecycle', () => {
     reason: 'Remboursement approuvé',
   });
 
+  it('lists sandbox and legacy limits without exposing merchant callback addresses', async () => {
+    const operation = { status: 'OPERATIONAL', callbackUrl: 'https://example.invalid/private' };
+    pawa.getActiveConfiguration = jest.fn().mockResolvedValue({
+      countries: [{ country: 'COD', providers: [{ provider: 'AIRTEL_COD', currencies: [
+        { currency: 'CDF', operationTypes: {
+          DEPOSIT: { ...operation, minAmount: '10' },
+          PAYOUT: { ...operation, maxAmount: '20' },
+          REFUND: operation,
+        } },
+        { currency: 'USD', operationTypes: [
+          { DEPOSIT: { ...operation, minTransactionLimit: '1' } },
+          { operationType: 'PAYOUT', ...operation, maxTransactionLimit: '2' },
+        ] },
+      ] }] }],
+    });
+    const methods = await service.getSupportedMethods();
+    expect(methods).toMatchObject([{ currencies: [
+      { operationTypes: [{ type: 'DEPOSIT', minAmount: '10' }, { type: 'PAYOUT', maxAmount: '20' }] },
+      { operationTypes: [{ type: 'DEPOSIT', minAmount: '1' }, { type: 'PAYOUT', maxAmount: '2' }] },
+    ] }]);
+    expect(JSON.stringify(methods)).not.toContain('private');
+  });
+
   it('persists the UUID before the financial POST and reuses it idempotently', async () => {
     pawa.initiateRefund.mockImplementationOnce(async (input) => {
       expect(refunds.get(input.refundId)?.status).toBe(

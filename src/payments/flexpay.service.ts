@@ -12,6 +12,7 @@ import { isAxiosError, type AxiosError } from 'axios';
 import { PaymentMethod } from './entities/payment-transaction.entity';
 import { formatPaymentLogPayload } from './payment-log.util';
 import { PaymentGatewayUnavailableError } from './payment-provider.policy';
+import { flexPaySubmissionError } from './flexpay-availability';
 import { PaymentProvider } from './entities/payment-transaction.entity';
 import { FlexPayPayoutClient } from './flexpay-payout.client';
 
@@ -191,6 +192,7 @@ export class FlexPayService {
             Accept: 'application/json',
           },
           timeout: this.getRequestTimeoutMs(),
+          maxRedirects: 0,
         }),
       );
 
@@ -204,6 +206,7 @@ export class FlexPayService {
       this.handleHttpError(
         error,
         'Initialisation paiement Mobile Money FlexPay',
+        true,
       );
     }
   }
@@ -471,7 +474,7 @@ export class FlexPayService {
     return `${phone.slice(0, 3)}***${phone.slice(-4)}`;
   }
 
-  private handleHttpError(error: unknown, context: string): never {
+  private handleHttpError(error: unknown, context: string, submission = false): never {
     if (error instanceof HttpException) {
       throw error;
     }
@@ -489,11 +492,11 @@ export class FlexPayService {
     this.logger.error(
       `${context} failed: status=${status}, code=${code}, method=${method}, url=${url}, reason=${publicReason ?? 'none'}, response=${responseData}`,
     );
-    throw new BadGatewayException(
-      publicReason
-        ? `${context} indisponible (${publicReason})`
-        : `${context} indisponible`,
-    );
+    const message = publicReason
+      ? `${context} indisponible (${publicReason})`
+      : `${context} indisponible`;
+    if (submission) throw flexPaySubmissionError(error, message);
+    throw new BadGatewayException(message);
   }
 
   private getPublicHttpErrorReason(error: AxiosError): string | null {

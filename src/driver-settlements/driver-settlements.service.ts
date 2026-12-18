@@ -40,6 +40,7 @@ import {
 } from './entities/driver-payout.entity';
 import { RequestDriverPayoutDto } from './dto/driver-settlement.dto';
 import { getPayoutFailureMessage, normalizePayoutPhone, PAYOUT_MESSAGES } from '../payments/payout-policy';
+import { type ClientPaymentTransaction, toClientPayment } from '../payments/payment-client-projection';
 import { settleCashSubsidy } from './cash-subsidy-settlement';
 import { upgradePaidCashSubsidy, earningReconciliationRequired } from './paid-cash-subsidy';
 import { sumConfirmedDriverCash } from './driver-cash-summary';
@@ -87,7 +88,8 @@ export interface DriverBookingRevenueSummary extends DriverTripRevenueSummary {
   dropoffConfirmed: boolean;
 }
 
-export type DriverPayoutResponse = DriverPayout & {
+export type DriverPayoutResponse = Omit<DriverPayout, 'paymentTransaction'> & {
+  paymentTransaction: ClientPaymentTransaction | null;
   orderNumber: string | null;
   paymentMessage: string | null;
   reference: string | null;
@@ -1248,7 +1250,7 @@ export class DriverSettlementsService implements OnModuleInit {
     return {
       ...payout,
       amount: Number(payout.amount),
-      paymentTransaction: payment,
+      paymentTransaction: payment ? toClientPayment(payment) : null,
       orderNumber: payment?.orderNumber ?? null,
       paymentMessage,
       failureReason: payout.failureReason ? getPayoutFailureMessage(payout.failureReason) : null,
@@ -1259,7 +1261,7 @@ export class DriverSettlementsService implements OnModuleInit {
 
   private logDriverPayoutResponse(
     step: string,
-    payout: DriverPayout,
+    payout: Omit<DriverPayout, 'paymentTransaction'>,
     payment: PaymentTransaction | null,
   ): void {
     this.logger.warn(

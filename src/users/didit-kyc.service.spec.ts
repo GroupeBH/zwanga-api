@@ -86,7 +86,7 @@ describe('DiditKycService', () => {
       provider: KycProvider.DIDIT,
       diditSessionId: 'session-1',
       diditSessionNumber: null,
-      diditWorkflowId: null,
+      diditWorkflowId: 'workflow-1',
       diditVendorData: null,
       diditSessionStatus: null,
       diditLastSyncedAt: null,
@@ -149,6 +149,41 @@ describe('DiditKycService', () => {
     );
   });
 
+  it.each([null, 'session-1'])('leaves a newer legacy decision intact even with a leftover session %s', async diditSessionId => {
+    const latest = { ...kyc, id: 'newer', status: KycStatus.REJECTED, provider: KycProvider.LEGACY, diditSessionId };
+    txKycRepository.findOne.mockResolvedValue(latest);
+    await expect((service as any).applyDiditState({ userId: user.id, source: 'webhook',
+      payload: { session_id: 'session-1', status: 'Approved', vendor_data: user.id } })).resolves.toBe(latest);
+    expect(txKycRepository.save).not.toHaveBeenCalled();
+    expect(txUserRepository.update).not.toHaveBeenCalled();
+  });
+  it.each([{ workflow_id: 'other' }, { decision: { workflow_id: 'other' } }, {}])(
+    'rejects an unbound approval or conflicting workflow %j', async values => {
+      kyc.diditWorkflowId = null;
+      (global.fetch as jest.Mock).mockResolvedValue(createFetchResponse({
+        session_id: 'session-1', vendor_data: user.id, status: 'Approved', ...values,
+      }));
+      await expect(service.syncSession(user.id, { sessionId: 'session-1' })).rejects.toMatchObject({
+        status: 502, response: { code: 'KYC_PROVIDER_WORKFLOW_MISMATCH' },
+      });
+      expect(txKycRepository.save).not.toHaveBeenCalled();
+      expect(txUserRepository.update).not.toHaveBeenCalled();
+    },
+  );
+  it.each([{ matches: [{}] }, { first_name: 'Different' }, { last_name: 'Different' }])(
+    'keeps flagged identities pending even across subsequent sparse responses %#', async doc => {
+      const response = { session_id: 'session-1', vendor_data: user.id, status: 'Approved' };
+      (global.fetch as jest.Mock).mockResolvedValueOnce(createFetchResponse({ ...response, id_verifications: [doc] }))
+        .mockResolvedValueOnce(createFetchResponse(response));
+      for (let i = 0; i < 2; i++) {
+        const saved = await service.syncSession(user.id, { sessionId: 'session-1' });
+        expect(saved?.status).toBe(KycStatus.PENDING);
+        expect(saved?.providerMetadata).toMatchObject({ reviewRequired: true });
+        expect(user.status).toBe(UserStatus.PENDING_KYC);
+      }
+    },
+  );
+
   it('does not let a late Didit decision overwrite a newer AWS dossier', async () => {
     const aws = { ...kyc, provider: KycProvider.AWS, diditSessionId: null };
     txKycRepository.findOne.mockResolvedValue(aws);
@@ -199,6 +234,40 @@ describe('DiditKycService', () => {
       source: 'sync', payload: { status, vendor_data: user.id } });
     expect(kyc.status).toBe(KycStatus.PENDING);
     expect(txKycRepository.save).toHaveBeenCalled();
+  });
+
+  it('rejects a delayed session creation when the same row has already switched sessions', async () => {
+    const existingKyc = { ...kyc };
+    kyc.diditSessionId = 'newer-session';
+    await expect((service as any).applyDiditState({
+      userId: user.id, existingKyc, source: 'session_created',
+      sessionId: 'late-session', payload: { status: 'Not Started', vendor_data: user.id },
+    })).rejects.toMatchObject({ status: 409 });
+    expect(kyc.diditSessionId).toBe('newer-session');
+    expect(txKycRepository.save).not.toHaveBeenCalled();
+    expect(evidence.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('does not recreate a removed dossier when the provider responds late', async () => {
+    txKycRepository.findOne.mockResolvedValue(null);
+    await expect((service as any).applyDiditState({
+      userId: user.id, existingKyc: kyc, source: 'sync',
+      sessionId: kyc.diditSessionId, payload: { status: 'Approved', vendor_data: user.id },
+    })).rejects.toMatchObject({ status: 409 });
+    expect(txKycRepository.save).not.toHaveBeenCalled();
+    expect(txUserRepository.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses a creation response that reuses a session bound to another dossier', async () => {
+    txKycRepository.findOne.mockResolvedValueOnce(kyc).mockResolvedValueOnce({
+      ...kyc, id: 'other-dossier', userId: 'other-user', diditSessionId: 'bound-session',
+    });
+    await expect((service as any).applyDiditState({
+      userId: user.id, existingKyc: kyc, source: 'session_created',
+      sessionId: 'bound-session', payload: { status: 'Not Started', vendor_data: user.id },
+    })).rejects.toMatchObject({ status: 409 });
+    expect(txKycRepository.save).not.toHaveBeenCalled();
+    expect(evidence.enqueue).not.toHaveBeenCalled();
   });
 
   it('does not overwrite an approval that committed during session creation', async () => {

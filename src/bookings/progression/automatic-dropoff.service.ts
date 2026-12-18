@@ -90,7 +90,7 @@ export class AutomaticDropoffService {
         driverDistanceToDestination <=
           this.AUTO_DROPOFF_DIRECT_CONFIRM_THRESHOLD_METERS)
     ) {
-      return this.completeAutomaticDropoff(
+      const completed = await this.completeAutomaticDropoff(
         booking,
         now,
         passage
@@ -98,6 +98,7 @@ export class AutomaticDropoffService {
           : 'automatic_driver_destination',
         afterConfirmed,
       );
+      return completed ?? this.observeAssistedArrival(booking, destinationHistory);
     }
 
     if (
@@ -172,6 +173,15 @@ export class AutomaticDropoffService {
     detectionMethod: string,
     afterConfirmed: AfterAutomaticDropoff,
   ): Promise<AutomaticRideProgressEvent | null> {
+    // Includes calls from trip-wide completion: driver's arrival is not proof
+    // that this passenger reached their own destination.
+    const passengerDistance = this.calculatePointDistanceMeters(
+      booking.passengerCurrentLocation, this.getDropoffPoint(booking),
+    );
+    if (!this.hasFreshGpsPair(booking, now) || passengerDistance === null ||
+        passengerDistance > this.AUTO_DROPOFF_PASSENGER_STAY_THRESHOLD_METERS) {
+      return null;
+    }
     const pickedUpAt = booking.pickedUpAt ?? now;
     const passengerDestinationApproachNotifiedAt =
       booking.passengerDestinationApproachNotifiedAt ?? now;
