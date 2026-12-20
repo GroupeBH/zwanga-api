@@ -223,7 +223,7 @@ export class TripRequestsController {
       'Le passager consulte sa demande. Avant acceptation, seuls les conducteurs autorisés à 5 km maximum du départ peuvent la voir, avec leurs propres offres. Après acceptation, le passager et le conducteur sélectionné conservent l’accès indépendamment de la distance.',
   })
   async findOne(@Param('id') id: string, @Request() req) {
-    return this.tripRequestsService.findOne(id, req.user.userId);
+    return this.tripRequestsService.findOne(id, req.user.userId, { includeDriverSchedule: true });
   }
 
   @Get(':id/passenger-contact')

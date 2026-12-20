@@ -59,7 +59,7 @@ export function driverScheduleConflictSql(
     .map(query => `EXISTS (${query})`).join(' OR ')})`;
 }
 
-/** Read only on rejection, using the exact same predicates as admission. */
+/** Shared by driver detail and rejection, using the exact same predicates as admission. */
 export async function findDriverRequestConflict(manager: EntityManager, driverId: string, requestId: string) {
   const summary = (alias: string, kind: 'trip' | 'request', date: string, status = `${alias}.status::text`) =>
     `'${kind}'::text AS kind, ${alias}.id, $1::uuid AS "driverId",

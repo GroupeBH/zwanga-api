@@ -9,7 +9,7 @@ import { requestVehicleTypes, resolveRequestVehicleTypes, requestVehicleTypeFilt
 import { ChangeRequestDriverDto } from './dto/change-request-driver.dto';
 import { assertSequentialInvitation } from './dispatch/sequential-policy';
 import { assertDriverRequestSchedule, findDriverRequestConflict } from './dispatch/driver-schedule-policy';
-import { DriverScheduleConflictException } from '../common/driver-schedule-conflict';
+import { DriverScheduleConflictException, scheduleConflictForDriver } from '../common/driver-schedule-conflict';
 import { DriverChoiceQuery } from './dto/driver-choice.dto';
 import { findDriverChoices, validateTargetDriver } from './driver-choices';
 import { requestSearchMap, requestMapDriver } from './request-search-map';
@@ -158,6 +158,7 @@ export interface SanitizedDriverOfferWithTripRequest extends SanitizedDriverOffe
 }
 
 export interface SanitizedTripRequest {
+  driverScheduleConflict?: ReturnType<typeof scheduleConflictForDriver>;
   responseWindow?: { phase: 'driver' | 'passenger' | 'accepting'; expiresAt: string; serverNow: string };
   targetDriverId?: string | null;
   targetDriverName?: string | null;
@@ -955,7 +956,7 @@ export class TripRequestsService {
       total: page.total, nextCursor: page.nextCursor };
   }
 
-  async findOne(id: string, userId?: string): Promise<SanitizedTripRequest> {
+  async findOne(id: string, userId?: string, options: { includeDriverSchedule?: boolean } = {}): Promise<SanitizedTripRequest> {
     this.logger.debug(`Fetching trip request: ${id}`);
 
     if (!userId) {
@@ -1001,6 +1002,12 @@ export class TripRequestsService {
 
     const premium = await this.loadRequestPremium([tripRequest]);
     const result = await this.sanitizeTripRequest(tripRequest, userId, false, premium);
+    // Only the authorized driver's detail gets a preview. Admission still rechecks under lock.
+    if (options.includeDriverSchedule && !isPassenger && !this.hasAcceptedDriver(tripRequest)) {
+      const conflict = await findDriverRequestConflict(this.tripRequestRepository.manager, userId, id);
+      const preview = scheduleConflictForDriver(conflict, userId);
+      if (preview) result.driverScheduleConflict = preview;
+    }
     if (tripRequest.sequentialDispatch && !tripRequest.selectedDriverId) {
       const [window] = await this.tripRequestRepository.manager.query(`SELECT phase,"expiresAt",clock_timestamp() AS "serverNow"
         FROM trip_request_dispatch_offers WHERE "requestId"=$1 AND status='pending'

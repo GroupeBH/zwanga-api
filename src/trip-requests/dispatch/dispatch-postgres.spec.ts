@@ -54,6 +54,7 @@ import { Vehicle, VehicleType } from '../../vehicles/entities/vehicle.entity';
 import { TripRequest, TripRequestStatus } from '../entities/trip-request.entity';
 import { DriverOffer } from '../entities/driver-offer.entity';
 import { TripRequestsService } from '../trip-requests.service';
+import { TripRequestsController } from '../trip-requests.controller';
 import { boundedInteger, dispatchOfferIsActionable } from './dispatch-policy';
 import { NotificationService } from '../../notifications/notifications.service';
 import { Notification } from '../../notifications/entities/notification.entity';
@@ -382,6 +383,32 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
 
   homeDiscoveryPostgresTests(() => ({ source, driver, request, browsing }));
   counterOfferPostgresTests(() => ({ source, driver, request, editor }));
+
+  it('previews only the viewing driver’s schedule on detail and rechecks it after rescheduling or cancellation', async () => {
+    const d = await driver(), other = await driver(), r = await request(false), reads = browsing();
+    const trip = await source.getRepository(Trip).save({
+      driverId: d.user.id, vehicleId: d.vehicle.id, status: TripStatus.PENDING,
+      departureDate: r.departureDateMin, departureLocation: 'Départ prévu', arrivalLocation: 'Arrivée prévue',
+      totalSeats: 4, availableSeats: 4, pricePerSeat: 1000,
+    });
+    const controller = new TripRequestsController(reads);
+    const detail = (viewer: string) => controller.findOne(r.id, { user: { userId: viewer } });
+    expect((await detail(d.user.id)).driverScheduleConflict).toEqual({
+      kind: 'trip', id: trip.id, driverId: d.user.id, departure: trip.departureLocation,
+      arrival: trip.arrivalLocation, departureDate: trip.departureDate.toISOString(), status: 'upcoming',
+    });
+    expect((await detail(r.passengerId)).driverScheduleConflict).toBeUndefined();
+    expect((await detail(other.user.id)).driverScheduleConflict).toBeUndefined();
+    expect((await reads.findOne(r.id, d.user.id)).driverScheduleConflict).toBeUndefined();
+    await source.getRepository(Trip).update(trip.id, { departureDate: new Date(Date.now() + 86400000) });
+    expect((await detail(d.user.id)).driverScheduleConflict).toBeUndefined();
+    await source.getRepository(Trip).update(trip.id, { departureDate: r.departureDateMin });
+    expect((await detail(d.user.id)).driverScheduleConflict?.id).toBe(trip.id);
+    await source.getRepository(Trip).update(trip.id, { status: TripStatus.CANCELLED });
+    expect((await detail(d.user.id)).driverScheduleConflict).toBeUndefined();
+    expect(await source.getRepository(TripRequest).findOneByOrFail({ id: r.id }))
+      .toMatchObject({ status: TripRequestStatus.PENDING, selectedDriverId: null });
+  });
 
   it('hides Kinshasa requests from Kisangani across legacy lists, pages, detail, contact and direct acceptance', async () => {
     const d = await driver(), r = await request(false), edits = browsing();
