@@ -6,9 +6,14 @@ import { UserRole } from '../users/entities/user.entity';
 import { ROLES_KEY } from '../common/guards/roles.guard';
 
 describe('Admin user financial actions contract', () => {
-  it('allows admins and super-admins to adjust tokens and attach referrals', () => {
+  it('restricts balance adjustments to super-admins with a financial OTP', () => {
+    const handler = AdminController.prototype.adjustWallet;
+    expect(Reflect.getMetadata(ROLES_KEY, handler)).toEqual([UserRole.SUPER_ADMIN]);
+    expect(Reflect.getMetadata('finance-otp-action', handler)).toBe('wallet_adjustment');
+  });
+
+  it('allows admins to read summaries and attach referrals', () => {
     for (const method of [
-      'adjustWallet',
       'attachUserReferrer',
       'searchReferrers',
     ] as const) {

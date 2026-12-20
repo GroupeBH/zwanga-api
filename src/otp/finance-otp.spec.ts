@@ -25,11 +25,25 @@ import { DriverPayoutRecoveryService } from '../driver-settlements/driver-payout
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { AdminFieldPerformanceController } from '../partners/field-performance.controller';
+import { PawaPayOperationsController } from '../payments/pawapay-operations.controller';
+import { PawaPayOperationsService } from '../payments/pawapay-operations.service';
+import { PawaPayService } from '../payments/pawapay.service';
 import { FieldPerformanceService } from '../partners/field-performance.service';
 import { FIELD_BONUS_MAX_TOKENS } from '../partners/field-bonus.policy';
 
 const targetId = '00000000-0000-4000-8000-000000000001';
 const otherId = '00000000-0000-4000-8000-000000000002';
+const refund = { paymentTransactionId: otherId, refundId: targetId, amount: 50,
+  reason: 'Test de restitution', businessReversalReference: 'REV-1' };
+
+it('binds the refund amount, payment, operation, reason and evidence', () => {
+  const hash = financeIntent('pawapay_refund', refund);
+  for (const change of [{ amount: 51 }, { paymentTransactionId: targetId }, { refundId: otherId },
+    { reason: 'Autre raison' }, { businessReversalReference: 'REV-2' }])
+    expect(financeIntent('pawapay_refund', { ...refund, ...change })).not.toBe(hash);
+  expect(financeIntent('pawapay_refund_retry', refund, targetId)).not.toBe(hash);
+  expect(() => financeIntent('pawapay_refund_retry', refund, otherId)).toThrow();
+});
 const direct = {
   idempotencyKey: targetId,
   phone: '+243891234567',
@@ -152,9 +166,13 @@ describe('financial step-up on real HTTP controllers (no SMS or payment network)
   const fieldBonus = jest.fn().mockResolvedValue({ amountTokens: 20 });
   const driverResolve = jest.fn().mockResolvedValue({ status: 'cancelled' });
   const driverClose = jest.fn().mockResolvedValue({ status: 'succeeded' });
+  const createRefund = jest.fn().mockResolvedValue({ status: 'pending' });
+  const retryRefund = jest.fn().mockResolvedValue({ status: 'pending' });
   const routes: [FinanceAction, string, Record<string, unknown>, jest.Mock][] =
     [
       ['direct_payout', '/admin/payments/direct-payouts', direct, create],
+      ['pawapay_refund', '/payments/pawapay/refunds', refund, createRefund],
+      ['pawapay_refund_retry', `/payments/pawapay/refunds/${targetId}/retry`, refund, retryRefund],
       [
         'driver_payout_retry',
         `/admin/driver-payouts/${targetId}/retry`,
@@ -184,9 +202,12 @@ describe('financial step-up on real HTTP controllers (no SMS or payment network)
         AdminDriverPayoutRecoveryController,
         AdminController,
         AdminFieldPerformanceController,
+        PawaPayOperationsController,
       ],
       providers: [
         { provide: RedisService, useValue: {} },
+        { provide: PawaPayService, useValue: {} },
+        { provide: PawaPayOperationsService, useValue: { createRefund, retryRefund } },
         FinanceOtpService,
         FinanceOtpGuard,
         { provide: getRepositoryToken(User), useValue: users },
@@ -245,7 +266,7 @@ describe('financial step-up on real HTTP controllers (no SMS or payment network)
       .send({
         action,
         payload,
-        ...(['direct_payout', 'field_performance_bonus'].includes(action) ? {} : { targetId }),
+        ...(['direct_payout', 'pawapay_refund', 'field_performance_bonus'].includes(action) ? {} : { targetId }),
       });
   it.each(routes)(
     'protects %s and strips the code before financial execution',
@@ -290,7 +311,7 @@ describe('financial step-up on real HTTP controllers (no SMS or payment network)
       expect(execute).toHaveBeenCalledTimes(1);
       const forwarded = action === 'wallet_adjustment'
         ? { amount: execute.mock.calls[0][2], reason: execute.mock.calls[0][3], requestId: execute.mock.calls[0][4] }
-        : execute.mock.calls[0].at(-1);
+        : action === 'pawapay_refund' ? execute.mock.calls[0][0] : execute.mock.calls[0].at(-1);
       expect(forwarded).toMatchObject(payload);
       // class-transformer can create an undefined optional field; no secret value
       // may reach the payout service or its serialized evidence.

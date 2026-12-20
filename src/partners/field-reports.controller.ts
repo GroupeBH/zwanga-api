@@ -47,12 +47,12 @@ export class FieldReportsController {
   }
 }
 
-/** Réservé aux admins Zwanga : eux seuls voient chaque version d'un rapport. */
+/** Rapports des équipes terrain : le responsable marketing les lit ; seuls les admins voient chaque version. */
 @ApiTags('Partners')
 @Controller('partners/admin/organizations/:id/field/reports')
 @UseGuards(RolesGuard)
 @Auth()
-@Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+@Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETING_MANAGER)
 export class AdminFieldReportsController {
   constructor(private readonly reports: FieldReportsService) {}
 
@@ -73,6 +73,7 @@ export class AdminFieldReportsController {
   }
 
   @Get(':reportId/revisions')
+  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @Header('Cache-Control', 'private, no-store')
   revisions(
     @Param('id', ParseUUIDPipe) id: string,

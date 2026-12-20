@@ -6,7 +6,7 @@ import {
 } from './entities/kyc-document.entity';
 import { User } from './entities/user.entity';
 
-function setup(config: Record<string, string> = {}) {
+function setup(config: Record<string, string | undefined> = {}) {
   const documents = {
     findOne: jest.fn().mockResolvedValue(null),
     save: jest.fn(async (value) => value),

@@ -12,12 +12,12 @@ locals {
       LOG_LEVEL                        = "warn"
       GPS_LOG_SAMPLE_RATE              = "0.01"
       DIDIT_KYC_LAUNCH_MODE            = var.didit_kyc_launch_mode
-      DIDIT_ADMIN_REVIEW_ENABLED      = "false"
+      DIDIT_ADMIN_REVIEW_ENABLED       = "false"
     },
     var.runtime_environment_variables,
     {
-      BULLMQ_ENABLED      = tostring(var.enable_background_jobs)
-      BULLMQ_PREFIX       = local.name_prefix
+      BULLMQ_ENABLED = tostring(var.enable_background_jobs)
+      BULLMQ_PREFIX  = local.name_prefix
       # Trust only the subnets actually hosting our ALB, never client XFF alone.
       TRUSTED_PROXY_CIDRS = join(",", aws_subnet.public[*].cidr_block)
     },
@@ -51,6 +51,13 @@ locals {
       },
     ]
 
+    # Non-secret switches checked by CI before the image is registered. Keep
+    # the existing managed proxy parameter while avoiding duplicate injection.
+    environment = [
+      { name = "TRUSTED_PROXY_CIDRS", value = local.ecs_base_environment.TRUSTED_PROXY_CIDRS },
+      { name = "STORE_IMPORTS_BULLMQ_ENABLED", value = tostring(var.enable_store_imports_bullmq) },
+    ]
+
     secrets = [
       for name, arn in merge(
         local.ecs_environment_parameter_arns_by_env,
@@ -60,7 +67,7 @@ locals {
         ) : {
         name      = name
         valueFrom = arn
-      }
+      } if !contains(["TRUSTED_PROXY_CIDRS", "STORE_IMPORTS_BULLMQ_ENABLED"], name)
     ]
 
     logConfiguration = {

@@ -664,7 +664,9 @@ export class PaymentsService {
 
       try {
         return await this.checkTransactionAndApply(transaction);
-      } catch {
+      } catch (error) {
+        // Once verified, a failed DB commit (including a review) must be retried.
+        if (transaction.status === PaymentStatus.SUCCEEDED) throw error;
         this.logger.warn(
           `FlexPay callback verification failed: paymentId=${transaction.id}, reference=${transaction.reference}, orderNumber=${transaction.orderNumber}`,
         );
@@ -1109,9 +1111,7 @@ export class PaymentsService {
     const providerSucceeded =
       this.flexPayService.isSuccessfulTransaction(providerTransaction);
     const providerFailed =
-      !providerSucceeded &&
-      (providerTransactionStatus === '1' ||
-        this.isDeclinedPaymentMessage(checkResult.message));
+      !providerSucceeded && providerTransactionStatus === '1';
     // Wallet credits already have their own strict success proof and correlated
     // decline policy; preserve that distinction when a refusal omits amount data.
     if (transaction.purpose !== PaymentPurpose.WALLET_TOP_UP) {
@@ -1172,9 +1172,7 @@ export class PaymentsService {
         checkResult.message,
       );
     } else {
-      transaction.providerMessage = this.getPendingPaymentMessage(
-        checkResult.message,
-      );
+      transaction.providerMessage = 'Paiement en attente de confirmation';
     }
 
     const savedTransaction =
@@ -1929,13 +1927,6 @@ export class PaymentsService {
     );
   }
 
-  private getPendingPaymentMessage(rawMessage?: string | null): string {
-    return (
-      this.translatePaymentMessage(rawMessage) ??
-      'Paiement en attente de confirmation'
-    );
-  }
-
   private isTerminalPaymentStatus(status: PaymentStatus): boolean {
     return (
       status === PaymentStatus.SUCCEEDED ||
@@ -1951,18 +1942,6 @@ export class PaymentsService {
       normalizedMessage.includes('cancel') ||
       normalizedMessage.includes('cancelled') ||
       normalizedMessage.includes('canceled')
-    );
-  }
-
-  private isDeclinedPaymentMessage(
-    message: string | null | undefined,
-  ): boolean {
-    const normalizedMessage = this.normalizeMessage(message ?? '');
-    return (
-      normalizedMessage.includes('declined') ||
-      normalizedMessage.includes('refuse') ||
-      normalizedMessage.includes('rejet') ||
-      normalizedMessage.includes('rejete')
     );
   }
 

@@ -14,6 +14,9 @@ import {
   type HttpRuntimeConfiguration,
 } from './http.config';
 
+import { validatePaymentConfiguration } from './payment.config';
+import { publicOtpPrefixes } from '../otp/public-otp.policy';
+
 export type RuntimeRole = 'api' | 'worker';
 export interface ApiRuntimeConfiguration {
   readonly role: 'api';
@@ -44,9 +47,18 @@ export function validateRuntimeEnvironment(
     invalidConfiguration('BULLMQ_ENABLED');
   if (role === 'worker' && env.BULLMQ_ENABLED !== 'true')
     invalidConfiguration('BULLMQ_ENABLED');
+  if (
+    env.STORE_IMPORTS_BULLMQ_ENABLED !== undefined &&
+    env.STORE_IMPORTS_BULLMQ_ENABLED !== 'true' &&
+    env.STORE_IMPORTS_BULLMQ_ENABLED !== 'false'
+  )
+    invalidConfiguration('STORE_IMPORTS_BULLMQ_ENABLED');
   const database = databaseConfiguration(env, role === 'worker');
   let runtime: ApiRuntimeConfiguration | WorkerRuntimeConfiguration;
   if (role === 'api') {
+    validatePaymentConfiguration(env);
+    publicOtpPrefixes(env.OTP_PUBLIC_COUNTRY_CODES as string | undefined);
+    positiveInteger(env, 'OTP_PUBLIC_IP_DISTINCT_HOURLY_LIMIT', 10, 1000);
     optionalUrl(env, 'REDIS_URL', ['redis:', 'rediss:']);
     positiveInteger(env, 'REDIS_PORT', 6379, 65535);
     if (env.NODE_ENV === 'production') {

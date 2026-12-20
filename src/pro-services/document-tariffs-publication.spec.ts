@@ -1,6 +1,6 @@
 import { ProServiceConfiguration } from './pro-service.configuration';
 import { ProServiceStore } from './pro-service.store';
-import { ProServiceOffering } from './pro-service.entities';
+import { ProServiceEvent, ProServiceOffering } from './pro-service.entities';
 import { defaultDocumentPacks } from './document-pack.defaults';
 import { calculateDocumentPack } from './document-pack.calculation';
 
@@ -12,7 +12,7 @@ function fixture() {
   const manager = { getRepository: jest.fn(() => ({ createQueryBuilder: () => chain })),
     save: jest.fn(async (value) => { offering.documentPackConfig = structuredClone(value.documentPackConfig); return value; }) };
   const store = new ProServiceStore({ manager, transaction: async work => work(manager) } as never);
-  const audit = jest.spyOn(store, 'audit').mockResolvedValue(undefined);
+  const audit = jest.spyOn(store, 'audit').mockResolvedValue(new ProServiceEvent());
   return { offering, chain, manager, audit, store, service: new ProServiceConfiguration(store) };
 }
 

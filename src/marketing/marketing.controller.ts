@@ -31,7 +31,10 @@ import {
   PromotionDto,
   ReviewDto,
   RevisionDto,
+  TripsDto,
+  TripsExportDto,
 } from './marketing.dto';
+import { tripsReport } from './marketing-trips.report';
 import { marketingReport } from './marketing.report';
 import { MarketingService } from './marketing.service';
 
@@ -49,6 +52,30 @@ export class MarketingController {
   ) {}
   @Get('overview') overview(@Query() q: OverviewDto) {
     return this.analytics.overview(q);
+  }
+  /** Comptages de trajets en direct et sur une période, sans donnée personnelle. */
+  @Get('trips')
+  @Header('Cache-Control', 'no-store')
+  trips(@Query() q: TripsDto) {
+    return this.analytics.trips(q);
+  }
+  @Get('trips/export')
+  @SensitiveThrottle(5, 60000)
+  async tripsExport(
+    @Request() r: Actor,
+    @Query() q: TripsExportDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const data = await this.analytics.trips(q);
+    const report = await tripsReport(data, q.format);
+    await this.service.exported(r.user.userId, {
+      ...data.window,
+      report: 'trips',
+      interval: data.interval,
+      format: q.format,
+    });
+    res.set(spreadsheetHeaders(report));
+    return new StreamableFile(report.buffer);
   }
   @Get('zones') zones(@Query() q: PeriodDto) {
     return this.analytics.zones(q);

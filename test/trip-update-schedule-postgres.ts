@@ -195,7 +195,7 @@ export function tripUpdateSchedulePostgresTests(
       });
     });
 
-    it('rechecks conflicts when a finished trip is made upcoming without changing the time', async () => {
+    it('keeps a finished trip locked even when reopening would conflict with an accepted request', async () => {
       const f = await setup();
       await f.trips.update(f.trip.id, {
         status: TripStatus.COMPLETED,
@@ -203,16 +203,11 @@ export function tripUpdateSchedulePostgresTests(
         estimatedArrivalDate: null,
       });
       await f.accept();
+      const before = await f.trips.findOneByOrFail({ id: f.trip.id });
       await expect(
-        f.service.update(f.trip.id, f.d.user.id, {
-          status: TripStatus.PENDING,
-        }),
-      ).rejects.toMatchObject({
-        response: { code: 'DRIVER_SCHEDULE_CONFLICT' },
-      });
-      expect((await f.trips.findOneByOrFail({ id: f.trip.id })).status).toBe(
-        TripStatus.COMPLETED,
-      );
+        f.service.update(f.trip.id, f.d.user.id, { status: TripStatus.PENDING }),
+      ).rejects.toMatchObject({ response: { code: 'TRIP_NOT_EDITABLE' } });
+      expect(await f.trips.findOneByOrFail({ id: f.trip.id })).toEqual(before);
     });
 
     it('rejects an edit over a linked private course as well as an unlinked selected request', async () => {

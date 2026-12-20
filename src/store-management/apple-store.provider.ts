@@ -427,11 +427,16 @@ export class AppleStoreProvider {
             'App Sessions': 'apple_sessions' as const,
           };
     let available = false;
+    const failures = new Map<string, StoreProviderError>();
     for (const request of requests) {
       const reports = await this.collect(
         `/analyticsReportRequests/${identifier(textValue(request.id, 256))}/reports`,
         signal,
       );
+      // Process downloads first so a slow secondary dataset cannot starve them.
+      const priority = (name: unknown) =>
+        typeof name === 'string' && /^App (?:Store )?Downloads(?: Standard)?$/.test(name) ? 0 : 1;
+      reports.sort((a, b) => priority(a.attributes?.name) - priority(b.attributes?.name));
       for (const report of reports) {
         const sourceName = textValue(report.attributes?.name, 256);
         // Only Standard (or legacy unsuffixed) names are recognized. Detailed
@@ -440,124 +445,135 @@ export class AppleStoreProvider {
         const name = REPORT_NAME_ALIASES.get(baseName) ?? baseName;
         const format = formats[name as keyof typeof formats];
         if (!format) continue; // Never mix Standard and Detailed: that would double count.
-        const reportId = textValue(report.id, 256);
-        const instances = await this.collect(
-          `/analyticsReports/${identifier(reportId)}/instances`,
-          signal,
-          { 'filter[granularity]': 'DAILY' },
-        );
-        // Newer processingDate replaces a COMPLETE day's older records, including corrections.
-        const selected = instances
-          .filter((i) => i.attributes?.processingDate >= range.from)
-          .sort((a, b) =>
-            String(a.attributes.processingDate).localeCompare(
-              String(b.attributes.processingDate),
-            ),
-          );
-        for (const instance of selected) {
-          const instanceId = textValue(instance.id, 256);
-          const externalId = `instance:${instanceId}`;
-          if (imported.has(externalId)) {
-            available = true;
-            continue;
-          }
-          const revision = textValue(instance.attributes.processingDate, 10);
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(revision))
-            throw new StoreProviderError('REPORT_DATE_INVALID');
-          const segments = await this.collect(
-            `/analyticsReportInstances/${identifier(instanceId)}/segments`,
+        try {
+          const reportId = textValue(report.id, 256);
+          const instances = await this.collect(
+            `/analyticsReports/${identifier(reportId)}/instances`,
             signal,
+            { 'filter[granularity]': 'DAILY' },
           );
-          if (!segments.length) continue;
-          available = true;
-          if (segments.length > 20)
-            throw new StoreProviderError('REPORT_TOO_LARGE');
-          let bytesTotal = 0,
-            decodedTotal = 0;
-          const rows: Record<string, string>[] = [];
-          for (const segment of segments) {
-            const a = object(segment.attributes);
-            const url = textValue(a.url, 16000);
-            let host: string;
-            try {
-              host = new URL(url).hostname;
-            } catch {
-              throw new StoreProviderError('REPORT_URL_REJECTED');
+          // Newer processingDate replaces a COMPLETE day's older records, including corrections.
+          const selected = instances
+            .filter((i) => i.attributes?.processingDate >= range.from)
+            .sort((a, b) =>
+              String(a.attributes.processingDate).localeCompare(
+                String(b.attributes.processingDate),
+              ),
+            );
+          for (const instance of selected) {
+            const instanceId = textValue(instance.id, 256);
+            const externalId = `instance:${instanceId}`;
+            if (imported.has(externalId)) {
+              available = true;
+              continue;
             }
-            const extra = this.config
-              .value('STORE_APPLE_REPORT_HOSTS')
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean);
-            const allowed =
-              /^(?:[a-z0-9-]+\.)*apple\.com$/.test(host) ||
-              /^asp-[a-z0-9-]+\.s3\.[a-z0-9-]+\.amazonaws\.com$/.test(host);
-            if (!allowed && !extra.includes(host))
-              throw new StoreProviderError('APPLE_REPORT_HOST_NOT_ALLOWED');
-            const bytes = await this.http.report(url, [host], signal);
-            bytesTotal += bytes.length;
-            if (bytesTotal > 24 * 1024 * 1024)
+            const revision = textValue(instance.attributes.processingDate, 10);
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(revision))
+              throw new StoreProviderError('REPORT_DATE_INVALID');
+            const segments = await this.collect(
+              `/analyticsReportInstances/${identifier(instanceId)}/segments`,
+              signal,
+            );
+            if (!segments.length) continue;
+            if (segments.length > 20)
               throw new StoreProviderError('REPORT_TOO_LARGE');
-            if (
-              a.sizeInBytes !== undefined &&
-              Number(a.sizeInBytes) !== bytes.length
-            )
-              throw new StoreProviderError('REPORT_SIZE_MISMATCH');
-            const checksum = textValue(a.checksum, 128).toLowerCase();
-            const algorithm = /^[a-f0-9]{32}$/.test(checksum)
-              ? 'md5'
-              : /^[a-f0-9]{64}$/.test(checksum)
-                ? 'sha256'
-                : null;
-            if (
-              !algorithm ||
-              createHash(algorithm).update(bytes).digest('hex') !== checksum
-            )
-              throw new StoreProviderError('REPORT_CHECKSUM_MISMATCH');
-            const decoded = await decodeReport(bytes);
-            decodedTotal += Buffer.byteLength(decoded, 'utf8');
-            if (decodedTotal > 24 * 1024 * 1024)
-              throw new StoreProviderError('REPORT_TOO_LARGE');
-            rows.push(...parseReport(decoded, '\t'));
-            if (rows.length > 50000)
-              throw new StoreProviderError('REPORT_TOO_LARGE');
-          }
-          // Import the whole instance, including old dates corrected by Apple. Persist its
-          // identifier only AFTER every segment passed validation; never store signed URLs.
-          const partitions = normalizeReport(rows, {
-            format,
-            dataset: name,
-            appId: app,
-            revision,
-            range: { from: '2000-01-01', to: day() },
-          });
-          yield {
-            partitions,
-            items: [
-              {
-                kind: 'report',
-                externalId,
-                content: {
-                  name,
-                  sourceName,
-                  instanceId,
-                  reportId,
-                  processingDate: revision,
-                  state: 'available',
-                  days: partitions.length,
-                  segments: segments.length,
-                  sourceSegments: segments.map((segment) => ({
-                    id: textValue(segment.id, 256),
-                    checksum: textValue(segment.attributes?.checksum, 128),
-                    sizeInBytes: Number(segment.attributes?.sizeInBytes),
-                  })),
+            let bytesTotal = 0,
+              decodedTotal = 0;
+            const rows: Record<string, string>[] = [];
+            for (const segment of segments) {
+              const a = object(segment.attributes);
+              const url = textValue(a.url, 16000);
+              let host: string;
+              try {
+                host = new URL(url).hostname;
+              } catch {
+                throw new StoreProviderError('REPORT_URL_REJECTED');
+              }
+              const extra = this.config
+                .value('STORE_APPLE_REPORT_HOSTS')
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean);
+              const allowed =
+                /^(?:[a-z0-9-]+\.)*apple\.com$/.test(host) ||
+                /^asp-[a-z0-9-]+\.s3\.[a-z0-9-]+\.amazonaws\.com$/.test(host);
+              if (!allowed && !extra.includes(host))
+                throw new StoreProviderError('APPLE_REPORT_HOST_NOT_ALLOWED');
+              const bytes = await this.http.report(url, [host], signal);
+              bytesTotal += bytes.length;
+              if (bytesTotal > 24 * 1024 * 1024)
+                throw new StoreProviderError('REPORT_TOO_LARGE');
+              if (
+                a.sizeInBytes !== undefined &&
+                Number(a.sizeInBytes) !== bytes.length
+              )
+                throw new StoreProviderError('REPORT_SIZE_MISMATCH');
+              const checksum = textValue(a.checksum, 128).toLowerCase();
+              const algorithm = /^[a-f0-9]{32}$/.test(checksum)
+                ? 'md5'
+                : /^[a-f0-9]{64}$/.test(checksum)
+                  ? 'sha256'
+                  : null;
+              if (
+                !algorithm ||
+                createHash(algorithm).update(bytes).digest('hex') !== checksum
+              )
+                throw new StoreProviderError('REPORT_CHECKSUM_MISMATCH');
+              const decoded = await decodeReport(bytes);
+              decodedTotal += Buffer.byteLength(decoded, 'utf8');
+              if (decodedTotal > 24 * 1024 * 1024)
+                throw new StoreProviderError('REPORT_TOO_LARGE');
+              rows.push(...parseReport(decoded, '\t'));
+              if (rows.length > 50000)
+                throw new StoreProviderError('REPORT_TOO_LARGE');
+            }
+            // Import the whole instance, including old dates corrected by Apple. Persist its
+            // identifier only AFTER every segment passed validation; never store signed URLs.
+            const partitions = normalizeReport(rows, {
+              format,
+              dataset: name,
+              appId: app,
+              revision,
+              range: { from: '2000-01-01', to: day() },
+            });
+            available = true;
+            yield {
+              partitions,
+              items: [
+                {
+                  kind: 'report',
+                  externalId,
+                  content: {
+                    name,
+                    sourceName,
+                    instanceId,
+                    reportId,
+                    processingDate: revision,
+                    state: 'available',
+                    days: partitions.length,
+                    segments: segments.length,
+                    sourceSegments: segments.map((segment) => ({
+                      id: textValue(segment.id, 256),
+                      checksum: textValue(segment.attributes?.checksum, 128),
+                      sizeInBytes: Number(segment.attributes?.sizeInBytes),
+                    })),
+                  },
                 },
-              },
-            ],
-          };
+              ],
+            };
+          }
+        } catch (error) {
+          // Keep checksum, size and host checks atomic for each instance. A
+          // rejected instance must not discard valid unrelated Apple datasets.
+          if (signal.aborted || !(error instanceof StoreProviderError) ||
+              task !== 'reports' || error.retryable) throw error;
+          failures.set(format, error);
         }
       }
     }
+    if (!available && failures.size) throw failures.values().next().value;
     if (!available) throw new StoreProviderError('REPORTS_NOT_YET_AVAILABLE');
+    for (const [source, failure] of failures)
+      yield { sourceError: { source, code: failure.code, retryable: false } };
   }
 }

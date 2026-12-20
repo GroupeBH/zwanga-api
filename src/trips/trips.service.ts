@@ -39,6 +39,7 @@ import {
   Raw,
 } from 'typeorm';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { runScheduledTask } from '../common/scheduled-task';
 import { Trip, TripStatus } from './entities/trip.entity';
 import { tripResponseForViewer } from './trip-read-policy';
 import { selectDiscoveryPage } from './trip-discovery-page';
@@ -2285,32 +2286,45 @@ export class TripsService {
     }
   }
 
-  @Cron('0 */6 * * *')
+  @Cron('0 */6 * * *', { waitForCompletion: true })
+  async scheduleGenerateRecurringTrips() {
+    await runScheduledTask(this.recurringTripTemplateRepository.manager, 'recurring-trips', 21600, () => this.generateRecurringTrips());
+  }
+
   async generateRecurringTrips() {
     this.logger.debug('Running recurring trip generation cron job');
 
-    const templates = await this.recurringTripTemplateRepository.find({
-      where: { status: RecurringTripTemplateStatus.ACTIVE },
-    });
-
-    for (const template of templates) {
-      try {
-        await this.generateTripsForTemplate(template);
-      } catch (error: any) {
-        if (error instanceof BadRequestException &&
-            (error.getResponse() as { code?: string }).code === 'RECURRING_VEHICLE_UNAVAILABLE') {
-          try {
-            await pauseUnavailableRecurring(this.recurringTripTemplateRepository.manager, template);
-            continue;
-          } catch (pauseError) {
-            this.logger.warn('Recurring template pause deferred; the next generation cycle will retry.');
+    let afterId: string | undefined;
+    for (;;) {
+      const templates: RecurringTripTemplate[] = await this.recurringTripTemplateRepository.find({
+        where: {
+          status: RecurringTripTemplateStatus.ACTIVE,
+          ...(afterId ? { id: MoreThan(afterId) } : {}),
+        },
+        order: { id: 'ASC' },
+        take: 100,
+      });
+      for (const template of templates) {
+        try {
+          await this.generateTripsForTemplate(template);
+        } catch (error: any) {
+          if (error instanceof BadRequestException &&
+              (error.getResponse() as { code?: string }).code === 'RECURRING_VEHICLE_UNAVAILABLE') {
+            try {
+              await pauseUnavailableRecurring(this.recurringTripTemplateRepository.manager, template);
+              continue;
+            } catch (pauseError) {
+              this.logger.warn('Recurring template pause deferred; the next generation cycle will retry.');
+            }
           }
+          this.logger.error(
+            `Failed to generate recurring trips for template ${template.id}: ${error.message}`,
+            error.stack,
+          );
         }
-        this.logger.error(
-          `Failed to generate recurring trips for template ${template.id}: ${error.message}`,
-          error.stack,
-        );
       }
+      if (templates.length < 100) break;
+      afterId = templates[templates.length - 1].id;
     }
   }
 
@@ -2993,7 +3007,7 @@ export class TripsService {
         mode: TravelMode.DRIVING,
         departureTime: Math.floor(departureTime.getTime() / 1000),
         region: 'CD',
-      });
+      }, { timeoutMs: 2000 });
       const durationSeconds = directions.routes?.[0]?.legs?.reduce(
         (sum, leg) => sum + (Number(leg.duration) || 0),
         0,

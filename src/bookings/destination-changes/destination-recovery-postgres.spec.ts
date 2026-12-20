@@ -1,4 +1,5 @@
 import { DataSource } from 'typeorm';
+import { TripPaymentMode } from '../../payments/enums/trip-payment-mode.enum';
 import { IsolatedPostgres } from '../../../test/isolated-postgres';
 import { typeOrmEntities } from '../../database/entities';
 import { DestinationRecovery1780000164000 } from '../../database/migrations/1780000164000-DestinationRecovery';
@@ -325,7 +326,7 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     const state = await f.service.choose(f.booking.id, f.passenger.id, { ...f.dto, mode: 'driver_stop' });
     await f.bookings.confirmPassengerTripInterruption(f.booking.id, f.driver.id);
     // Test fixture only, no collection or wallet/provider invocation.
-    await db.getRepository(Booking).update(f.booking.id, { paymentMode: 'cash', paymentStatus: BookingPaymentStatus.NOT_REQUIRED });
+    await db.getRepository(Booking).update(f.booking.id, { paymentMode: TripPaymentMode.CASH, paymentStatus: BookingPaymentStatus.NOT_REQUIRED });
     // cashReceivedAt is update:false: only an explicit receipt command may write it in production.
     await db.query('UPDATE bookings SET "cashReceivedAt" = now() WHERE id = $1', [f.booking.id]);
     const next = await f.service.read(f.booking.id, f.passenger.id);
@@ -336,7 +337,7 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
   it.each([true, false])('can link an existing ordinary descent without rewriting it (paid: %s)', async paid => {
     const f = await fixture(false);
     await db.getRepository(Booking).update(f.booking.id, { status: BookingStatus.COMPLETED, droppedOff: true,
-      paymentMode: 'cash', paymentStatus: BookingPaymentStatus.NOT_REQUIRED });
+      paymentMode: TripPaymentMode.CASH, paymentStatus: BookingPaymentStatus.NOT_REQUIRED });
     if (paid) await db.query('UPDATE bookings SET "cashReceivedAt" = now() WHERE id = $1', [f.booking.id]);
     await db.getRepository(Trip).update(f.trip.id, { status: TripStatus.COMPLETED });
     const before = await f.readBooking();

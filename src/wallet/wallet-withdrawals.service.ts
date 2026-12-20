@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
+import { runScheduledTask } from '../common/scheduled-task';
 import { DataSource, EntityManager, In } from 'typeorm';
 import { PaymentsService } from '../payments/payments.service';
 import {
@@ -221,7 +222,11 @@ export class WalletWithdrawalsService implements OnModuleInit {
     return { received: true };
   }
 
-  @Cron('*/5 * * * *')
+  @Cron('*/5 * * * *', { waitForCompletion: true })
+  async scheduleReconcile() {
+    await runScheduledTask(this.dataSource, 'wallet-withdrawals', 300, () => this.reconcile());
+  }
+
   async reconcile() {
     if (this.reconciling) return;
     this.reconciling = true;

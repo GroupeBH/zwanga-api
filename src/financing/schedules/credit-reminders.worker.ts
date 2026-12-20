@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { CreditStore } from '../shared/credit.store';
-import { Interval } from '@nestjs/schedule';
+import { Cron } from '@nestjs/schedule';
+import { runScheduledTask } from '../../common/scheduled-task';
 
 @Injectable()
 export class CreditRemindersWorker {
@@ -8,7 +9,11 @@ export class CreditRemindersWorker {
   private readonly logger = new Logger(CreditRemindersWorker.name);
   constructor(private readonly store: CreditStore) {}
 
-  @Interval(60000)
+  @Cron('0 * * * * *', { waitForCompletion: true })
+  async scheduleReminders() {
+    await runScheduledTask(this.store.db, 'credit-reminders', 60, () => this.reminders());
+  }
+
   async reminders() {
     if (this.reminding) return;
     this.reminding = true;

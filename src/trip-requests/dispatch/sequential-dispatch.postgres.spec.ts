@@ -1,3 +1,4 @@
+import { DriverApproachDispatch1780000153000 } from '../../database/migrations/1780000153000-DriverApproachDispatch';
 import { sequentialMobileFlow } from '../../../test/sequential-mobile-flow';
 import { bookingCreationFixture } from '../../../test/booking-creation-fixture';
 import { profileSequentialDiscovery } from '../../../test/sequential-query-profile';
@@ -129,6 +130,7 @@ const redisPort = Number(process.env.DISPATCH_TEST_REDIS_PORT);
     await db.transaction(manager => new DriverResponse40Seconds1780000108000().up(manager.queryRunner!));
     await db.transaction(manager => new ReceiptResponseWindow1780000110000().up(manager.queryRunner!));
     await db.transaction(manager => new FourDriverDispatchWaves1780000123000().up(manager.queryRunner!));
+    await db.transaction(manager => new DriverApproachDispatch1780000153000().up(manager.queryRunner!));
     redis = createClient({ socket: { host: '127.0.0.1', port: redisPort, connectTimeout: 3000, reconnectStrategy: false },
       password: process.env.DISPATCH_TEST_REDIS_PASSWORD });
     redis.on('error', () => undefined); await redis.connect();
@@ -161,6 +163,23 @@ const redisPort = Number(process.env.DISPATCH_TEST_REDIS_PORT);
     await dispatch.setPresence(user.id, { available: true, vehicleId: vehicle.id, seats: 4, latitude: -4.3, longitude });
     return user;
   };
+  it('rechecks matching after a driver moves beyond the approach radius, not on every heartbeat', async () => {
+    const user = await driver();
+    const [row] = await db.query('SELECT "vehicleId", "leaseId", "approachCheckedPosition" IS NOT NULL AS anchored FROM driver_dispatch_presence WHERE "driverId"=$1', [user.id]);
+    expect(row.anchored).toBe(true);
+    await db.query('UPDATE driver_dispatch_presence SET "approachCheckedAt"=now()-interval \'2 minutes\' WHERE "driverId"=$1', [user.id]);
+    const available = jest.spyOn(relay, 'driverAvailable');
+    const heartbeat = (longitude: number) => dispatch.setPresence(user.id, {
+      available: true, vehicleId: row.vehicleId, leaseId: row.leaseId, seats: 4, latitude: -4.3, longitude,
+    });
+    await heartbeat(15.3101);
+    expect(available).not.toHaveBeenCalled();
+    await heartbeat(15.33);
+    await heartbeat(15.3301);
+    expect(available).toHaveBeenCalledTimes(1);
+    expect(available).toHaveBeenCalledWith(user.id);
+  });
+
   const request = async (immediateDispatch = false, targetDriverId: string | null = null) => {
     const passenger = await db.getRepository(User).save({ firstName: 'Fixture', lastName: 'Passenger' });
     const result = await db.getRepository(TripRequest).save({ passengerId: passenger.id, immediateDispatch, sequentialDispatch: true,

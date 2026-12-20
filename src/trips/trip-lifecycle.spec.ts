@@ -151,10 +151,10 @@ describe('trip lifecycle security boundaries N4/N14', () => {
     'pickedUpConfirmedAt',
   ])('honors pickup evidence %s', (field) => {
     expect(
-      hasUnfinishedTripPickup({
+      hasUnfinishedTripPickup(Object.assign(new Booking(), {
         status: BookingStatus.ACCEPTED,
-        [field]: true,
-      } as Booking),
+        [field]: field.endsWith('At') ? new Date() : true,
+      })),
     ).toBe(true);
   });
   it('treats uncertain boarding as protected and a completed dropoff as finished', () => {

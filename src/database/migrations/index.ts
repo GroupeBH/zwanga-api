@@ -12,6 +12,8 @@ import { CreditRefundReviews1780000168000 } from './1780000168000-CreditRefundRe
 import { ValidatePaymentReviewConstraint1780000169000 } from './1780000169000-ValidatePaymentReviewConstraint';
 import { DestinationExitQuotes1780000170000 } from './1780000170000-DestinationExitQuotes';
 import { MarketingManager1780000172000 } from './1780000172000-MarketingManager';
+import { ScheduledTaskLeases1780000173000 } from './1780000173000-ScheduledTaskLeases';
+import { MarketingDateIndexes1780000174000 } from './1780000174000-MarketingDateIndexes';
 import { TripLifecycleGuards1780000171000 } from './1780000171000-TripLifecycleGuards';
 import { FieldReportRevisions1780000162000 } from './1780000162000-FieldReportRevisions';
 import { AssetCredits1780000124000 } from './1780000124000-AssetCredits';
@@ -351,4 +353,6 @@ export const databaseMigrations = [
   DestinationExitQuotes1780000170000,
   TripLifecycleGuards1780000171000,
   MarketingManager1780000172000,
+  ScheduledTaskLeases1780000173000,
+  MarketingDateIndexes1780000174000,
 ];

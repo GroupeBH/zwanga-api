@@ -9,6 +9,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { runScheduledTask } from '../common/scheduled-task';
 import { In, LessThan, Repository } from 'typeorm';
 import {
   PawaPayRefund,
@@ -122,7 +123,9 @@ export class PawaPayOperationsService {
         if (existing) {
           if (
             existing.paymentTransactionId !== payment.id ||
-            Number(existing.amount) !== amount
+            Number(existing.amount) !== amount ||
+            existing.reason !== dto.reason.trim() ||
+            (existing.businessReversalReference ?? null) !== (dto.businessReversalReference?.trim() ?? null)
           ) {
             throw new BadRequestException(
               'Identifiant de remboursement déjà utilisé',
@@ -175,13 +178,19 @@ export class PawaPayOperationsService {
     return this.submitRefund(refund);
   }
 
-  async retryRefund(refundId: string): Promise<PawaPayRefund> {
+  async retryRefund(refundId: string, dto: PawaPayCreateRefundDto): Promise<PawaPayRefund> {
     if (this.configService.get<string>('PAWAPAY_REFUNDS_ENABLED') !== 'true') {
       throw new BadRequestException(
         'Les remboursements PawaPay ne sont pas activés',
       );
     }
     const refund = await this.getRefund(refundId);
+    if (
+      dto.refundId.toLowerCase() !== refund.id.toLowerCase() ||
+      dto.paymentTransactionId.toLowerCase() !== refund.paymentTransactionId.toLowerCase() ||
+      dto.amount !== Number(refund.amount) || dto.reason.trim() !== refund.reason ||
+      (dto.businessReversalReference?.trim() ?? null) !== (refund.businessReversalReference ?? null)
+    ) throw new BadRequestException('Le remboursement diffère de la demande initiale');
     if (
       [PawaPayRefundStatus.COMPLETED, PawaPayRefundStatus.FAILED].includes(
         refund.status,
@@ -349,7 +358,11 @@ export class PawaPayOperationsService {
     return this.checkRefund(refund.id);
   }
 
-  @Cron(CronExpression.EVERY_MINUTE)
+  @Cron(CronExpression.EVERY_MINUTE, { waitForCompletion: true })
+  async scheduleReconcilePending() {
+    await runScheduledTask(this.refundRepository.manager, 'pawapay-refunds', 60, () => this.reconcilePending());
+  }
+
   async reconcilePending(): Promise<void> {
     if (
       this.reconciling ||

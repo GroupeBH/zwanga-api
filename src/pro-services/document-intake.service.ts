@@ -165,6 +165,7 @@ export class DocumentIntakeService {
       if (proposing) {
         const date = Date.parse(dto.startsAt);
         if (actor === item.ownerId || quote.contract?.digest !== dto.digest || (slot?.id ?? '') !== dto.previousId ||
+            (dto.previousState !== undefined && slot?.state !== dto.previousState) ||
             dto.address.trim().length < 5 || !Number.isFinite(date) || date <= Date.now() || date >= Date.parse(quote.validUntil))
           throw new ConflictException('Actualisez le dossier. Proposez un lieu et un horaire avant l’expiration.');
         intake.appointment = { id: randomUUID(), state: 'proposed', startsAt: new Date(date).toISOString(), address: dto.address.trim() };

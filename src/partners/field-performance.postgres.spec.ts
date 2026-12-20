@@ -54,7 +54,7 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     const referrals = new ReferralsService({} as any, {} as any, {} as any, {} as any, {} as any, db.getRepository(User), {} as any, {} as any, db, { get: jest.fn() } as any, {} as any, {} as any, notifications as any);
     // OTP binding and replay are exercised with real guards in finance-otp.spec.ts.
     const mod = await Test.createTestingModule({ controllers: [FieldPerformanceController, AdminFieldPerformanceController], providers: [{ provide: FieldPerformanceService, useValue: new FieldPerformanceService(db, partners, referrals) }, { provide: FinanceOtpService, useValue: { verify: jest.fn() } }] })
-      .overrideGuard(JwtAuthGuard).useValue({ canActivate(ctx) { const r = ctx.switchToHttp().getRequest(); if (!r.headers['x-test-user']) throw new UnauthorizedException(); r.user = { userId: r.headers['x-test-user'], role: r.headers['x-test-user'] === admin ? 'super_admin' : 'passenger' }; return true; } }).compile();
+      .overrideGuard(JwtAuthGuard).useValue({ canActivate(ctx) { const r = ctx.switchToHttp().getRequest(); if (!r.headers['x-test-user']) throw new UnauthorizedException(); r.user = { userId: r.headers['x-test-user'], role: r.headers['x-test-role'] ?? (r.headers['x-test-user'] === admin ? 'super_admin' : 'passenger') }; return true; } }).compile();
     app = mod.createNestApplication(); app.useLogger(false); app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })); await app.init();
   }, 90000);
   afterAll(async () => { if (app) await app.close(); await pg.stop(); }, 40000);
@@ -180,6 +180,19 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     expect((await mine().expect(200)).body.monthlyWinner.isMe).toBe(true);
     await award({ userId: other }).expect(409);
     expect(notifications.sendNotification).not.toHaveBeenCalled();
+  });
+  it('shows the marketing manager the ranking and the winner but never a bonus amount or award', async () => {
+    await driver(agent);
+    await award().expect(201);
+    const asManager = (call: request.Test) => call.set('x-test-role', 'marketing_manager');
+    const { body } = await asManager(ranking(month, 1, outsider)).expect(200);
+    expect(body.winner.userId).toBe(agent);
+    expect(body.items[0]).toMatchObject({ userId: agent, registered: 1 });
+    expect(body.bonus).toEqual({ period: month, userId: agent, winnerName: expect.any(String), createdAt: expect.any(String) });
+    expect(JSON.stringify(body)).not.toMatch(/amountTokens|12\.34|note|issuedBy/);
+    expect((await ranking().expect(200)).body.bonus.amountTokens).toBe('12.34');
+    await asManager(award({}, outsider)).expect(403);
+    await request(app.getHttpServer()).get(base).set('x-test-user', outsider).expect(403);
   });
   it('refuses a demoted administrator even with stale HTTP credentials', async () => {
     await driver(agent);

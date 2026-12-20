@@ -43,22 +43,8 @@ describe('TrackingGateway boarding detection recovery', () => {
     );
   });
 
-  it('restores and evaluates the candidate whenever a user joins or reconnects to a trip', async () => {
+  it('queues progress on reconnect and broadcasts only committed worker events', async () => {
     const client = createClient();
-    const progress = {
-      tripId: 'trip-1',
-      events: [
-        {
-          type: 'pickup_confirmed',
-          bookingId: 'booking-1',
-          boardingState: 'BOARDING_CONFIRMED',
-        },
-      ],
-    };
-    bookingsService.evaluateAutomaticRideProgressForTrip.mockResolvedValue(
-      progress,
-    );
-
     await gateway.handleJoinTrip(client, { tripId: 'trip-1' });
 
     expect(tripsService.ensureUserCanTrackTrip).toHaveBeenCalledWith(
@@ -67,10 +53,15 @@ describe('TrackingGateway boarding detection recovery', () => {
     );
     expect(client.join).toHaveBeenCalledWith('trip:trip-1');
     expect(client.join).toHaveBeenCalledTimes(1);
-    expect(
-      bookingsService.evaluateAutomaticRideProgressForTrip,
-    ).toHaveBeenCalledWith('trip-1');
-    expect(client.emit).toHaveBeenCalledWith('booking_auto_progress', progress);
+    expect(bookingsService.queueAutomaticRideProgressForTrip).toHaveBeenCalledWith('trip-1');
+    expect(bookingsService.evaluateAutomaticRideProgressForTrip).not.toHaveBeenCalled();
+    expect(client.emit).not.toHaveBeenCalledWith('booking_auto_progress', expect.anything());
+    const emit = jest.fn();
+    gateway.server = { to: jest.fn(() => ({ emit })) } as any;
+    const progress = { tripId: 'trip-1', events: [{ type: 'pickup_confirmed' }] } as any;
+    gateway.publishAutomaticProgress(progress);
+    expect(gateway.server.to).toHaveBeenCalledWith('trip:trip-1');
+    expect(emit).toHaveBeenCalledWith('booking_auto_progress', progress);
   });
 
   it('grants the private GPS room only to the verified driver and leaves both rooms', async () => {
@@ -92,9 +83,8 @@ describe('TrackingGateway boarding detection recovery', () => {
       'trip-1',
       'passenger-1',
     );
-    expect(
-      bookingsService.evaluateAutomaticRideProgressForTrip,
-    ).toHaveBeenCalledWith('trip-1');
+    expect(bookingsService.queueAutomaticRideProgressForTrip).toHaveBeenCalledWith('trip-1');
+    expect(bookingsService.evaluateAutomaticRideProgressForTrip).not.toHaveBeenCalled();
     expect(client.emit).not.toHaveBeenCalledWith(
       'booking_auto_progress',
       expect.anything(),

@@ -46,6 +46,30 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     await db.query('TRUNCATE pro_service_events, pro_service_documents, pro_service_ledger, pro_service_cases, users');
     await db.query('INSERT INTO users(id) VALUES($1),($2)', [owner, other]);
   }, 30000);
+  it('filters before paging and preserves tied sub-millisecond timestamps across pages', async () => {
+    const at = '2031-04-04T23:30:00.123456Z';
+    const insert = (name: string, code: string, date: string, count: number) =>
+      db.query(`INSERT INTO pro_service_cases ("serviceCode", origin, "submissionKey", application, "createdAt")
+        SELECT 'documents', 'web', gen_random_uuid(), $1::jsonb, $2::timestamptz FROM generate_series(1,$3::int)`,
+        [JSON.stringify({ ...application, fullName: name, documents: [code] }), date, count]);
+    await insert('Alpha', 'carte-rose', at, 23);
+    await insert('Beta', 'assurance-auto', '2031-04-05T23:00:00Z', 22);
+    const filters = { search: ' ALPHA ', documentCode: 'carte-rose', status: 'submitted' as const,
+      from: '2031-04-04T23:00:00Z', toExclusive: '2031-04-05T23:00:00Z' };
+    const first = await store.list(filters);
+    expect(first.items).toHaveLength(20);
+    const last = await store.list({ ...filters, cursor: first.nextCursor! });
+    expect(last.items).toHaveLength(3);
+    expect(last.nextCursor).toBeNull();
+    expect(new Set([...first.items, ...last.items].map(row => row.id)).size).toBe(23);
+    expect((await store.list({ search: 'alpha' })).items).toHaveLength(20);
+    expect((await store.list({ search: '%' })).items).toHaveLength(0);
+    expect((await store.list({ search: application.phone, documentCode: 'absent' })).items).toHaveLength(0);
+    expect((await store.list({ ...filters, search: undefined, documentCode: undefined, from: at })).items.every(row => row.fullName === 'Alpha')).toBe(true);
+    expect((await store.list(filters, owner)).items).toHaveLength(0);
+    await expect(store.list({ from: at, toExclusive: at })).rejects.toThrow();
+  });
+
   const find = (id: string) => db.getRepository(ProServiceCase).findOneByOrFail({ id });
   it('binds both approvals to the same JSONB snapshot with one receipt each under concurrent retries', async () => {
     const { id } = await store.create(payload(), owner);
@@ -158,7 +182,10 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     const first = (await find(id)).quote!.intake!.appointment!.id;
     await expect(service.appointment(id,other,{ slotId: first, answer:'confirmed' })).rejects.toThrow();
     await service.appointment(id,owner,{ slotId:first,answer:'reschedule' });
-    await service.appointment(id,other,{ ...slot,previousId:first },true);
+    await expect(service.appointment(id,other,{ ...slot,previousId:first,previousState:'proposed' },true))
+      .rejects.toThrow('Actualisez le dossier');
+    expect((await find(id)).quote!.intake!.appointment).toMatchObject({ id:first, state:'reschedule' });
+    await service.appointment(id,other,{ ...slot,previousId:first,previousState:'reschedule' },true);
     await expect(service.appointment(id,owner,{ slotId:first,answer:'confirmed' })).rejects.toThrow();
     const slotId = (await find(id)).quote!.intake!.appointment!.id;
     await service.appointment(id,owner,{ slotId,answer:'confirmed' });

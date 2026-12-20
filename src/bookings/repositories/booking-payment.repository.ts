@@ -4,6 +4,7 @@ import type { Trip } from '../../trips/entities/trip.entity';
 /** Operations bound to the freshly locked booking and the same transaction. */
 export interface BookingPaymentTransaction {
   readonly booking: Booking;
+  flagPaymentConflict(paymentId: string): Promise<void>;
   findTrip(): Promise<Trip | null>;
   hasCompletedRide(): Promise<boolean>;
   hasOtherSubsidyReservation(): Promise<boolean>;

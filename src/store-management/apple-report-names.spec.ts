@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { AppleStoreProvider } from './apple-store.provider';
 import { StoreAuth } from './store.auth';
 import { StoreConfig } from './store.config';
-import type { StoreBatch } from './store.types';
+import { StoreProviderError, type StoreBatch } from './store.types';
 
 const API = 'https://api.appstoreconnect.apple.com/v1';
 const range = { from: '2026-01-01', to: '2026-01-03' };
@@ -223,5 +223,22 @@ describe('Apple Analytics report names (mocked API, no external calls)', () => {
     const { http, run } = setup(['App Downloads Standard']);
     http.report.mockResolvedValue(Buffer.alloc(downloads.length, 65));
     await expect(run()).rejects.toThrow('REPORT_CHECKSUM_MISMATCH');
+  });
+
+  it('imports downloads before a failing sessions report and names the rejected source', async () => {
+    const { http, run } = setup(['App Sessions Standard', 'App Downloads Standard']);
+    http.api.mockRejectedValueOnce(new StoreProviderError('PROVIDER_PERMISSION_DENIED'));
+    const batches = await run();
+    expect(http.api.mock.calls[2][0]).toContain('/report-1/instances');
+    expect(batches[0].partitions?.[0].dataset).toBe('App Store Downloads');
+    expect(batches[1]).toEqual({
+      sourceError: { source: 'apple_sessions', code: 'PROVIDER_PERMISSION_DENIED', retryable: false },
+    });
+  });
+
+  it('preserves provider backoff even after importing another dataset', async () => {
+    const { http, run } = setup(['App Downloads Standard', 'App Sessions Standard']);
+    http.api.mockRejectedValueOnce(new StoreProviderError('PROVIDER_RATE_LIMITED', true, 90));
+    await expect(run()).rejects.toMatchObject({ code: 'PROVIDER_RATE_LIMITED', retryAfterSeconds: 90 });
   });
 });

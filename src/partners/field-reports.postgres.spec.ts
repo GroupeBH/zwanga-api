@@ -334,9 +334,12 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       await list().expect(200);
     });
 
-    it('reserves the admin routes to Zwanga admins', () => {
+    it('opens reading to the marketing manager and keeps revision history to Zwanga admins', () => {
       expect(
         Reflect.getMetadata(ROLES_KEY, AdminFieldReportsController),
+      ).toEqual([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETING_MANAGER]);
+      expect(
+        Reflect.getMetadata(ROLES_KEY, AdminFieldReportsController.prototype.revisions),
       ).toEqual([UserRole.ADMIN, UserRole.SUPER_ADMIN]);
     });
 

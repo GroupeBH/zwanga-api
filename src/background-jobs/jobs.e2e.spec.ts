@@ -214,7 +214,7 @@ integration(
       if (redisUrl.hostname !== '127.0.0.1' || !redisUrl.password)
         throw new Error('Disposable Redis required');
       settings = jobsSettings(
-        new ConfigService({
+        new ConfigService<Record<string | symbol, unknown>>({
           NODE_ENV: 'test',
           BULLMQ_REDIS_URL: process.env.JOBS_TEST_REDIS_URL,
           BULLMQ_PREFIX: `jobs-e2e-${randomUUID()}`,
@@ -269,6 +269,12 @@ integration(
           {
             provide: UsersService,
             useValue: {
+              getProfileSummary: async (id: string) => {
+                const user = await f.db.getRepository(User).findOneOrFail({
+                  where: { id }, select: { id: true, role: true, firstName: true, lastName: true },
+                });
+                return { user, stats: { vehicles: 0, tripsAsDriver: 0, bookingsAsPassenger: 0, messagesSent: 0 } };
+              },
               updateProfile: f.users.updateProfile.bind(f.users),
               getKycStatus: (userId: string) =>
                 f.db
@@ -806,6 +812,7 @@ integration(
           );
           expect(browser.errors).toEqual([]);
           expect(browser.blocked).toBe(0);
+          expect(browser.serverErrors).toEqual([]);
           console.log(
             'E2E browser: launch without reload, recipient sent, audience restored; no external browser requests',
           );

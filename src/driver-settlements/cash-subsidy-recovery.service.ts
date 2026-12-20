@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
+import { runScheduledTask } from '../common/scheduled-task';
 import { DataSource } from 'typeorm';
 import { Booking } from '../bookings/entities/booking.entity';
 import { TripPaymentMode } from '../payments/enums/trip-payment-mode.enum';
@@ -13,7 +14,11 @@ export class CashSubsidyRecoveryService {
 
   constructor(private readonly dataSource: DataSource, private readonly settlements: DriverSettlementsService) {}
 
-  @Cron('*/5 * * * *')
+  @Cron('*/5 * * * *', { waitForCompletion: true })
+  async scheduleReconcile() {
+    await runScheduledTask(this.dataSource, 'cash-subsidy', 300, () => this.reconcile());
+  }
+
   async reconcile(): Promise<void> {
     if (this.running) return;
     this.running = true;

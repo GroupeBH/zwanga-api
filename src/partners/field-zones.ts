@@ -32,10 +32,12 @@ export async function fieldZoneDrivers(manager: EntityManager, agentId: string, 
     ) t ON true
     WHERE r."referredByUserId"=$1 AND u.role='driver' AND u."isActive"=true AND u.status='active'
       AND p."discoveryEnabled" IS DISTINCT FROM false
+      AND (p."discoveryEnabled" IS TRUE OR t."currentLocation" IS NOT NULL)
       AND EXISTS (SELECT 1 FROM vehicles v WHERE v."ownerId"=u.id AND v."isActive"=true)
       AND (SELECT k.status FROM kyc_documents k WHERE k."userId"=u.id ORDER BY k."createdAt" DESC,k.id DESC LIMIT 1)='approved'
   ) SELECT "userId", "firstName", "lastNameInitial",
-    ST_Y(position::geometry) AS latitude, ST_X(position::geometry) AS longitude, "recordedAt"
+    round(ST_Y(position::geometry)::numeric,2)::float8 AS latitude,
+    round(ST_X(position::geometry)::numeric,2)::float8 AS longitude, "recordedAt"
   FROM located WHERE position IS NOT NULL
     AND "recordedAt" >= now() - ($5 * interval '1 second') AND "recordedAt" <= now()
     AND ST_DWithin(position, ST_SetSRID(ST_MakePoint($2,$3),4326)::geography, $4)

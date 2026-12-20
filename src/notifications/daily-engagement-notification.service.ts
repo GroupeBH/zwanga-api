@@ -5,6 +5,7 @@ import { Repository } from 'typeorm';
 import { User, UserRole } from '../users/entities/user.entity';
 import { NotificationService } from './notifications.service';
 import { activePushUsers } from './active-push-users';
+import { runScheduledTask } from '../common/scheduled-task';
 
 @Injectable()
 export class DailyEngagementNotificationService {
@@ -18,6 +19,10 @@ export class DailyEngagementNotificationService {
 
   // Every day at 04:00 (Africa/Kinshasa)
   @Cron('0 4 * * *', { timeZone: 'Africa/Kinshasa', waitForCompletion: true })
+  async scheduleDailyEngagement(): Promise<void> {
+    await runScheduledTask(this.userRepository.manager, 'daily-engagement', 86400, () => this.sendDailyProfilePush());
+  }
+
   async sendDailyProfilePush(): Promise<void> {
     this.logger.log('Running daily engagement push job (04:00 Africa/Kinshasa)');
 
@@ -25,7 +30,7 @@ export class DailyEngagementNotificationService {
     let failedCount = 0;
     let skippedCount = 0;
 
-    for await (const user of activePushUsers(this.userRepository)) {
+    for await (const user of activePushUsers(this.userRepository, 'daily')) {
       const isDriverProfile = user.role === UserRole.DRIVER;
       const firstName = (user.firstName || '').trim() || 'cher utilisateur';
 

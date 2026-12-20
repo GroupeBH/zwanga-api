@@ -23,7 +23,7 @@ import { SaveAgentCardDto } from './field-management.dto';
 @Controller('partners/admin/organizations/:id/field/agents/:agentId/card')
 @UseGuards(RolesGuard)
 @Auth()
-@Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+@Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETING_MANAGER)
 @SensitiveThrottle(30, 60000)
 export class AdminFieldAgentCardController {
   constructor(private readonly cards: FieldAgentCardService) {}
@@ -33,6 +33,7 @@ export class AdminFieldAgentCardController {
     return this.cards.adminRead(id, agentId);
   }
   @Put()
+  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @UseInterceptors(FileInterceptor('photo', IMAGE_UPLOAD_OPTIONS))
   save(@Request() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Param('agentId', ParseUUIDPipe) agentId: string, @Body() dto: SaveAgentCardDto, @UploadedFile() photo?: Express.Multer.File) {
     return this.cards.adminSave(req.user.userId, id, agentId, dto, photo);

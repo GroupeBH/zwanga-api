@@ -29,6 +29,10 @@ test('trusted proxies derive from ALB subnets and cannot be replaced by an exter
     /TRUSTED_PROXY_CIDRS\s*=\s*join\(",", aws_subnet\.public\[\*\]\.cidr_block\)/,
   );
   const ssm = read('infra-aws/ssm.tf');
+  const ecs = read('infra-aws/ecs.tf');
+  assert.match(ecs, /environment = \[[\s\S]*?name = "TRUSTED_PROXY_CIDRS", value = local\.ecs_base_environment\.TRUSTED_PROXY_CIDRS/);
+  assert.match(ecs, /name = "STORE_IMPORTS_BULLMQ_ENABLED", value = tostring\(var\.enable_store_imports_bullmq\)/);
+  assert.match(ecs, /secrets = \[[\s\S]*?if !contains\(\["TRUSTED_PROXY_CIDRS", "STORE_IMPORTS_BULLMQ_ENABLED"\], name\)/);
   assert.match(ssm, /for_each\s*=\s*local.ecs_base_environment/);
   assert.match(
     ssm,

@@ -16,6 +16,7 @@ import {
 import { HttpService } from '@nestjs/axios';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { runScheduledTask } from '../common/scheduled-task';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomBytes, randomUUID } from 'crypto';
 import { PayoutRetry } from '../payments/entities/payout-retry.entity';
@@ -1023,6 +1024,10 @@ export class ReferralsService implements OnModuleInit {
   }
 
   @Cron('*/5 * * * *', { waitForCompletion: true })
+  async scheduleRecoverUnsentWithdrawals() {
+    await runScheduledTask(this.dataSource, 'referral-withdrawals', 300, () => this.recoverUnsentWithdrawals());
+  }
+
   async recoverUnsentWithdrawals(): Promise<void> {
     const rows = await this.withdrawalRepository.find({
       where: { status: ReferralWithdrawalStatus.PENDING, paymentTransactionId: IsNull(),
@@ -1070,6 +1075,10 @@ export class ReferralsService implements OnModuleInit {
   }
 
   @Cron(CronExpression.EVERY_MINUTE, { waitForCompletion: true })
+  async scheduleReleaseMatureRewards() {
+    await runScheduledTask(this.dataSource, 'referral-rewards', 60, () => this.releaseMatureRewards());
+  }
+
   async releaseMatureRewards(): Promise<void> {
     const rewards = await this.rewardRepository.find({
       select: { id: true },

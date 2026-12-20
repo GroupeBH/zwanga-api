@@ -8,7 +8,7 @@ describe('UsersService OTP routes', () => {
     const sendOtp = jest.fn();
     const service = {
       userRepository: { manager: { query: jest.fn().mockResolvedValue([{ deleted: true }]) }, findOne: jest.fn() },
-      otpService: { sendOtp },
+      otpService: { validitySeconds: () => 899, sendOtp },
     };
     await expect(UsersService.prototype.sendPhoneVerificationOtp.call(service, {
       phone: '0890000001', context: PhoneVerificationContext.REGISTRATION,
@@ -28,7 +28,7 @@ describe('UsersService OTP routes', () => {
           findOne: jest.fn().mockResolvedValue({ id: 'fixture-existing', isActive: true, status, isPhoneVerified: false }),
           update,
         },
-        otpService: { sendOtp, verifyOtp },
+        otpService: { validitySeconds: () => 899, sendOtp, verifyOtp },
       };
       await expect(UsersService.prototype.sendPhoneVerificationOtp.call(service, {
         phone, context: PhoneVerificationContext.UPDATE,
@@ -55,7 +55,7 @@ describe('UsersService OTP routes', () => {
         findOne: jest.fn().mockResolvedValue(null),
         update: jest.fn(),
       },
-      otpService: {
+      otpService: { validitySeconds: () => 899,
         sendOtp: jest.fn().mockResolvedValue({
           success: true,
           codeLength: 5,
@@ -105,7 +105,7 @@ describe('UsersService OTP routes', () => {
   it('passes Mobishastra expiry and length through the existing send endpoint', async () => {
     const service = {
       userRepository: { findOne: jest.fn().mockResolvedValue(null), manager: { query: jest.fn().mockResolvedValue([]) } },
-      otpService: {
+      otpService: { validitySeconds: () => 899,
         sendOtp: jest.fn().mockResolvedValue({
           success: true,
           codeLength: 5,
@@ -164,7 +164,7 @@ describe('UsersService OTP routes', () => {
                 : { id: 'user-1' },
             ),
         },
-        otpService: { sendOtp },
+        otpService: { validitySeconds: () => 899, sendOtp },
       } as unknown as UsersService;
 
       const result: unknown =
@@ -178,7 +178,9 @@ describe('UsersService OTP routes', () => {
         'phone_verification',
       );
       expect(result).toEqual({
-        message: 'Code de vérification envoyé avec succès',
+        message: expect.stringContaining('Si ce numéro'),
+        codeLength: 5,
+        expiresInSeconds: 899,
       });
     },
   );
@@ -248,7 +250,7 @@ describe('UsersService OTP routes', () => {
           findOne: jest.fn().mockResolvedValue({ id: 'old-user', ...account }),
           update,
         },
-        otpService: { sendOtp },
+        otpService: { validitySeconds: () => 899, sendOtp },
       } as unknown as UsersService;
       await expect(
         UsersService.prototype.sendPhoneVerificationOtp.call(service, {
@@ -275,14 +277,14 @@ describe('UsersService OTP routes', () => {
             .fn()
             .mockResolvedValue({ id: 'active-user', isActive: true, status }),
         },
-        otpService: { sendOtp },
+        otpService: { validitySeconds: () => 899, sendOtp },
       } as unknown as UsersService;
       await expect(
         UsersService.prototype.sendPhoneVerificationOtp.call(service, {
           phone: '+243891234567',
           context: PhoneVerificationContext.REGISTRATION,
         }),
-      ).rejects.toThrow('déjà utilisé');
+      ).resolves.toMatchObject({ codeLength: 5, expiresInSeconds: 899, message: expect.stringContaining('Si ce numéro') });
       expect(sendOtp).not.toHaveBeenCalled();
     },
   );
@@ -299,14 +301,14 @@ describe('UsersService OTP routes', () => {
             status: UserStatus.SUSPENDED,
           }),
         },
-        otpService: { sendOtp },
+        otpService: { validitySeconds: () => 899, sendOtp },
       } as unknown as UsersService;
       await expect(
         UsersService.prototype.sendPhoneVerificationOtp.call(service, {
           phone: '+243891234567',
           context,
         }),
-      ).rejects.toThrow('Aucun compte');
+      ).resolves.toMatchObject({ codeLength: 5, expiresInSeconds: 899, message: expect.stringContaining('Si ce numéro') });
       expect(sendOtp).not.toHaveBeenCalled();
     },
   );

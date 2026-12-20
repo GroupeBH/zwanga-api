@@ -56,6 +56,8 @@ export class SignedIntakeDto extends IntakePreviewDto {
 export class SlotDto {
   @Matches(/^[a-f0-9]{64}$/) digest: string;
   @IsString() @Length(0,36) previousId: string;
+  @IsOptional() @IsIn(['confirmed', 'proposed', 'reschedule'])
+  previousState?: 'confirmed' | 'proposed' | 'reschedule';
   @IsISO8601({ strict: true }) startsAt: string;
   @IsString() @Length(5,240) address: string;
 }

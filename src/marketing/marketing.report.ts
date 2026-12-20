@@ -47,7 +47,7 @@ export async function marketingReport(
         ? 'Conducteurs'
         : 'Tous les profils';
   const title = `${role} / ${w.from} au ${w.to} / Kinshasa`;
-  const rows = [
+  const rows: ReportRow[] = [
     ['Indicateur', 'Période', 'Précédente'],
     ...Object.entries(metrics(report.current)).map(([k, n]) => [
       k,
@@ -62,18 +62,54 @@ export async function marketingReport(
     ],
     ...series.map((s) => [s.from, s.registrations, s.drivers, s.passengers]),
   ];
-  const comparison = `Période précédente du ${w.previousFrom} au ${w.previousTo}`;
+  return tableReport(
+    {
+      name,
+      sheet: 'Marketing',
+      heading: 'Zwanga / Marketing',
+      title,
+      subtitle: `Période précédente du ${w.previousFrom} au ${w.previousTo}`,
+      rows,
+      columns: [36, 293, 377, 483],
+      continuation: ['Date', 'Total', 'Conducteurs', 'Passagers'],
+      footer: 'Retours sur sept jours à partir de J+7, J+30 et J+90.',
+    },
+    format,
+  );
+}
+
+export type ReportRow = Array<string | number | null>;
+
+/** Tableau d'un rapport : la seconde cellule en texte marque une ligne d'en-tête. */
+export interface TableReport {
+  name: string;
+  sheet: string;
+  heading: string;
+  title: string;
+  subtitle: string;
+  rows: ReportRow[];
+  columns: number[];
+  /** En-tête répété en haut des pages suivantes. */
+  continuation: string[];
+  footer: string;
+}
+
+export async function tableReport(
+  report: TableReport,
+  format: 'xls' | 'pdf',
+): Promise<SpreadsheetFile> {
+  const { name, title, subtitle, rows, columns } = report;
   if (format === 'xls')
     return spreadsheetAttachment(
       name + '.xls',
-      buildSpreadsheet('Marketing', [title], [[comparison], ...rows]),
+      buildSpreadsheet(report.sheet, [title], [[subtitle], ...rows]),
     );
   const pdf = await PDFDocument.create();
   const regular = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   for (let i = 0; i < rows.length; i += 39) {
     const page = pdf.addPage([595, 842]);
-    page.drawText('Zwanga / Marketing', {
+    page.drawText(report.heading, {
       x: 36,
       y: 786,
       size: 20,
@@ -81,10 +117,9 @@ export async function marketingReport(
       color: rgb(0.1, 0.16, 0.25),
     });
     page.drawText(title, { x: 36, y: 758, size: 11, font: regular });
-    page.drawText(comparison, { x: 36, y: 740, size: 10, font: regular });
-    const columns = [36, 293, 377, 483];
+    page.drawText(subtitle, { x: 36, y: 740, size: 10, font: regular });
     if (i > 0)
-      ['Date', 'Total', 'Conducteurs', 'Passagers'].forEach((label, k) =>
+      report.continuation.forEach((label, k) =>
         page.drawText(label, { x: columns[k], y: 714, size: 10, font: bold }),
       );
     rows.slice(i, i + 39).forEach((row, j) => {
@@ -108,7 +143,7 @@ export async function marketingReport(
       );
     });
     page.drawText(
-      `Retours sur sept jours à partir de J+7, J+30 et J+90.  |  ${i / 39 + 1} / ${Math.ceil(rows.length / 39)}`,
+      `${report.footer}  |  ${i / 39 + 1} / ${Math.ceil(rows.length / 39)}`,
       { x: 36, y: 36, size: 9, font: regular },
     );
   }

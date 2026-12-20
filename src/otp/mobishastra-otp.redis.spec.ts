@@ -69,6 +69,21 @@ const enabled = Boolean(
       jest.clearAllMocks();
       sms.sendCode.mockResolvedValue(undefined);
     });
+    it('shares the public cooldown and distinct-number cap before lookup without consuming paid SMS', async () => {
+      const service = new OtpService(
+        new ConfigService({ OTP_PUBLIC_IP_DISTINCT_HOURLY_LIMIT: '2' }), redis, keccel as any, local,
+      );
+      const ip = '192.0.2.10';
+      const results = await Promise.allSettled(['0900000000', '+243900000000', '00243900000000']
+        .map(number => service.reservePublicRequest(number, ip)));
+      expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+      await service.reservePublicRequest('0900000001', ip);
+      await expect(service.reservePublicRequest('0900000002', ip)).rejects.toMatchObject({ status: 429 });
+      await service.reservePublicRequest('0900000002', '192.0.2.11');
+      expect(await client.exists('otp:{send-budget}:global-day')).toBe(0);
+      expect(sms.sendCode).not.toHaveBeenCalled();
+    });
+
     afterAll(async () => {
       if (client.isOpen) await client.quit();
     });

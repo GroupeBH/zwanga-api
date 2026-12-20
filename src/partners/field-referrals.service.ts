@@ -121,6 +121,7 @@ export class FieldReferralsService {
         CROSS JOIN LATERAL (SELECT COUNT(*)::int AS total, MIN("completedAt") AS "firstTripAt", MAX("completedAt") AS "lastTripAt"
           FROM trips WHERE "driverId"=u.id AND status='completed') t
         WHERE p."referredByUserId"=$1 AND ($2::uuid IS NULL OR p."userId"=$2::uuid)
+          AND u.role IN ('driver','passenger')
         ORDER BY COALESCE(p."referredAt", p."createdAt") DESC, p.id DESC`,
         [referrerId, referredId ?? null],
       );
@@ -199,8 +200,11 @@ export class FieldReferralsService {
       throw new NotFoundException('Filleul introuvable.');
     }
     const [account] = await this.db.query<{ phone: string | null }[]>(
-      'SELECT phone FROM users WHERE id=$1',
-      [referredId],
+      `SELECT u.phone FROM users u
+       JOIN referral_profiles p ON p."userId"=u.id
+       WHERE u.id=$1 AND p."referredByUserId"=$2 AND u.role IN ('driver','passenger')
+         AND u."isActive" AND u.status NOT IN ('suspended','inactive')`,
+      [referredId, userId],
     );
     const number = whatsappNumber(account?.phone);
     if (!number) {
@@ -240,7 +244,7 @@ export class FieldReferralsService {
               licensePlate: string;
             }[]
           >(
-            `SELECT type, brand, model, color, "licensePlate" FROM vehicles
+            `SELECT type, brand, model, color, '•••' || right("licensePlate", 2) AS "licensePlate" FROM vehicles
             WHERE "ownerId"=$1 AND "isActive"=true ORDER BY "createdAt",id LIMIT 12`,
             [referredId],
           )

@@ -562,7 +562,7 @@ const bin = process.env.PERFORMANCE_TEST_POSTGRES_BIN;
         const beforeActivity = new Date('2020-01-01T00:00:00Z');
         await db.query('UPDATE trips SET "updatedAt"=$2 WHERE id=$1', [f.trip.id, beforeActivity]);
         const tripActivity = async () => (await db.getRepository(Trip).findOneByOrFail({ id: f.trip.id })).updatedAt;
-        const at = new Date();
+        const at = new Date(Date.now() - 2000);
         const input = { tripId: f.trip.id, bookingId: booking.id, ownerId: passenger ? f.accepted.id : f.driver.id,
           longitude: 15.31, latitude: -4.3, observedAt: at };
         const persist = passenger ? persistPassengerLocation : persistDriverLocation;
@@ -580,7 +580,11 @@ const bin = process.env.PERFORMANCE_TEST_POSTGRES_BIN;
         expect(job.version).toBe('1');
         expect(await persist(db, { ...input, longitude: 15.2, observedAt: new Date(at.getTime() - 1) })).toBe(false);
         expect(await tripActivity()).toEqual(acceptedActivity);
-        expect(await persist(db, { ...input, longitude: 15.32, observedAt: new Date(at.getTime() + 1) })).toBe(true);
+        // Reject an impossible jump without consuming the next valid position.
+        expect(await persist(db, { ...input, longitude: 15.32, observedAt: new Date(at.getTime() + 1) })).toBe(false);
+        expect(await tripActivity()).toEqual(acceptedActivity);
+        const nextAt = new Date(at.getTime() + 1500);
+        expect(await persist(db, { ...input, longitude: 15.3102, observedAt: nextAt })).toBe(true);
         const [queued] = await db.query('SELECT * FROM ride_progress_jobs');
         expect(queued.version).toBe('2');
         expect(queued.leaseToken).toBe(job.leaseToken);
@@ -588,12 +592,12 @@ const bin = process.env.PERFORMANCE_TEST_POSTGRES_BIN;
           ? await db.getRepository(Booking).findOneByOrFail({ id: booking.id })
           : await db.getRepository(Trip).findOneByOrFail({ id: f.trip.id });
         expect(passenger ? (stored as Booking).passengerCurrentLocation?.coordinates : (stored as Trip).currentLocation?.coordinates)
-          .toEqual([15.32, -4.3]);
+          .toEqual([15.3102, -4.3]);
         expect(passenger ? (stored as Booking).passengerLastLocationUpdateAt : (stored as Trip).lastLocationUpdateAt)
-          .toEqual(new Date(at.getTime() + 1));
+          .toEqual(nextAt);
         await db.getRepository(passenger ? Booking : Trip as any).update(passenger ? booking.id : f.trip.id, { status: 'completed' });
         const completedActivity = await tripActivity();
-        expect(await persist(db, { ...input, observedAt: new Date(at.getTime() + 2) })).toBe(false);
+        expect(await persist(db, { ...input, observedAt: new Date(at.getTime() + 1800) })).toBe(false);
         expect(await tripActivity()).toEqual(completedActivity);
         expect((await db.query('SELECT version FROM ride_progress_jobs'))[0].version).toBe('2');
       });
@@ -611,7 +615,7 @@ const bin = process.env.PERFORMANCE_TEST_POSTGRES_BIN;
         try {
           const persist = passenger ? persistPassengerLocation : persistDriverLocation;
           await expect(persist(db, { tripId: f.trip.id, bookingId: booking.id,
-            ownerId: passenger ? f.accepted.id : f.driver.id, longitude: 15.32, latitude: -4.3, observedAt: new Date(),
+            ownerId: passenger ? f.accepted.id : f.driver.id, longitude: 15.3002, latitude: -4.3, observedAt: new Date(),
           })).rejects.toMatchObject({ code: '23514' });
           const trip = await db.getRepository(Trip).findOneByOrFail({ id: f.trip.id });
           const saved = await db.getRepository(Booking).findOneByOrFail({ id: booking.id });

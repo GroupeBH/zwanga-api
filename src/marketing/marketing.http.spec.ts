@@ -16,7 +16,7 @@ import { UserRole } from '../users/entities/user.entity';
 import { MarketingController } from './marketing.controller';
 import { MarketingAnalytics } from './marketing.analytics';
 import { MarketingService } from './marketing.service';
-import { period } from './marketing.dto';
+import { TripsDto, period, tripInterval } from './marketing.dto';
 
 describe('Marketing HTTP policy with synthetic authentication', () => {
   let app: INestApplication;
@@ -24,6 +24,10 @@ describe('Marketing HTTP policy with synthetic authentication', () => {
   const analytics = {
     audience: jest.fn(() => ({ accounts: 2 })),
     overview: jest.fn((q) => ({ window: period(q) })),
+    trips: jest.fn((q: TripsDto) => {
+      const window = period(q);
+      return { window, interval: tripInterval(window.days, q.interval) };
+    }),
   };
   const budget = jest.fn(async () => ({ revision: 2 }));
   const service = {
@@ -116,6 +120,45 @@ describe('Marketing HTTP policy with synthetic authentication', () => {
       .get(base + '/reports/export?format=xls&page=1')
       .set('role', 'marketing_manager')
       .expect(400);
+  });
+  it('opens live trip counts to the marketing space only, with bounded slices', async () => {
+    const http = request(app.getHttpServer());
+    for (const role of ['admin', 'marketer', 'driver']) {
+      await http
+        .get(base + '/trips')
+        .set('role', role)
+        .expect(403);
+      await http
+        .get(base + '/trips/export?format=xls')
+        .set('role', role)
+        .expect(403);
+    }
+    for (const query of [
+      'interval=minute',
+      'interval=hour&from=2025-01-01&to=2025-01-31',
+      'driverId=1',
+      'from=2025-02-30',
+    ]) {
+      await http
+        .get(base + '/trips?' + query)
+        .set('role', 'marketing_manager')
+        .expect(400);
+    }
+    await http
+      .get(base + '/trips/export?format=csv')
+      .set('role', 'marketing_manager')
+      .expect(400);
+    const today = await http
+      .get(base + '/trips?from=2025-01-01&to=2025-01-01')
+      .set('role', 'marketing_manager')
+      .expect(200);
+    expect((today.body as { interval: string }).interval).toBe('hour');
+    expect(today.headers['cache-control']).toBe('no-store');
+    const month = await http
+      .get(base + '/trips?from=2025-01-01&to=2025-01-31')
+      .set('role', 'super_admin')
+      .expect(200);
+    expect((month.body as { interval: string }).interval).toBe('day');
   });
   it('reserves quota and financial decisions to super admins', async () => {
     const http = request(app.getHttpServer());

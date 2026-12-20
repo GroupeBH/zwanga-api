@@ -258,6 +258,16 @@ export class PawaPayService {
   async verifyCallbackRequest(
     request: RawBodyRequest<ExpressRequest>,
   ): Promise<void> {
+    try {
+      await this.checkCallbackSignature(request);
+    } catch (error) {
+      if (error instanceof UnauthorizedException)
+        this.logger.warn('PAWAPAY_CALLBACK_UNAUTHORIZED');
+      throw error;
+    }
+  }
+
+  private async checkCallbackSignature(request: RawBodyRequest<ExpressRequest>): Promise<void> {
     const configured = this.configService.get<string>(
       'PAWAPAY_REQUIRE_SIGNED_CALLBACKS',
     );
@@ -749,8 +759,8 @@ export class PawaPayService {
       ?.trim();
     if (configured) {
       const parsed = new URL(configured);
-      const isProduction =
-        this.configService.get<string>('NODE_ENV') === 'production';
+      const isProduction = this.configService.get<string>('NODE_ENV') === 'production' &&
+        this.configService.get<string>('APP_ENV') !== 'staging';
       if (
         parsed.protocol !== 'https:' ||
         parsed.username ||
@@ -773,7 +783,7 @@ export class PawaPayService {
       .get<string>('NODE_ENV')
       ?.trim()
       .toLowerCase();
-    return nodeEnv === 'production'
+    return nodeEnv === 'production' && this.configService.get<string>('APP_ENV') !== 'staging'
       ? this.defaultProductionUrl
       : this.defaultSandboxUrl;
   }
@@ -805,18 +815,15 @@ export class PawaPayService {
       `${context} failed: status=${status}, code=${code}, reason=${publicReason ?? 'none'}, response=${formatPaymentLogPayload(axiosError.response?.data ?? axiosError.message)}`,
     );
 
-    // Only documented pre-processing/auth rejections permit another provider.
-    const rejectedBeforeProcessing = [400, 401, 403, 404, 405, 415].includes(
-      Number(status),
-    );
+    // An HTTP error, even a 4xx from an intermediary, cannot prove non-delivery.
     throw new PaymentGatewayUnavailableError(
       PaymentProvider.PAWAPAY,
       publicReason
         ? `${context} indisponible (${publicReason})`
         : `${context} indisponible`,
       {
-        retryable: [401, 403].includes(Number(status)),
-        uncertainDelivery: !rejectedBeforeProcessing,
+        retryable: false,
+        uncertainDelivery: true,
       },
     );
   }

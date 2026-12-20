@@ -1,9 +1,40 @@
 import {
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
+
+type ConflictReason = 'FLEXPAY_LATE_SUCCESS' | 'BOOKING_PAYMENT_CONFLICT';
+
+export function logCommittedReview(paymentId: string, reason: ConflictReason) {
+  Logger.warn(`PAYMENT_REVIEW_REQUIRED paymentId=${paymentId}, reason=${reason}`, 'PaymentReview');
+}
+
+export async function requirePaymentReview(
+  manager: EntityManager,
+  paymentId: string,
+  reason: ConflictReason,
+): Promise<boolean> {
+  // Use the existing audit trigger. Invalidate any in-flight settlement ACK.
+  await manager.query(
+    `INSERT INTO payment_settlement_jobs ("paymentId","nextAttemptAt")
+     VALUES ($1, 'infinity') ON CONFLICT ("paymentId") DO NOTHING`,
+    [paymentId],
+  );
+  const rows = await manager.query(
+    `WITH flagged AS (
+       UPDATE payment_settlement_jobs SET "reviewRequiredAt" = clock_timestamp(),
+         "reviewReason" = $2, "leaseUntil" = NULL, "leaseToken" = NULL
+       WHERE "paymentId" = $1 AND COALESCE("reviewReason", '') NOT IN
+         ('FLEXPAY_LATE_SUCCESS', 'BOOKING_PAYMENT_CONFLICT')
+       RETURNING "paymentId"
+     ) SELECT * FROM flagged`,
+    [paymentId, reason],
+  );
+  return rows.length > 0;
+}
 
 @Injectable()
 export class PaymentReviewRepository {
@@ -32,14 +63,17 @@ export class PaymentReviewRepository {
       const [job]: Array<{
         revision: number;
         reviewRequiredAt: Date | null;
+        reviewReason: string | null;
         active: boolean;
       }> = await manager.query(
-        `SELECT revision, "reviewRequiredAt", ("leaseUntil" > now()) AS active
+        `SELECT revision, "reviewRequiredAt", "reviewReason", ("leaseUntil" > now()) AS active
           FROM payment_settlement_jobs WHERE "paymentId" = $1 FOR UPDATE`,
         [paymentId],
       );
       if (!job)
         throw new NotFoundException('Dossier de rapprochement introuvable');
+      if (['FLEXPAY_LATE_SUCCESS', 'BOOKING_PAYMENT_CONFLICT'].includes(job.reviewReason ?? ''))
+        throw new ConflictException('Régularisation manuelle requise avant toute clôture.');
       if (job.revision !== revision || !job.reviewRequiredAt || job.active) {
         throw new ConflictException(
           'Dossier modifié ou déjà en traitement ; actualisez la revue',

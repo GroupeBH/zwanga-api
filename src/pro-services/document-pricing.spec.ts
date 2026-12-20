@@ -209,7 +209,7 @@ describe('document-first indicative pricing', () => {
   it('public routes read only the configuration; closed offerings reject both reads', async () => {
     // No DB write/mutation API exists on this deliberately empty data source.
     const store = new ProServiceStore({} as any);
-    const offering = Object.assign(new ProServiceOffering(), {
+    const offering: ProServiceOffering = Object.assign(new ProServiceOffering(), {
       availability: 'open' as const,
     });
     jest

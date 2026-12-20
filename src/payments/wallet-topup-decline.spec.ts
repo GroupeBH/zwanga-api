@@ -29,7 +29,7 @@ function environment(providerPatch: Partial<FlexPayTransactionStatus> = {}) {
   const provider = {
     reference: 'ORDERTEST',
     orderNumber: null,
-    status: '4',
+    status: '1',
     amount: '1400.0',
     amountCustomer: '1435.0',
     currency: 'CDF',
@@ -87,14 +87,25 @@ describe('confirmed FlexPay top-up refusals', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
-  it('returns failed when status 4 explicitly says declined and reference contains the checked order', async () => {
+  it('ignores ambiguous operator wording while the structured status remains non-final', async () => {
+    const env = environment({ status: '4' });
+    const result = await env.service.checkPaymentStatus('ORDERTEST', 'passenger-test');
+    expect(result.status).toBe(PaymentStatus.INITIATED);
+    expect(result.providerMessage).toBe('Paiement en attente de confirmation');
+    expect(result.providerStatusCode).toBe('4');
+    expect(hasVerifiedWalletTopUpProof(result)).toBe(false);
+    await env.service.checkPaymentStatus('ORDERTEST', 'passenger-test');
+    expect(env.flexPay.checkTransaction).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns failed for an explicit status 1 with the checked order', async () => {
     const env = environment();
     const result = await env.service.checkPaymentStatus(
       'ORDERTEST',
       'passenger-test',
     );
     expect(result.status).toBe(PaymentStatus.FAILED);
-    expect(result.providerStatusCode).toBe('4');
+    expect(result.providerStatusCode).toBe('1');
     expect(result.orderNumber).toBe('ORDERTEST');
     expect(result.providerMessage).toBe(
       'Paiement refusé par l’opérateur. Aucun montant confirmé.',

@@ -20,6 +20,7 @@ describe('anonymous update outbox delivery', () => {
       .mockResolvedValue([{ pushToken: 'synthetic-current-token' }]);
     const repository = {
       manager: { query },
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
       save: jest.fn((value: unknown) => Promise.resolve(value)),
     };
     const users = { findOne: jest.fn(), count: jest.fn(), update: jest.fn() };
@@ -99,6 +100,8 @@ describe('anonymous update outbox delivery', () => {
   it('a delayed invalid Expo receipt revokes only its old installation token', async () => {
     const f = fixture();
     f.item.messageId = 'expo-ticket:synthetic-ticket';
+    const claim = 'EXPO_RECEIPT_CHECKING:' + randomUUID();
+    Object.assign(f.item, { status: NotificationStatus.SENT, errorMessage: claim });
     jest.spyOn(f.internal, 'claimExpoPushReceipts').mockResolvedValue([f.item]);
     jest.spyOn(global, 'fetch').mockResolvedValue({
       ok: true,
@@ -117,7 +120,11 @@ describe('anonymous update outbox delivery', () => {
       expect.stringContaining('AND "pushToken"=$2'),
       [f.item.data.installationId, 'synthetic-old-token'],
     );
-    expect(f.item.status).toBe(NotificationStatus.FAILED);
+    expect(f.repository.update).toHaveBeenCalledWith(
+      { id: f.item.id, status: NotificationStatus.SENT, messageId: f.item.messageId, errorMessage: claim },
+      expect.objectContaining({ status: NotificationStatus.FAILED, pushPermanentFailure: true, messageId: null }),
+    );
+    expect(f.users.update).not.toHaveBeenCalled();
   });
   it('retry permits anonymous updates but still rejects financial notifications without a user', async () => {
     const f = fixture();

@@ -53,6 +53,7 @@ import {
   resolveSelfServiceDriverState,
 } from '../users/user-role.policy';
 import { OtpService } from '../otp/otp.service';
+import { isPrivateDeliveryError } from '../otp/public-otp.policy';
 import { resolveDriverCategory } from '../users/driver-category';
 import { provisionAdminAccount } from '../admin/admin-account.provisioning';
 import { normalizeLegalName } from '../users/legal-identity.util';
@@ -390,7 +391,9 @@ export class AuthService {
 
   async requestPinResetOtp(
     dto: PinResetRequestDto,
+    clientIp?: string,
   ): Promise<{ message: string; expiresInSeconds: number }> {
+    if (clientIp) await this.otpService.reservePublicRequest(canonicalAccountPhone(dto.phone), clientIp);
     const response = {
       message: PIN_RESET_GENERIC_MESSAGE,
       expiresInSeconds: this.otpService.validitySeconds('pin_reset'),
@@ -405,7 +408,13 @@ export class AuthService {
       return response;
     }
 
-    const delivery = await this.otpService.sendOtp(canonicalAccountPhone(user.phone), 'pin_reset');
+    let delivery;
+    try {
+      delivery = await this.otpService.sendOtp(canonicalAccountPhone(user.phone), 'pin_reset');
+    } catch (error) {
+      if (isPrivateDeliveryError(error)) return response;
+      throw error;
+    }
     await this.redisService.set(
       this.getPinResetOtpKey(user.id),
       PIN_RESET_OTP_PENDING_VALUE,

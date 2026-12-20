@@ -12,6 +12,7 @@ import { KeccelOtpService } from '../keccel-otp/keccel-otp.service';
 import { OTP_SMS_MESSAGES } from '../keccel-otp/otp-messages';
 import { normalizeOtpPhone } from './otp-phone.util';
 import { reserveOtpSend } from './otp-send-budget';
+import { assertPublicDestination, reservePublicOtpRequest } from './public-otp.policy';
 import { assertOtpPurpose, invalidatedOtpPurposes, OTP_PURPOSES } from './otp-purpose.policy';
 import {
   MobishastraOtpService,
@@ -37,6 +38,10 @@ export class OtpService {
     @Optional() private readonly mobishastraOtpService?: MobishastraOtpService,
   ) {}
 
+  async reservePublicRequest(phone: string, ip: string) {
+    await reservePublicOtpRequest(this.redisService, this.configService, this.normalizePhone(phone), ip);
+  }
+
   async sendOtp(
     phone: string,
     purpose: OtpPurpose = 'phone_verification',
@@ -46,6 +51,8 @@ export class OtpService {
     if (purpose === 'admin_finance' && !/^[a-f0-9]{64}$/.test(context || ''))
       throw new BadRequestException('Contexte financier requis.');
     const normalizedPhone = this.normalizePhone(phone);
+    if (purpose === 'pin_reset' || purpose === 'phone_verification')
+      assertPublicDestination(this.configService, normalizedPhone);
     return this.withPhoneLock(normalizedPhone, async () => {
       const useMobishastra = this.usesMobishastra(purpose);
       if (useMobishastra) this.mobishastra().assertConfigured();

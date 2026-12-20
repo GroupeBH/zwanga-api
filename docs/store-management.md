@@ -31,8 +31,9 @@ modifie ni `.env`, ni SSM, ni les activations de production.
 
 `StoreJobsModule` contient les services sans contrôleurs ni décorateurs cron.
 `store-imports-v1` réveille le planificateur et le processeur toutes les 30 secondes
-dans BullMQ. `StoreScheduler` assure le repli API uniquement lorsque
-`BULLMQ_ENABLED=false`. PostgreSQL conserve les intentions, l’idempotence, les
+dans BullMQ. `StoreScheduler` assure le repli API quand `BULLMQ_ENABLED` et
+`STORE_IMPORTS_BULLMQ_ENABLED` sont tous deux absents ou à `false`.
+PostgreSQL conserve les intentions, l’idempotence, les
 baux et les reprises ; Redis ne reçoit que le réveil technique. Les appels
 fournisseurs restent hors des transactions. Les alertes et la rétention Stores
 existantes restent gérées par l’API.
@@ -42,6 +43,25 @@ conservées : le job se termine en `STORE_PARTIAL_IMPORT`, avec un diagnostic
 par source. Les reprises respectent le délai fournisseur le plus long.
 L’absence de données n’est jamais remplacée par zéro. Les contrôles Apple
 Analytics ne bloquent plus l’import indépendant des retours TestFlight.
+
+### Lire les résultats dans l’admin
+
+- La date du dernier import réussi regroupe les sources du store. Les lignes
+  détaillées indiquent l’état de chaque tâche à la lecture du tableau de bord,
+  même si les agrégats sont en cache. Après 36 heures, chaque import de données
+  réussi devient ancien indépendamment des avis et des tests de connexion.
+- Un rapport jamais importé a son propre avertissement. La date du dernier jour
+  importé pour chaque indicateur peut précéder le dernier passage du worker.
+  Un jour sans chiffre reste indisponible. Un zéro publié reste un zéro.
+- Dans **Imports et alertes → Imports**, ouvrir le détail des sources en échec.
+  Chaque ligne indique l’exécuteur et les codes de la dernière tentative
+  enregistrée. Les anciennes tâches n’ont pas ce détail. Un traitement en
+  cours ne reprend jamais les diagnostics d’une tentative précédente.
+- Pour Apple, contrôler d’abord les accès Analytics et la demande quotidienne
+  active dans les réglages. Les rapports de ventes sont indépendants des
+  téléchargements. Une erreur sur un jeu secondaire est isolée si d’autres
+  rapports sont utilisables. Les délais fournisseur et les contrôles des
+  fichiers restent appliqués.
 
 ### Activation après déploiement
 
@@ -63,7 +83,15 @@ Analytics ne bloquent plus l’import indépendant des retours TestFlight.
 5. Demander explicitement les rapports Apple quotidiens ou historiques si
    nécessaire et si la clé Apple a les droits requis. Les données restent
    soumises aux délais, seuils et durées de conservation du fournisseur.
-6. Activer `STORE_SYNC_ENABLED` seulement après ces vérifications, puis observer
+6. Pour confier uniquement les imports à BullMQ, après observation du worker,
+   définir `enable_store_imports_bullmq=true` dans Terraform. Après revue du
+   plan, renouveler les tâches API avec la nouvelle définition. Elle injecte
+   `STORE_IMPORTS_BULLMQ_ENABLED=true` directement dans ECS, hors SSM.
+   Vérifier un import manuel traité par BullMQ. Le réglage reste
+   facultatif quand la bascule globale est déjà active. En cas de panne du
+   worker, rétablir le repli API en retirant cet indicateur si le mode global
+   est désactivé. La bascule ne modifie ni les autres crons ni les annonces.
+7. Activer `STORE_SYNC_ENABLED` sur le worker et l’API seulement après ces vérifications, puis observer
    au moins un passage manuel et un passage planifié. Les tâches manuelles ne
    nécessitent pas ce flag ; elles exigent une intégration active.
 
@@ -136,6 +164,7 @@ Utiliser `.env.example` comme liste de noms, **pas comme fichier de secrets à p
 | Variable                          | Fonction                                                                                                                 |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `STORE_MANAGEMENT_ENABLED`        | `true` active le module ; défaut désactivé                                                                               |
+| `STORE_IMPORTS_BULLMQ_ENABLED` | Option API. `true` désactive le repli des imports uniquement. Laisser absent ou à `false` tant que le worker n’est pas vérifié. |
 | `STORE_SYNC_ENABLED`              | `true` active la création automatique des tâches ; les tâches manuelles sont traitées même si cette variable est `false` |
 | `STORE_RETENTION_MONTHS`          | 24 par défaut, entre 1 et 120                                                                                            |
 | `STORE_GOOGLE_PACKAGE_NAME`       | `com.zwanga` pour l’application actuelle                                                                                 |

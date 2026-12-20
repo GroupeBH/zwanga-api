@@ -50,6 +50,11 @@ export class CreateServiceCaseDto {
   application: ApplicationDto;
 }
 export class ListServiceCasesDto {
+  @IsOptional() @IsString() @MaxLength(180) search?: string;
+  @IsOptional() @IsString() @MaxLength(120) documentCode?: string;
+  // UTC bounds calculated from the calendar days selected in the admin.
+  @IsOptional() @IsISO8601({ strict: true }) @Matches(/T.*Z$/) from?: string;
+  @IsOptional() @IsISO8601({ strict: true }) @Matches(/T.*Z$/) toExclusive?: string;
   @IsOptional() @IsIn(CASE_STATES) status?: CaseState;
   @IsOptional() @IsString() @MaxLength(200) cursor?: string;
 }

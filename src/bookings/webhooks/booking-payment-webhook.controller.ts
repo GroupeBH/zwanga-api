@@ -20,6 +20,7 @@ export class BookingPaymentWebhookController {
     summary: 'Receive FlexPay payment callback for trip bookings',
   })
   async handleFlexPayCallback(@Body() dto: FlexPayCallbackDto) {
-    return this.bookingsService.handleFlexPayCallback(dto);
+    await this.bookingsService.handleFlexPayCallback(dto);
+    return { received: true };
   }
 }

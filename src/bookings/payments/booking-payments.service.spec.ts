@@ -38,6 +38,7 @@ function fixture() {
   let inTransaction = false;
   const tx = {
     booking,
+    flagPaymentConflict: jest.fn(),
     findTrip: jest.fn().mockResolvedValue({ id: 'trip', pricePerSeat: 4000 }),
     save: jest.fn(async () => booking),
   };
@@ -116,6 +117,15 @@ describe('booking electronic payment use case', () => {
     expect(f.tx.save).toHaveBeenCalledTimes(1);
     expect(f.effects.invalidateBookingCaches).toHaveBeenCalledWith(f.booking);
     expect(f.effects.finalizeCompletedBooking).toHaveBeenCalledWith(f.booking);
+  });
+  it('flags a second verified payment without settling the booking again', async () => {
+    const f = fixture();
+    f.booking.paymentStatus = BookingPaymentStatus.SUCCEEDED;
+    f.booking.paymentTransactionId = 'other-payment';
+    await f.service.applyPaymentToBooking(f.booking, f.payment, f.effects);
+    expect(f.tx.flagPaymentConflict).toHaveBeenCalledWith('payment');
+    expect(f.tx.save).not.toHaveBeenCalled();
+    expect(f.effects.finalizeCompletedBooking).not.toHaveBeenCalled();
   });
   it('does not launch effects after a rolled-back write', async () => {
     const f = fixture();

@@ -32,6 +32,23 @@ export class OverviewDto extends PeriodDto {
 export class ExportDto extends OverviewDto {
   @IsIn(['xls', 'pdf']) format: 'xls' | 'pdf';
 }
+export const TRIP_INTERVALS = ['hour', 'day', 'week', 'month'] as const;
+export type TripInterval = (typeof TRIP_INTERVALS)[number];
+export class TripsDto extends PeriodDto {
+  @IsOptional() @IsIn(TRIP_INTERVALS) interval?: TripInterval;
+}
+export class TripsExportDto extends TripsDto {
+  @IsIn(['xls', 'pdf']) format: 'xls' | 'pdf';
+}
+/** Par heure jusqu'à deux jours, sinon par jour. L'heure reste limitée à une semaine (168 points). */
+export function tripInterval(days: number, interval?: TripInterval) {
+  const chosen = interval ?? (days <= 2 ? 'hour' : 'day');
+  if (chosen === 'hour' && days > 7)
+    throw new BadRequestException(
+      'Le découpage par heure couvre sept jours au plus.',
+    );
+  return chosen;
+}
 export class AudienceDto extends MarketingFilterDto {
   @IsOptional() @IsIn(['driver', 'passenger']) role?: 'driver' | 'passenger';
 }

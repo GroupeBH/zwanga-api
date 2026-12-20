@@ -4,6 +4,15 @@ variable "enable_background_jobs_infra" {
   type    = bool
   default = false
 }
+variable "enable_store_imports_bullmq" {
+  description = "Disable only the API Store import cron after verifying the store-imports-v1 worker."
+  type        = bool
+  default     = false
+  validation {
+    condition     = !var.enable_store_imports_bullmq || (var.enable_background_jobs_infra && var.background_jobs_desired_count >= 1)
+    error_message = "Store import cutover requires provisioned infrastructure and at least one worker."
+  }
+}
 variable "enable_background_jobs" {
   description = "Disable API SMS/KYC/profile/app-update/trip-expiry/store-import legacy crons after the matching jobs image is verified healthy."
   type        = bool

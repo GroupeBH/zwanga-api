@@ -459,7 +459,7 @@ const pgBin = process.env.PHONE_REGISTRATION_TEST_POSTGRES_BIN;
       await users.update(enabled.id, { isActive: false });
       expect((await users.findOneByOrFail({ phone: authAccountPhoneWhere(phone) })).id).toBe(suspended.id);
       const f = authFixture();
-      await expect(f.auth.login({ phone, pin: '2222' })).rejects.toThrow('Compte suspendu');
+      await expect(f.auth.login({ phone, pin: '2222' })).rejects.toThrow('Numéro de téléphone ou code PIN invalide');
       await f.auth.requestPinResetOtp({ phone });
       expect(f.sendOtp).not.toHaveBeenCalled();
       expect(f.generateTokens).not.toHaveBeenCalled();

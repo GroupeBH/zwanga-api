@@ -32,6 +32,8 @@ import { storePermissions } from './store.permissions';
 import { METRIC_CATALOG } from './store.reports';
 import { STORE_DATA_TASKS, storeSourceDiagnostics } from './store-diagnostics';
 import { GOOGLE_SLOW_START_RATE } from './google-vitals-dimensions';
+import { StoreGrowth, storeGrowth } from './store-growth';
+import { storeImportAlerts } from './store-import-status';
 import {
   StoreIntegration,
   StoreReviewWorkflow,
@@ -51,7 +53,7 @@ export class StoreService {
     return {
       enabled: this.config.enabled,
       scheduled: this.config.scheduled,
-      executor: this.config.value('BULLMQ_ENABLED') === 'true' ? 'bullmq' : 'api_cron',
+      executor: this.config.importsOnBullMQ ? 'bullmq' : 'api_cron',
       permissions,
       features: {
         reviewReplies:
@@ -191,7 +193,7 @@ export class StoreService {
       .skip((query.page - 1) * query.limit)
       .take(query.limit)
       .getManyAndCount();
-    return { items, total, page: query.page, limit: query.limit };
+    return { items: await this.repository.withExecution(items), total, page: query.page, limit: query.limit };
   }
   async job(id: string) {
     this.config.assertEnabled();
@@ -202,7 +204,7 @@ export class StoreService {
       .andWhere(this.scope('j'))
       .getOne();
     if (!row) throw new NotFoundException('Synchronisation introuvable.');
-    return row;
+    return (await this.repository.withExecution([row]))[0];
   }
   async sync(actorId: string, platform: StorePlatform, dto: StoreSyncDto) {
     if (
@@ -412,8 +414,66 @@ export class StoreService {
     return result;
   }
 
+  /** Vue croissance : chiffres utiles par store, comparés à la période précédente. */
+  async growth(query: StoreRangeDto): Promise<StoreGrowth> {
+    this.config.assertEnabled();
+    const range = storeRange(query);
+    const appIds = {
+      google: this.config.appId('google'),
+      apple: this.config.appId('apple'),
+    };
+    const revisions = await this.repository.db
+      .getRepository(StoreIntegration)
+      .find({
+        select: { platform: true, updatedAt: true },
+        order: { platform: 'ASC' },
+      });
+    const generation = revisions.map((r) => r.updatedAt.getTime()).join(':');
+    const key = `store:growth:v1:${JSON.stringify([generation, day(), appIds, range])}`;
+    const cached = await this.cache.get<StoreGrowth>(key);
+    if (cached) return cached;
+    const result = await this.repository.db.transaction(
+      'REPEATABLE READ',
+      async (m) => {
+        await m.query("SET LOCAL statement_timeout = '5s'");
+        return storeGrowth(m, range, appIds);
+      },
+    );
+    await this.cache.set(key, result, 120);
+    return result;
+  }
+
+  private latestJobs(platform?: StorePlatform) {
+    return this.repository.db
+      .getRepository(StoreSyncJob)
+      .createQueryBuilder('j')
+      .select(['j.id', 'j.platform', 'j.task', 'j.state', 'j.completedAt', 'j.errorCode'])
+      .where(this.scope('j', platform))
+      .distinctOn(['j.platform', 'j.task'])
+      .orderBy('j.platform')
+      .addOrderBy('j.task')
+      .addOrderBy('j.createdAt', 'DESC')
+      .addOrderBy('j.id', 'DESC')
+      .getMany();
+  }
+
   async dashboard(query: StoreRangeDto) {
     this.config.assertEnabled();
+    // Job transitions, including failures and empty imports, don't change metrics.
+    // Read their current state even when the aggregate snapshot is cached.
+    const snapshot = await this.dashboardSnapshot(query);
+    const latest = await this.latestJobs(query.platform);
+    return {
+      ...snapshot,
+      freshness: latest
+        .filter((j) => !['reply', 'analytics_request'].includes(j.task))
+        .map(({ platform, task, state, completedAt, errorCode }) => ({
+          platform, task, state, completedAt, errorCode,
+        })),
+    };
+  }
+
+  private async dashboardSnapshot(query: StoreRangeDto) {
     const range = storeRange(query);
     const revisions = await this.repository.db
       .getRepository(StoreIntegration)
@@ -423,7 +483,7 @@ export class StoreService {
       });
     const generation = revisions.map((r) => r.updatedAt.getTime()).join(':');
     const key = `store:dashboard:v4:${generation}:${this.config.appId('google')}:${this.config.appId('apple')}:${range.from}:${range.to}:${query.platform ?? ''}:${query.country ?? ''}:${query.version ?? ''}`;
-    const cached = await this.cache.get<unknown>(key);
+    const cached = await this.cache.get<Record<string, unknown>>(key);
     if (cached) return cached;
     const seriesQuery = this.repository.db
       .getRepository(StoreMetric)
@@ -500,15 +560,6 @@ export class StoreService {
       )
       .groupBy('r.platform')
       .getRawMany();
-    const freshness = await this.repository.db
-      .getRepository(StoreSyncJob)
-      .createQueryBuilder('j')
-      .where(this.scope('j'))
-      .distinctOn(['j.platform', 'j.task'])
-      .orderBy('j.platform')
-      .addOrderBy('j.task')
-      .addOrderBy('j.createdAt', 'DESC')
-      .getMany();
     const business = await this.repository.db.transaction(async (m) => {
       await m.query("SET LOCAL statement_timeout='5s'");
       const platforms = await m.query(
@@ -547,15 +598,6 @@ export class StoreService {
       series,
       cohorts,
       reviewStats,
-      freshness: freshness
-        .filter((j) => !['reply', 'analytics_request'].includes(j.task))
-        .map((j) => ({
-          platform: j.platform,
-          task: j.task,
-          state: j.state,
-          completedAt: j.completedAt,
-          errorCode: j.errorCode,
-        })),
       business,
       conversion: {
         kycApprovalPercent: totals.submitted
@@ -637,48 +679,13 @@ export class StoreService {
 
   async alerts() {
     this.config.assertEnabled();
-    const jobs = await this.repository.db
-      .getRepository(StoreSyncJob)
-      .createQueryBuilder('j')
-      .where(this.scope('j'))
-      .distinctOn(['j.platform', 'j.task'])
-      .orderBy('j.platform')
-      .addOrderBy('j.task')
-      .addOrderBy('j.createdAt', 'DESC')
-      .getMany();
-    const alerts = jobs
-      .filter((j) => ['failed', 'unavailable', 'unknown'].includes(j.state))
-      .map((j) => ({
-        id: j.id,
-        platform: j.platform,
-        code: j.errorCode ?? j.state,
-        severity: j.state === 'unavailable' ? 'warning' : 'error',
-        task: j.task,
-      }));
-    const last = await this.repository.db
-      .getRepository(StoreSyncJob)
-      .createQueryBuilder('j')
-      .where(this.scope('j'))
-      .andWhere(
-        "j.state='succeeded' AND j.task NOT IN ('reply','analytics_request')",
-      )
-      .select('j.platform', 'platform')
-      .addSelect('MAX(j.completedAt)', 'at')
-      .groupBy('j.platform')
-      .getRawMany();
-    for (const platform of STORE_PLATFORMS) {
-      const at = last.find((r) => r.platform === platform)?.at;
-      if (!at || Date.now() - new Date(at).getTime() > 36 * 3600000)
-        alerts.push({
-          id: `stale:${platform}`,
-          platform,
-          code: 'STORE_DATA_STALE_OR_MISSING',
-          severity: 'warning',
-          task: 'reports',
-        });
-    }
+    const jobs = await this.latestJobs();
+    const integrations = await this.repository.db.getRepository(StoreIntegration).find();
+    const enabled = integrations
+      .filter((i) => i.enabled && this.config.appId(i.platform))
+      .map((i) => i.platform);
     return {
-      items: alerts,
+      items: storeImportAlerts(jobs, enabled),
       delivery: 'admin_dashboard',
       thresholds: 'technical_only',
       generatedAt: new Date().toISOString(),

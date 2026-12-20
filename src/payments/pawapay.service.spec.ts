@@ -320,6 +320,7 @@ describe('PawaPay HTTP contract (no real transactions)', () => {
   it.each([
     { code: 'ECONNRESET' },
     { code: 'ECONNABORTED' },
+    ...[400, 401, 403, 404, 405, 415].map(status => ({ response: { status } })),
     { response: { status: 500 } },
     { response: { status: 502 } },
     { response: { status: 408 } },
@@ -498,7 +499,7 @@ describe('PawaPay HTTP contract (no real transactions)', () => {
     ).toBe('ZWANGA_TEST_KEY');
   });
 
-  it('verifies a signed callback against the public-key endpoint', async () => {
+  it.each(['deposits', 'payouts', 'refunds'])('verifies the signed %s callback in staging', async kind => {
     const keys = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
     const privatePem = keys.privateKey
       .export({ type: 'pkcs8', format: 'pem' })
@@ -512,14 +513,17 @@ describe('PawaPay HTTP contract (no real transactions)', () => {
         get: (key: string) =>
           ({
             PAWAPAY_API_TOKEN: 'test-only-token',
-            PAWAPAY_REQUIRE_SIGNED_CALLBACKS: 'true',
+            NODE_ENV: 'production',
+            APP_ENV: 'staging',
+            PAWAPAY_API_BASE_URL: 'https://api.sandbox.pawapay.io',
+            PAWAPAY_REQUIRE_SIGNED_CALLBACKS: 'false',
           })[key],
       } as ConfigService,
     );
     const rawBody = Buffer.from(
-      JSON.stringify({ depositId: id, status: 'COMPLETED' }),
+      JSON.stringify({ [kind.slice(0, -1) + 'Id']: id, status: 'COMPLETED' }),
     );
-    const callbackPath = '/api/v1/payments/pawapay/deposits/callback';
+    const callbackPath = `/api/v1/payments/pawapay/${kind}/callback`;
     const headers = signPawaPayRequest(
       `https://api.zwanga.test${callbackPath}`,
       rawBody.toString(),
@@ -548,11 +552,14 @@ describe('PawaPay HTTP contract (no real transactions)', () => {
       'https://api.sandbox.pawapay.io/v2/public-key/http',
       expect.any(Object),
     );
+    const warn = jest.spyOn((verifyService as any).logger, 'warn').mockImplementation(() => {});
     await expect(
       verifyService.verifyCallbackRequest({
         ...request,
         rawBody: Buffer.from('{}'),
       } as any),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ status: 401 });
+    expect(warn).toHaveBeenCalledWith('PAWAPAY_CALLBACK_UNAUTHORIZED');
+    warn.mockRestore();
   });
 });

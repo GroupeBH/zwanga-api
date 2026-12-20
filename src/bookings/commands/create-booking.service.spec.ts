@@ -17,7 +17,7 @@ import { bookingRouteSignature } from '../booking-pickup-route';
 import { TripPaymentMode } from '../../payments/enums/trip-payment-mode.enum';
 
 function fixture() {
-  const trip = {
+  const trip: Trip = Object.assign(new Trip(), {
     id: 'trip',
     driverId: 'driver',
     totalSeats: 4,
@@ -27,7 +27,7 @@ function fixture() {
     bookings: [],
     departureLocation: 'A',
     arrivalLocation: 'B',
-  } as Trip;
+  } satisfies Partial<Trip>);
   const transaction = {
     trip: { ...trip },
     hasActiveBooking: jest.fn().mockResolvedValue(false),

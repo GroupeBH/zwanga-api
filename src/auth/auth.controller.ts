@@ -1,5 +1,6 @@
 import {
   Controller,
+  Ip,
   Post,
   Get,
   Body,
@@ -223,8 +224,8 @@ export class AuthController {
     status: 200,
     description: 'Generic response whether or not the account exists: message and expiresInSeconds (public OTP validity policy in seconds).',
   })
-  async requestPinResetOtp(@Body() dto: PinResetRequestDto) {
-    return this.authService.requestPinResetOtp(dto);
+  async requestPinResetOtp(@Body() dto: PinResetRequestDto, @Ip() ip: string) {
+    return this.authService.requestPinResetOtp(dto, ip || 'unknown');
   }
 
   @Post('pin/reset/verify-otp')

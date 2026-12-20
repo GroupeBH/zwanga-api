@@ -12,6 +12,7 @@ import { Auth } from '../auth/decorators/auth.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { SensitiveThrottle } from '../common/decorators/sensitive-throttle.decorator';
 import { UserRole } from '../users/entities/user.entity';
+import { RequireFinanceOtp } from '../otp/finance-otp.guard';
 import {
   PawaPayCreateRefundDto,
   PawaPayPredictProviderDto,
@@ -67,6 +68,7 @@ export class PawaPayOperationsController {
   @Post('refunds')
   @Auth()
   @Roles(UserRole.SUPER_ADMIN)
+  @RequireFinanceOtp('pawapay_refund')
   @SensitiveThrottle(10, 60_000)
   @ApiOperation({
     summary:
@@ -98,13 +100,17 @@ export class PawaPayOperationsController {
   @Post('refunds/:refundId/retry')
   @Auth()
   @Roles(UserRole.SUPER_ADMIN)
+  @RequireFinanceOtp('pawapay_refund_retry')
   @SensitiveThrottle(5, 60_000)
   @ApiOperation({
     summary:
       'Retry a refund with its original UUID only after pawaPay returns NOT_FOUND',
   })
-  async retryRefund(@Param('refundId', ParseUUIDPipe) refundId: string) {
-    return this.operations.retryRefund(refundId);
+  async retryRefund(
+    @Param('refundId', ParseUUIDPipe) refundId: string,
+    @Body() dto: PawaPayCreateRefundDto,
+  ) {
+    return this.operations.retryRefund(refundId, dto);
   }
 
   @Post('refunds/:refundId/resend-callback')

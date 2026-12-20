@@ -40,11 +40,11 @@ function fixture() {
       order.push('awareness');
       return [];
     }),
-    tryConfirmAutomaticPickup: jest.fn(async () => {
+    tryConfirmAutomaticPickup: jest.fn(async (): Promise<AutomaticRideProgressEvent | null> => {
       order.push('pickup');
       return null;
     }),
-    tryConfirmAutomaticNoShow: jest.fn(async () => {
+    tryConfirmAutomaticNoShow: jest.fn(async (): Promise<AutomaticRideProgressEvent | null> => {
       order.push('noShow');
       return null;
     }),
@@ -52,7 +52,7 @@ function fixture() {
       order.push('destination');
       return null;
     }),
-    tryConfirmAutomaticDropoff: jest.fn(async () => {
+    tryConfirmAutomaticDropoff: jest.fn(async (): Promise<AutomaticRideProgressEvent | null> => {
       order.push('dropoff');
       return null;
     }),

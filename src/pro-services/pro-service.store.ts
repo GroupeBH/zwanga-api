@@ -287,6 +287,23 @@ export class ProServiceStore {
     if (ownerId) builder.andWhere('c."ownerId" = :ownerId', { ownerId });
     if (query.status)
       builder.andWhere('c.status = :status', { status: query.status });
+    const needle = query.search?.trim();
+    if (needle) {
+      builder.andWhere(
+        "strpos(lower(concat_ws(' ', c.application->>'fullName', c.application->>'phone')), lower(:needle)) > 0",
+        { needle },
+      );
+    }
+    if (query.documentCode) {
+      builder.andWhere("(c.application->'documents') @> CAST(:documents AS jsonb)", {
+        documents: JSON.stringify([query.documentCode]),
+      });
+    }
+    if (query.from && query.toExclusive && Date.parse(query.from) >= Date.parse(query.toExclusive)) {
+      throw new BadRequestException('La date de fin précède le début de la période.');
+    }
+    if (query.from) builder.andWhere('c."createdAt" >= :fromDate', { fromDate: query.from });
+    if (query.toExclusive) builder.andWhere('c."createdAt" < :until', { until: query.toExclusive });
     if (query.cursor) {
       let cursor: { at: string; id: string };
       try {
@@ -310,6 +327,8 @@ export class ProServiceStore {
         WHEN c.status = 'accepted' THEN 'ratified'
         WHEN c.status = 'quoted' THEN COALESCE(c.quote->'intake'->'appointment'->>'state', 'waiting')
         END END`, 'appointment_state')
+      // JavaScript Date loses the last three digits of a PostgreSQL timestamp.
+      .addSelect(`to_char(c."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`, 'cursor_at')
       .orderBy('c.createdAt', 'DESC')
       .addOrderBy('c.id', 'DESC')
       .take(21)
@@ -335,7 +354,7 @@ export class ProServiceStore {
       nextCursor:
         records.length > 20
           ? Buffer.from(
-              JSON.stringify({ at: last.createdAt.toISOString(), id: last.id }),
+              JSON.stringify({ at: raw[19]?.cursor_at ?? last.createdAt.toISOString(), id: last.id }),
             ).toString('base64url')
           : null,
     };

@@ -83,8 +83,8 @@ export function counterOfferPostgresTests(context: () => Fixture) {
       status: 'offers_received', selectedDriverId: null, tripId: null,
     });
     const notice = await notification(source, offer.id);
-    expect(notice.data.requiresPassengerKyc).toBe(true);
-    expect(notice.data.ringAlert).toBeUndefined();
+    expect(notice.data).toMatchObject({ requiresPassengerKyc: true });
+    expect(notice.data?.ringAlert).toBeUndefined();
     const publish = jest.fn().mockReturnValue(true);
     const worker = new NotificationService(new ConfigService({}), source.getRepository(Notification),
       source.getRepository(User), source.getRepository(TripRequest), { isBound: () => true, publish } as any);

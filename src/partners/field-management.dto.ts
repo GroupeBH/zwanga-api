@@ -24,7 +24,7 @@ export class AdminFieldRequestsQuery extends FieldRequestsQuery {
 }
 export class ReferralCandidatesQuery {
   @Transform(trim) @IsString() @Length(3, 100) search: string;
-  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100000) page?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(3) page?: number;
 }
 export class ReviewFieldRequestDto {
   @IsIn(['APPROVED', 'REJECTED']) status: 'APPROVED' | 'REJECTED';

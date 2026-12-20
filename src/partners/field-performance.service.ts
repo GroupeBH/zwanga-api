@@ -115,14 +115,20 @@ export class FieldPerformanceService {
     });
   }
 
-  async adminRanking(query: FieldPerformanceQuery) {
+  /** `money=false` (responsable marketing) : la prime se résume au lauréat et à sa date, sans montant ni note. */
+  async adminRanking(query: FieldPerformanceQuery, money = true) {
     const window = fieldPeriod(query.period), page = query.page ?? 1;
     return this.db.transaction('REPEATABLE READ', async manager => {
       await manager.query("SELECT set_config('statement_timeout','8000ms',true)");
       const ranked = await this.ranking(manager, window.start, window.cutoff, null, page);
       return { period: window.period, currentPeriod: window.currentPeriod, generatedAt: new Date().toISOString(), total: ranked.total, page, hasMore: page * PAGE_SIZE < ranked.total,
-        winner: this.rankView(ranked.winner, undefined, true), items: ranked.items.map(row => this.rankView(row, undefined, true)), bonus: await this.bonus(manager, window.period) };
+        winner: this.rankView(ranked.winner, undefined, true), items: ranked.items.map(row => this.rankView(row, undefined, true)), bonus: this.bonusView(await this.bonus(manager, window.period), money) };
     });
+  }
+
+  private bonusView(bonus: Record<string, unknown> | null, money: boolean) {
+    if (!bonus || money) return bonus;
+    return { period: bonus.period, userId: bonus.userId, winnerName: bonus.winnerName, createdAt: bonus.createdAt };
   }
 
   async award(adminId: string, dto: AwardFieldBonusDto) {

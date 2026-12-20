@@ -92,6 +92,19 @@ describe('N46: Nest -> Winston -> actual console/file formats (memory only)', ()
   }
   const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+  it.each([
+    ['PawaPayService', 'PAWAPAY_CALLBACK_UNAUTHORIZED'],
+    ['PaymentReview', 'PAYMENT_REVIEW_REQUIRED paymentId=00000000-0000-4000-8000-000000000111, reason=FLEXPAY_LATE_SUCCESS'],
+    ['PaymentReview', 'PAYMENT_REVIEW_REQUIRED paymentId=00000000-0000-4000-8000-000000000111, reason=BOOKING_PAYMENT_CONFLICT'],
+    ['FieldSmsService', 'FIELD_SMS_REVIEW campaign=00000000-0000-4000-8000-000000000111 signals=credentials,amount'],
+  ])('reserves the operational signal for %s', async (context, message) => {
+    Logger.warn(message, 'LoggingInterceptor');
+    Logger.warn(message + ' extra', context);
+    Logger.warn(message, context);
+    await flush();
+    expect(consoleOutput.join('').split(message.split(' ')[0])).toHaveLength(2);
+  });
+
   it('does not emit the review alarm marker from a URL, user agent or exception', async () => {
     const marker = 'PAYMENT_REVIEW_REQUIRED';
     const request = http({

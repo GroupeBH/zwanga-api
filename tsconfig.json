@@ -21,5 +21,13 @@
     "noImplicitAny": false,
     "strictBindCallApply": false,
     "noFallthroughCasesInSwitch": false
-  }
+  },
+  "exclude": [
+    "node_modules",
+    "dist",
+    "tmp",
+    "test/financial-statements-browser/*.tsx",
+    "test/jobs-e2e/*.tsx",
+    "test/kyc-review-browser/*.tsx"
+  ]
 }

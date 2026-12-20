@@ -138,6 +138,24 @@ describe('PaymentsService', () => {
       expect(response.orderNumber).toBe('VICTIM-ORDER');
     });
 
+  it('does not acknowledge a verified late debit when its review cannot be persisted', async () => {
+    configService.get.mockReturnValue(undefined);
+    const payment = { id: 'payment', userId: 'passenger', provider: PaymentProvider.FLEXPAY,
+      purpose: PaymentPurpose.TRIP_BOOKING, reference: 'BOOK', orderNumber: 'ORDER',
+      amount: 5000, currency: 'CDF', status: PaymentStatus.FAILED };
+    paymentTransactionRepository.findOne.mockImplementation(async () => ({ ...payment }));
+    const query = jest.fn().mockRejectedValueOnce(new Error('review database unavailable'));
+    paymentTransactionRepository.manager.query = query;
+    flexPayService.isSuccessfulTransaction.mockReturnValue(true);
+    flexPayService.checkTransaction.mockResolvedValue({ code: '0', raw: {}, transaction: {
+      orderNumber: 'ORDER', reference: 'BOOK', amount: '5000', currency: 'CDF', status: '0',
+    } });
+    await expect(service.handleFlexPayCallback({ reference: 'BOOK', orderNumber: 'ORDER', code: '0' }))
+      .rejects.toThrow('review database unavailable');
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(paymentTransactionRepository.save).not.toHaveBeenCalled();
+  });
+
   it.each(['production', 'development', undefined])('rejects unverified callbacks in %s, even without lifecycle initialization', env => {
     configService.get.mockImplementation((key: string) => key === 'NODE_ENV' ? env : key === 'FLEXPAY_VERIFY_CALLBACKS' ? 'false' : undefined);
     expect(() => service.onModuleInit()).toThrow('only permitted in isolated tests');
@@ -490,7 +508,7 @@ describe('PaymentsService', () => {
     );
   });
 
-  it('marks an operator-declined FlexPay check as failed even when provider status is 4', async () => {
+  it('keeps an ambiguous status 4 open even when the FlexPay message says declined', async () => {
     paymentTransactionRepository.findOne.mockResolvedValue({
       id: 'payment-1',
       userId: 'user-1',
@@ -526,11 +544,9 @@ describe('PaymentsService', () => {
       'user-1',
     );
 
-    expect(payment.status).toBe(PaymentStatus.FAILED);
+    expect(payment.status).toBe(PaymentStatus.INITIATED);
     expect(payment.providerStatusCode).toBe('4');
-    expect(payment.providerMessage).toBe(
-      'Paiement refusé par l’opérateur. Aucun montant confirmé.',
-    );
+    expect(payment.providerMessage).toBe('Paiement en attente de confirmation');
   });
 
   it('returns a french success message after a confirmed payment check', async () => {

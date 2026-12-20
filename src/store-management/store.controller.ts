@@ -19,6 +19,7 @@ import { SensitiveThrottle } from '../common/decorators/sensitive-throttle.decor
 import { UserRole } from '../users/entities/user.entity';
 import { StoreService } from './store.service';
 import {
+  StoreGrowthDto,
   StoreMetricsDto,
   StorePageDto,
   StoreRangeDto,
@@ -89,6 +90,16 @@ export class StoreController {
   })
   downloads(@Query() query: StoreRangeDto) {
     return this.stores.downloads(query);
+  }
+  @Get('analytics/growth')
+  @StorePermission('store.analytics.read')
+  @SensitiveThrottle(20, 60000)
+  @ApiOperation({
+    summary:
+      'Growth view per store (installed base, installs, listing visitors, impressions, conversion, reviews) compared with the previous period; never summed across stores',
+  })
+  growth(@Query() query: StoreGrowthDto) {
+    return this.stores.growth(query);
   }
   @Get('analytics/google')
   @StorePermission('store.analytics.read')

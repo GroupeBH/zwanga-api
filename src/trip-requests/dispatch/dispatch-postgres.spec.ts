@@ -1,3 +1,4 @@
+import { DriverApproachDispatch1780000153000 } from '../../database/migrations/1780000153000-DriverApproachDispatch';
 import { RequestResponsePhases1780000098000 } from '../../database/migrations/1780000098000-RequestResponsePhases';
 import { ReceiptResponseWindow1780000110000 } from '../../database/migrations/1780000110000-ReceiptResponseWindow';
 import { driverSchedulePostgresTests } from '../../../test/driver-schedule-postgres';
@@ -131,6 +132,7 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
     try {
       await new TargetTripRequestDriver1780000096000().up(runner);
       await new AddDriverDispatch1780000048000().up(runner);
+      await new DriverApproachDispatch1780000153000().up(runner);
       await new BroadcastDriverRequests1780000074000().up(runner);
       await new RetainDriverLastLocation1780000076000().up(runner);
       await new NearbyRequestRingingCooldown1780000087000().up(runner);

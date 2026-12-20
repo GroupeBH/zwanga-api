@@ -290,12 +290,17 @@ const bin = process.env.FINANCIAL_RECOVERY_TEST_POSTGRES_BIN ?? process.env.PAYO
       ).toHaveLength(0);
     });
 
-    it.each([PaymentStatus.FAILED, PaymentStatus.CANCELLED])('does not reopen a %s deposit on a stale pending check', async status => {
+    it.each([PaymentStatus.FAILED, PaymentStatus.CANCELLED])('keeps a %s deposit closed and flags a late success for manual review', async status => {
       const p = await payment({ status, orderNumber: 'verified-fixture-order' });
       const result = await commitFlexPayDepositState(db.getRepository(PaymentTransaction), { ...p, status: PaymentStatus.PENDING });
       expect(result.status).toBe(status);
       const success = await commitFlexPayDepositState(db.getRepository(PaymentTransaction), { ...p, status: PaymentStatus.SUCCEEDED, paidAt: new Date() });
-      expect(success.status).toBe(PaymentStatus.SUCCEEDED);
+      expect(success.status).toBe(status);
+      expect((await db.getRepository(PaymentTransaction).findOneByOrFail({ id: p.id })).status).toBe(status);
+      const [review] = await db.query(
+        'SELECT "reviewReason" FROM payment_settlement_jobs WHERE "paymentId" = $1', [p.id],
+      );
+      expect(review.reviewReason).toBe('FLEXPAY_LATE_SUCCESS');
     });
 
     it('fences acknowledgement when a callback changes the job during settlement', async () => {

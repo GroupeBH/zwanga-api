@@ -12,9 +12,12 @@ import {
 import { RetryPayoutDto } from '../payments/dto/retry-payout.dto';
 import { normalizePayoutPhone } from '../payments/payout-policy';
 import { FinanceAction } from './finance-actions';
+import { PawaPayCreateRefundDto } from '../payments/dto/pawapay-operations.dto';
 
 const schemas: Record<FinanceAction, ClassConstructor<object>> = {
   direct_payout: AdminDirectPayoutDto,
+  pawapay_refund: PawaPayCreateRefundDto,
+  pawapay_refund_retry: PawaPayCreateRefundDto,
   driver_payout_retry: RetryPayoutDto,
   referral_withdrawal_retry: RetryPayoutDto,
   wallet_adjustment: AdminWalletAdjustmentDto,
@@ -41,13 +44,18 @@ export function financeIntent(
     throw new BadRequestException(
       'Paramètres de confirmation financière invalides.',
     );
-  const hasTarget = !['direct_payout', 'field_performance_bonus'].includes(
+  const hasTarget = !['direct_payout', 'field_performance_bonus', 'pawapay_refund'].includes(
     action,
   );
   if (hasTarget ? !isUUID(targetId) : Boolean(targetId))
     throw new BadRequestException('Cible financière invalide.');
   let fields: unknown[];
-  if (dto instanceof AdminDirectPayoutDto) {
+  if (dto instanceof PawaPayCreateRefundDto) {
+    if (action === 'pawapay_refund_retry' && targetId?.toLowerCase() !== dto.refundId.toLowerCase())
+      throw new BadRequestException('Remboursement incohérent.');
+    fields = [dto.paymentTransactionId.toLowerCase(), dto.refundId.toLowerCase(),
+      dto.amount, dto.reason, dto.businessReversalReference ?? null];
+  } else if (dto instanceof AdminDirectPayoutDto) {
     fields = [
       dto.idempotencyKey.toLowerCase(),
       normalizePayoutPhone(dto.phone),

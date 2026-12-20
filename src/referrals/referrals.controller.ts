@@ -146,9 +146,8 @@ export class ReferralsController {
   @Public()
   @SensitiveThrottle(120, 60000)
   async handleWithdrawalCallback(@Body() dto: FlexPayCallbackDto) {
-    const withdrawal =
-      await this.referralsService.handleWithdrawalCallback(dto);
-    return { received: true, status: withdrawal.status };
+    await this.referralsService.handleWithdrawalCallback(dto);
+    return { received: true };
   }
 
   @Get('withdrawals/:orderNumber/status')

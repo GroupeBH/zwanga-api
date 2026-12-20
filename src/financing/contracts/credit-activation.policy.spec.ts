@@ -36,7 +36,7 @@ describe('credit activation delivery policy (N44)', () => {
   it('does not interpret truthy malformed legacy options as authorization', () => {
     for (const flag of ['false', 1, null, undefined])
       expect(
-        permitsCreditActivationDelivery('document', 'pending', flag as boolean),
+        permitsCreditActivationDelivery('document', 'pending', flag as unknown as boolean),
       ).toBe(false);
   });
 });

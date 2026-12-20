@@ -158,7 +158,7 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
 
   it('searches full names with two words, protects access and hides contacts', async () => {
     const { body } = await candidate().expect(200);
-    expect(body.items).toEqual([{ userId: target, firstName: 'Junior', lastName: 'Kabeya Mbuyi', createdAt: expect.any(String) }]);
+    expect(body.items).toEqual([{ userId: target, firstName: 'Junior', lastName: 'K.' }]);
     await candidate(agent, 'Kabeya').expect(400);
     await candidate(outsider).expect(403);
     await candidate(agent, '% _').expect(400);
@@ -171,7 +171,11 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
   it('paginates candidates and rejects forged actor, kind and target input', async () => {
     for (let i = 0; i < 24; i++) await db.query(`INSERT INTO users(id,"firstName","lastName") VALUES($1,'Junior','Kabeya Mbuyi')`, [randomUUID()]);
     const first = (await candidate().expect(200)).body, second = (await candidate(agent, 'kabeya mbuyi', 2).expect(200)).body;
-    expect(first.items).toHaveLength(20); expect(first.hasMore).toBe(true); expect(second.items).toHaveLength(5); expect(second.hasMore).toBe(false);
+    expect(first.items).toHaveLength(10); expect(first.hasMore).toBe(true);
+    expect(second.items).toHaveLength(10); expect(second.hasMore).toBe(true);
+    const third = (await candidate(agent, 'kabeya mbuyi', 3).expect(200)).body;
+    expect(third.items).toHaveLength(5); expect(third.hasMore).toBe(false);
+    await candidate(agent, 'kabeya mbuyi', 4).expect(400);
     await create(agent, 'REFERRAL_CLAIM', agent).expect(400);
     await create(agent, 'CARD_CHANGE', target).expect(400);
     await request(app.getHttpServer()).post(`${base()}/requests`).set('x-test-user', agent).send({ kind: 'REFERRAL_CLAIM', targetUserId: target, agentId: other, message: 'Motif de rattachement valable.' }).expect(400);

@@ -67,7 +67,7 @@ import {
   TripRequestStatus,
 } from '../trip-requests/entities/trip-request.entity';
 
-const AUTOMATIC_NOTIFICATION_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
+import { AUTOMATIC_NOTIFICATION_COOLDOWN_MS } from './active-push-users';
 const EXPO_PUSH_API_URL = 'https://exp.host/--/api/v2/push/send';
 const EXPO_PUSH_RECEIPTS_API_URL =
   'https://exp.host/--/api/v2/push/getReceipts';
@@ -328,7 +328,10 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
       // Enqueue while holding the per-user lock; the existing outbox delivers after commit.
       await notifications.save(notifications.create({
         userId, fcmToken, title, body, data: data ?? null, isAutomatic: true,
-        status: NotificationStatus.PENDING, eventKey: `automatic:${userId}:${randomUUID()}`,
+        status: NotificationStatus.PENDING,
+        eventKey: data?.type === 'daily_engagement'
+          ? `automatic:${userId}:daily:${new Date(Date.now() + 3600000).toISOString().slice(0, 10)}`
+          : `automatic:${userId}:${randomUUID()}`,
       }));
       return true;
     });

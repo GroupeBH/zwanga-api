@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
+import { runScheduledTask } from '../common/scheduled-task';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
 import { PayoutRetry } from '../payments/entities/payout-retry.entity';
@@ -1023,7 +1024,11 @@ export class DriverSettlementsService implements OnModuleInit {
     return this.formatPayoutForClient(payout, payment);
   }
 
-  @Cron('*/5 * * * *')
+  @Cron('*/5 * * * *', { waitForCompletion: true })
+  async scheduleReconcilePendingPayouts() {
+    await runScheduledTask(this.dataSource, 'driver-payouts', 300, () => this.reconcilePendingPayouts());
+  }
+
   async reconcilePendingPayouts(): Promise<void> {
     if (this.payoutReconciliationRunning) {
       return;

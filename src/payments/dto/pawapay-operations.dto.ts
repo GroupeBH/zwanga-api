@@ -5,6 +5,7 @@ import {
   IsString,
   IsUUID,
   Length,
+  Matches,
   Max,
   Min,
 } from 'class-validator';
@@ -17,6 +18,12 @@ export class PawaPayPredictProviderDto {
 }
 
 export class PawaPayCreateRefundDto {
+  // Optional only during the OTP request. The finance guard consumes it before execution.
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Matches(/^\d{6}$/)
+  otpCode?: string;
+
   @ApiProperty({ description: 'UUIDv4 stable pour les reprises idempotentes' })
   @IsUUID('4')
   refundId: string;

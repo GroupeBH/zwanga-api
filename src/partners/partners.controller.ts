@@ -8,6 +8,11 @@ import { AddCompanyManagerDto, CreateCompanyOrganizationDto, CreateFieldAgentDto
 import { PartnersService } from './partners.service';
 import { FieldLeadPageQuery, FieldOverviewQuery } from './partners.dto';
 
+/** Le responsable marketing pilote les équipes terrain : équipes, membres, objectifs et zones. */
+const FIELD_PILOTS = [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETING_MANAGER] as const;
+const managerId = (req: { user?: { userId: string; role?: string } }) =>
+  req.user?.role === UserRole.MARKETING_MANAGER ? req.user.userId : undefined;
+
 @ApiTags('Partners')
 @Auth()
 @Controller('partners')
@@ -62,15 +67,15 @@ export class PartnersController {
   activate(@Param('id', ParseUUIDPipe) id: string) { return this.partners.activateOrganization(id); }
 
   @Get('admin/organizations')
-  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
-  listAdminOrganizations(@Query('scope') scope?: string) { return this.partners.listAdminOrganizations(scope); }
+  @Roles(...FIELD_PILOTS)
+  listAdminOrganizations(@Request() req, @Query('scope') scope?: string) { return this.partners.listAdminOrganizations(scope, !!managerId(req)); }
 
   @Get('admin/organizations/:id/members')
-  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
-  listAdminMembers(@Param('id', ParseUUIDPipe) id: string, @Query('period') period?: string) { return this.partners.listAdminMembers(id, period); }
+  @Roles(...FIELD_PILOTS)
+  listAdminMembers(@Request() req, @Param('id', ParseUUIDPipe) id: string, @Query('period') period?: string) { return this.partners.listAdminMembers(id, period, !!managerId(req)); }
 
   @Get('admin/organizations/:id/field/team')
-  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+  @Roles(...FIELD_PILOTS)
   adminFieldTeam(@Param('id', ParseUUIDPipe) id: string) { return this.partners.adminFieldTeam(id); }
 
   @Post('admin/organizations')
@@ -104,10 +109,10 @@ export class PartnersController {
   removeFieldAgent(@Param('id', ParseUUIDPipe) id: string, @Param('userId', ParseUUIDPipe) userId: string) { return this.partners.removeFieldAgent(id, userId); }
 
   @Put('admin/organizations/:id/field/targets/:agentId')
-  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
-  setTarget(@Param('id', ParseUUIDPipe) id: string, @Param('agentId', ParseUUIDPipe) agentId: string, @Body() dto: SetFieldTargetDto) { return this.partners.setTarget(id, agentId, dto); }
+  @Roles(...FIELD_PILOTS)
+  setTarget(@Request() req, @Param('id', ParseUUIDPipe) id: string, @Param('agentId', ParseUUIDPipe) agentId: string, @Body() dto: SetFieldTargetDto) { return this.partners.setTarget(id, agentId, dto, managerId(req)); }
 
   @Put('admin/organizations/:id/field/agents/:agentId/zones')
-  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
-  setZones(@Param('id', ParseUUIDPipe) id: string, @Param('agentId', ParseUUIDPipe) agentId: string, @Body() dto: SetFieldZonesDto) { return this.partners.setFieldZones(id, agentId, dto); }
+  @Roles(...FIELD_PILOTS)
+  setZones(@Request() req, @Param('id', ParseUUIDPipe) id: string, @Param('agentId', ParseUUIDPipe) agentId: string, @Body() dto: SetFieldZonesDto) { return this.partners.setFieldZones(id, agentId, dto, managerId(req)); }
 }

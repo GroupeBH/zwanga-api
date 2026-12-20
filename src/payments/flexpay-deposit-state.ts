@@ -1,4 +1,5 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { logCommittedReview, requirePaymentReview } from './payment-review.repository';
 import { Repository } from 'typeorm';
 import {
   PaymentProvider,
@@ -13,7 +14,8 @@ export async function commitFlexPayDepositState(
   candidate: PaymentTransaction,
   initiation = false,
 ): Promise<PaymentTransaction> {
-  return repository.manager.transaction(async (manager) => {
+  let flagged = false;
+  const saved = await repository.manager.transaction(async (manager) => {
     const current = await manager.findOne(PaymentTransaction, {
       where: { id: candidate.id },
       lock: { mode: 'pessimistic_write' },
@@ -38,11 +40,14 @@ export async function commitFlexPayDepositState(
         hasVerifiedWalletTopUpProof(current))
     )
       return current;
-    if (
-      [PaymentStatus.FAILED, PaymentStatus.CANCELLED].includes(current.status) &&
-      (initiation || candidate.status !== PaymentStatus.SUCCEEDED)
-    )
+    if ([PaymentStatus.FAILED, PaymentStatus.CANCELLED].includes(current.status)) {
+      // A verified debit can arrive after the customer has already paid again.
+      // Keep the original terminal state until an operator reconciles both attempts.
+      if (!initiation && candidate.status === PaymentStatus.SUCCEEDED) {
+        flagged = await requirePaymentReview(manager, current.id, 'FLEXPAY_LATE_SUCCESS');
+      }
       return current;
+    }
     Object.assign(current, {
       status: candidate.status,
       providerStatusCode: candidate.providerStatusCode,
@@ -64,4 +69,6 @@ export async function commitFlexPayDepositState(
     });
     return manager.save(PaymentTransaction, current);
   });
+  if (flagged) logCommittedReview(saved.id, 'FLEXPAY_LATE_SUCCESS');
+  return saved;
 }

@@ -11,6 +11,12 @@ async function deployJobs({ aws, cluster, apiService, image, apiRevision, wait =
   const serviceName = apiService.slice(0, -4) + '-jobs';
   const api = await aws(['ecs', 'describe-task-definition', '--task-definition', apiRevision]);
   const apiContainer = api.taskDefinition.containerDefinitions.find(c => c.name === 'api');
+  if (!apiContainer) throw new Error('Missing API container');
+  const storeFlag = 'STORE_IMPORTS_BULLMQ_ENABLED';
+  const stores = (apiContainer.environment || []).filter(e => e.name === storeFlag);
+  if (apiContainer.secrets?.some(e => e.name === storeFlag) || stores.length > 1 ||
+      (stores.length && !['true', 'false'].includes(stores[0].value)))
+    throw new Error('Invalid Store worker cutover flag');
   const toggle = apiContainer?.secrets?.find(s => s.name === 'BULLMQ_ENABLED');
   let enabled = false;
   if (toggle) {
@@ -18,6 +24,7 @@ async function deployJobs({ aws, cluster, apiService, image, apiRevision, wait =
     if (!['true', 'false'].includes(result.Parameter?.Value)) throw new Error('Invalid jobs cutover flag');
     enabled = result.Parameter.Value === 'true';
   }
+  enabled = enabled || stores[0]?.value === 'true';
   const describe = () => aws(['ecs', 'describe-services', '--cluster', cluster, '--services', serviceName]);
   const result = await describe();
   if (!result.services?.length && result.failures?.length === 1 && result.failures[0].reason === 'MISSING') {

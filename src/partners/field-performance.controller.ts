@@ -22,12 +22,14 @@ export class FieldPerformanceController {
 @Controller('partners/admin/field/performance')
 @UseGuards(RolesGuard)
 @Auth()
-@Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+@Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETING_MANAGER)
 @SensitiveThrottle(30, 60000)
 export class AdminFieldPerformanceController {
   constructor(private readonly performance: FieldPerformanceService) {}
   @Get() @Header('Cache-Control', 'private, no-store')
-  ranking(@Query() query: FieldPerformanceQuery) { return this.performance.adminRanking(query); }
+  ranking(@Request() req: { user: { role: string } }, @Query() query: FieldPerformanceQuery) {
+    return this.performance.adminRanking(query, req.user.role !== UserRole.MARKETING_MANAGER);
+  }
   @Post('bonus')
   @Roles(UserRole.SUPER_ADMIN)
   @RequireFinanceOtp('field_performance_bonus')

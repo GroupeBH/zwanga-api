@@ -3,6 +3,9 @@ import { randomUUID } from 'crypto';
 import { DataSource, EntityTarget } from 'typeorm';
 import { IsolatedPostgres } from '../../test/isolated-postgres';
 import { typeOrmEntities } from '../database/entities';
+import { ReconcileFlexPayDeposits1780000067000 } from '../database/migrations/1780000067000-ReconcileFlexPayDeposits';
+import { FinancialRecovery1780000083000 } from '../database/migrations/1780000083000-FinancialRecovery';
+import { PaymentReconciliationReview1780000167000 } from '../database/migrations/1780000167000-PaymentReconciliationReview';
 import { MixedTokensCash1780000089000 } from '../database/migrations/1780000089000-MixedTokensCash';
 import { TokenCashFallback1780000091000 } from '../database/migrations/1780000091000-TokenCashFallback';
 import { BookingPriceProposal1780000113000 } from '../database/migrations/1780000113000-BookingPriceProposal';
@@ -80,6 +83,15 @@ const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
       ).buildMetadatas();
       await db.query('CREATE EXTENSION postgis; CREATE EXTENSION "uuid-ossp"');
       await db.synchronize();
+      // Rewind the isolated, empty entity schema to the recovery migration's prerequisites.
+      await db.query('ALTER TABLE referral_withdrawals DROP COLUMN "recoveryCheckedAt"');
+      for (const migration of [
+        new ReconcileFlexPayDeposits1780000067000(),
+        new FinancialRecovery1780000083000(),
+        new PaymentReconciliationReview1780000167000(),
+      ]) {
+        await db.transaction(manager => migration.up(manager.queryRunner!));
+      }
       await db.query('ALTER TABLE bookings DROP COLUMN "proposedPricePerSeat"');
       await db.transaction(async manager => {
         await new BookingPriceProposal1780000113000().up(manager.queryRunner!);
@@ -553,12 +565,18 @@ const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
     it('does not relink a paid booking to a different successful historical attempt', async () => {
       const f = await fixture();
       const first = await f.pay();
-      await f.apply({ ...first.payment, status: PaymentStatus.SUCCEEDED });
-      await f.apply({
-        ...first.payment,
-        id: randomUUID(),
-        status: PaymentStatus.SUCCEEDED,
+      const paid = await repo(PaymentTransaction).save({
+        ...first.payment, status: PaymentStatus.SUCCEEDED, paidAt: new Date(),
       });
+      await f.apply(paid);
+      const other = await repo(PaymentTransaction).save({
+        ...paid, id: randomUUID(), reference: randomUUID(), orderNumber: randomUUID(),
+      });
+      await f.apply(other);
+      const [review] = await db.query(
+        'SELECT "reviewReason" FROM payment_settlement_jobs WHERE "paymentId" = $1', [other.id],
+      );
+      expect(review.reviewReason).toBe('BOOKING_PAYMENT_CONFLICT');
       expect((await f.load()).paymentTransactionId).toBe(first.payment.id);
     });
 

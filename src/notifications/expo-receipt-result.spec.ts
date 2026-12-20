@@ -6,7 +6,7 @@ import { saveExpoReceiptResult } from './expo-receipt-result';
 import type { Repository } from 'typeorm';
 
 describe('Expo receipt completion fencing', () => {
-  const claimed = {
+  const claimed = Object.assign(new Notification(), {
     id: 'notice',
     messageId: 'expo-ticket:ticket',
     errorMessage: 'EXPO_RECEIPT_CHECKING:claim-a',
@@ -15,7 +15,7 @@ describe('Expo receipt completion fencing', () => {
     isRead: false,
     data: { type: 'driver_dispatch_offer' },
     pushAttempts: 0,
-  } as Notification;
+  } satisfies Partial<Notification>);
   const fixture = (affected = 1) => {
     const update = jest.fn().mockResolvedValue({ affected });
     return {

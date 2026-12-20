@@ -27,7 +27,7 @@ export class FinanceOtpGuard implements CanActivate {
       req.user?.userId,
       action,
       req.body,
-      req.params?.id || req.params?.withdrawalId || req.params?.userId,
+      req.params?.id || req.params?.withdrawalId || req.params?.userId || req.params?.refundId,
     );
     // Never forward the secret into payout metadata, audit evidence or providers.
     delete req.body.otpCode;

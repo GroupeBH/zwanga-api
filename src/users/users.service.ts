@@ -42,6 +42,7 @@ import { Rating } from '../ratings/entities/rating.entity';
 import { Vehicle } from '../vehicles/entities/vehicle.entity';
 import { FileUploadService } from '../common/services/file-upload.service';
 import { OtpService } from '../otp/otp.service';
+import { isPrivateDeliveryError } from '../otp/public-otp.policy';
 import { Express } from 'express';
 import { UserRole } from './entities/user.entity';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
@@ -634,8 +635,10 @@ export class UsersService {
    */
   async sendPhoneVerificationOtp(
     sendOtpDto: SendPhoneVerificationOtpDto,
+    clientIp?: string,
   ): Promise<{ message: string; codeLength?: number; expiresInSeconds?: number }> {
     const phone = canonicalAccountPhone(sendOtpDto.phone);
+    if (clientIp) await this.otpService.reservePublicRequest(phone, clientIp);
     if (sendOtpDto.context === PhoneVerificationContext.REGISTRATION) {
       await assertPhoneNotDeleted(this.userRepository.manager, phone);
     }
@@ -647,22 +650,21 @@ export class UsersService {
       },
       select: ['id', 'isActive', 'status'],
     });
-    if (sendOtpDto.context === PhoneVerificationContext.REGISTRATION) {
-      if (accountReservesPhone(existingUser)) {
-        throw new BadRequestException('Ce numéro de téléphone est déjà utilisé');
-      }
-      if (existingUser) throw blockedRegistrationPhone();
-    } else if (!accountReservesPhone(existingUser)) {
-      throw new BadRequestException(
-        'Aucun compte trouvé avec ce numéro de téléphone',
-      );
-    }
-    const delivery = await this.otpService.sendOtp(phone, 'phone_verification');
-    return {
-      message: 'Code de vérification envoyé avec succès',
-      ...(delivery.codeLength !== undefined ? { codeLength: delivery.codeLength } : {}),
-      ...(delivery.expiresInSeconds !== undefined ? { expiresInSeconds: delivery.expiresInSeconds } : {}),
+    const response = {
+      message: 'Si ce numéro est éligible, un code de vérification sera envoyé.',
+      codeLength: 5,
+      expiresInSeconds: this.otpService.validitySeconds('phone_verification'),
     };
+    if (sendOtpDto.context === PhoneVerificationContext.REGISTRATION) {
+      if (accountReservesPhone(existingUser)) return response;
+      if (existingUser) throw blockedRegistrationPhone();
+    } else if (!accountReservesPhone(existingUser)) return response;
+    try {
+      await this.otpService.sendOtp(phone, 'phone_verification');
+    } catch (error) {
+      if (!isPrivateDeliveryError(error)) throw error;
+    }
+    return response;
   }
 
   /**

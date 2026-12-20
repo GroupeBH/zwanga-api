@@ -66,17 +66,6 @@ export class TrackingGateway
     return normalizedCoordinates;
   }
 
-  private async evaluateAndEmitAutomaticProgress(
-    client: Socket,
-    tripId: string,
-  ): Promise<void> {
-    const autoProgress =
-      await this.bookingsService.evaluateAutomaticRideProgressForTrip(tripId);
-    if (autoProgress.events.length > 0) {
-      client.emit('booking_auto_progress', autoProgress);
-    }
-  }
-
   /** The durable worker broadcasts committed progress; reconnecting clients also reload state. */
   publishAutomaticProgress(progress: AutomaticRideProgressResult) {
     if (progress.events.length && this.server)
@@ -195,7 +184,7 @@ export class TrackingGateway
         await client.join(room);
       }
       client.data.tripId = data.tripId;
-      await this.evaluateAndEmitAutomaticProgress(client, data.tripId);
+      await this.bookingsService.queueAutomaticRideProgressForTrip(data.tripId);
     } catch (error) {
       emitSocketError(client, error);
     }
@@ -345,7 +334,7 @@ export class TrackingGateway
         data.tripId,
         client.data.userId,
       );
-      await this.evaluateAndEmitAutomaticProgress(client, data.tripId);
+      await this.bookingsService.queueAutomaticRideProgressForTrip(data.tripId);
     } catch (error) {
       emitSocketError(client, error);
     }

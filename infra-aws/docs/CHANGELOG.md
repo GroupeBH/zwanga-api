@@ -1,5 +1,76 @@
 # Journal détaillé des changements d'infrastructure AWS
 
+## INFRA-2026-12-20-001 — Surveillance des callbacks, règlements et SMS terrain
+
+Le 20 décembre 2026, préparation locale par Codex pour ECS production. Aucun
+plan appliqué. Référence interne `docs/operations/correctifs-audit-2026-12-20.md`.
+
+### Objectif et changements
+
+L’API pouvait refuser les callbacks signés ou demander une revue financière
+sans alerte dédiée pour ces cas. `payment-monitoring.tf` prépare deux filtres
+sur le journal ECS de l’API et deux alarmes SNS à partir d’une occurrence sur
+cinq minutes. Les conflits de paiement utilisent l’alarme de rapprochement
+existante sur une minute. Les marqueurs sont
+`PAWAPAY_CALLBACK_UNAUTHORIZED`, `PAYMENT_REVIEW_REQUIRED` et `FIELD_SMS_REVIEW`.
+Ils signalent respectivement un refus de signature, une revue de paiement et
+un SMS terrain à relire. Une alerte ne prouve jamais qu’un débit a eu lieu.
+
+### Impacts et déploiement
+
+Prévoir le coût de deux métriques personnalisées, de deux alarmes et des
+notifications SNS. Aucun nouveau droit IAM, secret, identifiant client en
+dimension ou changement réseau. Les filtres lisent les prochains journaux.
+Vérifier le plan Terraform et les abonnements SNS avant application. Traiter
+séparément les migrations applicatives et le déploiement de l’API. L’activation
+des paiements pawaPay reste indépendante.
+
+### Validation, surveillance et retour arrière
+
+Les événements applicatifs sont testés en local avec des données fictives.
+La réception SNS et les seuils restent à vérifier en préproduction. Vérifier
+les journaux et la file de revue avant toute régularisation. Pour retirer ces
+alarmes, retirer uniquement les ressources du fichier et examiner le plan de
+suppression. Conserver les journaux, les dossiers en base et le sujet SNS.
+
+## INFRA-2026-12-18-001 — Bascule indépendante des imports Stores
+
+### Contexte et statut
+
+18 décembre 2026 à 18 h 11, Africa/Kinshasa. Préparation locale par Codex,
+cible ECS production. Les deux exécuteurs ont traité des imports distincts.
+Le statut de l’API seul ne permettait pas de savoir lequel avait traité une tâche.
+
+### Configuration et impacts
+
+- Dans `background-jobs.tf`, `enable_store_imports_bullmq` vaut `false`
+  par défaut et exige une capacité worker positive pour passer à `true`.
+  `ecs.tf` injecte le booléen non secret `STORE_IMPORTS_BULLMQ_ENABLED`
+  directement dans l’environnement de l’API. Ne pas l’importer dans SSM.
+  `deploy-jobs.cjs` vérifie la présence du worker pour cette bascule aussi.
+- La CI exigeait déjà `TRUSTED_PROXY_CIDRS` dans `environment`, tandis que
+  Terraform l’injectait dans `secrets`. L’API reçoit maintenant les mêmes CIDR
+  calculés depuis les sous-réseaux publics de l’ALB dans `environment` uniquement.
+  Le paramètre SSM existant reste géré pour les anciennes révisions.
+- La valeur `true` coupe le cron API des imports uniquement. La valeur
+  `false` ne réactive jamais ce cron si `BULLMQ_ENABLED=true`. Le worker
+  conserve son propre réglage BullMQ. La planification automatique dépend
+  toujours de `STORE_SYNC_ENABLED`. Laisser les annonces séparées.
+- Aucun changement IAM, de capacité, de réseau ou de schéma. Le journal
+  applicatif existant conserve aussi le résultat des tentatives automatiques
+  sous la même politique de rétention. Aucun déploiement ni import réel.
+
+### Validation et retour arrière
+
+Matrice des deux indicateurs, tests CI et lecture des tentatives sur
+PostgreSQL isolé vérifiés localement. Contrôler le plan et la définition ECS
+avant de livrer l’image. Après livraison du worker, de l’API puis de l’admin, vérifier
+la file `store-imports-v1`, les accès Google et Apple et l’exécuteur d’un import
+manuel avant la bascule. Contrôler ensuite les tâches en attente. Si le worker
+est indisponible et la bascule globale désactivée, rétablir la valeur `false`
+sur l’API et renouveler ses tâches. Conserver les files et les imports existants.
+Voir [le guide Stores](../../docs/store-management.md).
+
 ## INFRA-2026-12-17-001 — Précontrôle proxy avant nouvelle image (N53, local)
 
 ### Métadonnées, contexte et cause

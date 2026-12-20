@@ -53,6 +53,8 @@ describe('typed runtime configuration', () => {
     ['REDIS_PORT', '0'],
     ['BULLMQ_ENABLED', 'yes'],
     ['BULLMQ_ENABLED', true],
+    ['STORE_IMPORTS_BULLMQ_ENABLED', 'yes'],
+    ['STORE_IMPORTS_BULLMQ_ENABLED', true],
     ['DIDIT_ADMIN_REVIEW_ENABLED', 'yes'],
     ['DIDIT_ADMIN_REVIEW_ENABLED', true],
   ])('rejects invalid %s without showing its value', (key, value) => {

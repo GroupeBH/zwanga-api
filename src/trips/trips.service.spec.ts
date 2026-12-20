@@ -1012,6 +1012,7 @@ describe('TripsService started trip ETA expiration', () => {
         departureTime: Math.floor(now.getTime() / 1000),
         region: 'CD',
       }),
+      { timeoutMs: 2000 },
     );
     expect(tripRepository.update).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'trip-1', driverId: 'driver-1', status: TripStatus.PENDING, startedAt: expect.anything() }),
@@ -1021,6 +1022,18 @@ describe('TripsService started trip ETA expiration', () => {
         estimatedArrivalDate: new Date('2026-05-20T12:30:00.000Z'),
       }),
     );
+  });
+
+  it('still starts with the fallback ETA when the directions deadline expires', async () => {
+    jest.useFakeTimers().setSystemTime(now);
+    googleMapsService.getDirections.mockRejectedValueOnce(new Error('deadline'));
+    tripRepository.findOne.mockResolvedValueOnce(buildPendingTrip()).mockResolvedValueOnce(null);
+    jest.spyOn(service, 'findOne').mockResolvedValue({ id: 'trip-1' });
+    await service.startTrip('trip-1', 'driver-1');
+    expect(tripRepository.update).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      status: TripStatus.ACTIVE,
+      estimatedArrivalDate: new Date(now.getTime() + 6 * 60 * 60 * 1000),
+    }));
   });
 
   it('increases the ETA by 40 percent during heavy rain', async () => {

@@ -18,20 +18,20 @@ export function applicationConsoleFormat() {
       const contextStr = context ? `[${String(context)}]` : '';
       const metaStr = Object.keys(meta).length ? JSON.stringify(meta) : '';
       const line = `${String(timestamp)} ${String(level)} ${contextStr} ${String(message)} ${metaStr}`;
-      // The ECS metric filter still matches a plain string. Reserve that signal
-      // for the SQL-confirmed reconciliation transition, including in metadata.
-      if (
-        context === 'PaymentReconciliationService' &&
-        typeof message === 'string' &&
-        /^PAYMENT_REVIEW_REQUIRED paymentId=[\da-f-]{36}, reason=(MISSING_PROVIDER_ORDER|RETRY_LIMIT_REACHED)$/i.test(
-          message,
-        )
-      ) {
-        return line;
-      }
+      // Plain-string CloudWatch filters must ignore markers from URLs, bodies and metadata.
+      const trusted = typeof message === 'string' && (
+        (context === 'PaymentReconciliationService' &&
+          /^PAYMENT_REVIEW_REQUIRED paymentId=[\da-f-]{36}, reason=(MISSING_PROVIDER_ORDER|RETRY_LIMIT_REACHED)$/.test(message)) ||
+        (context === 'PaymentReview' &&
+          /^PAYMENT_REVIEW_REQUIRED paymentId=[\da-f-]{36}, reason=(FLEXPAY_LATE_SUCCESS|BOOKING_PAYMENT_CONFLICT)$/.test(message)) ||
+        (context === 'PawaPayService' && message === 'PAWAPAY_CALLBACK_UNAUTHORIZED') ||
+        (context === 'FieldSmsService' &&
+          /^FIELD_SMS_REVIEW campaign=[\da-f-]{36} signals=(credentials|amount|credentials,amount)$/.test(message))
+      );
+      if (trusted) return `${String(timestamp)} ${String(level)} ${contextStr} ${message}`;
       return line.replace(
-        /PAYMENT_REVIEW_REQUIRED/gi,
-        'payment-review-required',
+        /PAYMENT_REVIEW_REQUIRED|PAWAPAY_CALLBACK_UNAUTHORIZED|FIELD_SMS_REVIEW/gi,
+        marker => marker.toLowerCase().replace(/_/g, '-'),
       );
     }),
   );

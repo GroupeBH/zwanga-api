@@ -52,7 +52,7 @@ integration('BullMQ with disposable Redis only (no SQL/providers/.env)', () => {
     if (parsed.hostname !== '127.0.0.1' || !parsed.password)
       throw new Error('Disposable loopback Redis required');
     settings = jobsSettings(
-      new ConfigService({
+      new ConfigService<Record<string | symbol, unknown>>({
         NODE_ENV: 'test',
         BULLMQ_REDIS_URL: url,
         BULLMQ_PREFIX: `jobs-test-${randomUUID()}`,

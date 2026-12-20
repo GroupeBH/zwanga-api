@@ -438,6 +438,7 @@ describe('Store execution boundaries', () => {
       async *sync(): AsyncGenerator<StoreBatch> {
         yield { items: [] };
         yield {
+          items: [{ kind: 'performance', externalId: 'slowStartRateMetricSet', content: {} }],
           sourceError: {
             code: 'PROVIDER_RATE_LIMITED',
             retryable: true,
@@ -456,14 +457,20 @@ describe('Store execution boundaries', () => {
     );
     await (worker as any).run(
       {
+        id: 'test-job',
         platform: 'google',
         task: 'vitals',
         appId: 'com.example',
         input: range,
       },
       new AbortController(),
+      'bullmq',
     );
     expect(repository.apply).toHaveBeenCalledTimes(3);
+    expect(repository.finish.mock.calls[0][2]).toEqual({
+      executor: 'bullmq',
+      issues: [{ source: 'slowStartRateMetricSet', code: 'PROVIDER_RATE_LIMITED' }],
+    });
     expect(repository.finish.mock.calls[0][1]).toMatchObject({
       code: 'STORE_PARTIAL_IMPORT',
       retryable: true,

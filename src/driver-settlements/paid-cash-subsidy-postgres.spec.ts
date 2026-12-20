@@ -132,6 +132,8 @@ const bin = process.env.PAID_SUBSIDY_TEST_POSTGRES_BIN;
           capturePointsPaymentForBooking(
             booking: Booking,
             trip: Trip,
+            recoveryOnly?: boolean,
+            payingPassengerId?: string,
           ): Promise<Booking>;
         },
         {
@@ -157,9 +159,19 @@ const bin = process.env.PAID_SUBSIDY_TEST_POSTGRES_BIN;
         subsidy,
         settlements,
         service,
-        capture: () => service.capturePointsPaymentForBooking(current, trip),
+        capture: () => service.capturePointsPaymentForBooking(current, trip, false, current.passengerId),
       };
     }
+
+    it('does not debit tokens on a driver declaration alone', async () => {
+      const f = await fixture();
+      await expect(f.service.capturePointsPaymentForBooking(f.booking, f.trip)).rejects.toMatchObject({
+        response: { code: 'PASSENGER_PAYMENT_CONFIRMATION_REQUIRED' },
+      });
+      expect(await repo(WalletLedgerEntry).countBy({ relatedEntityId: f.booking.id })).toBe(0);
+      expect((await repo(Booking).findOneByOrFail({ id: f.booking.id })).paymentStatus)
+        .not.toBe(BookingPaymentStatus.SUCCEEDED);
+    });
 
     it.each([
       ['first trip bonus', 2000, 800, false],

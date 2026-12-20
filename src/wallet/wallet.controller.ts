@@ -65,8 +65,9 @@ export class WalletController {
   @Post('withdrawals/flexpay/callback')
   @Public()
   @SensitiveThrottle(120, 60000)
-  withdrawalCallback(@Body() dto: FlexPayCallbackDto) {
-    return this.withdrawals.callback(dto);
+  async withdrawalCallback(@Body() dto: FlexPayCallbackDto) {
+    await this.withdrawals.callback(dto);
+    return { received: true };
   }
 
   @Get('me')
@@ -114,7 +115,8 @@ export class WalletController {
   @SensitiveThrottle(120, 60000)
   @ApiOperation({ summary: 'Receive FlexPay callback for wallet topups' })
   async handleTopUpCallback(@Body() dto: FlexPayCallbackDto) {
-    return this.walletService.handleTopUpCallback(dto);
+    await this.walletService.handleTopUpCallback(dto);
+    return { received: true };
   }
 
   @Post('topups/recover')

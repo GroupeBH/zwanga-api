@@ -1,7 +1,16 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
+import { ProviderSingleFlight } from '../common/provider-work';
 import { managerCampaignFilter } from '../sms-marketing/sms.manager';
-import { AudienceDto, OverviewDto, PeriodDto, period } from './marketing.dto';
+import {
+  AudienceDto,
+  OverviewDto,
+  PeriodDto,
+  TripsDto,
+  period,
+  tripInterval,
+} from './marketing.dto';
+import { tripStatistics } from './marketing.trips';
 
 // UTC timestamps in the legacy tables. A calendar day starts at midnight in Kinshasa.
 const bounds = `SELECT ($1::date::timestamp AT TIME ZONE 'Africa/Kinshasa') AT TIME ZONE 'UTC' lo,
@@ -90,7 +99,24 @@ function indicators(row: Counts) {
 
 @Injectable()
 export class MarketingAnalytics {
+  private readonly reads = new ProviderSingleFlight();
+  private readonly cache = new Map<string, { expires: number; value: unknown }>();
+
   constructor(private readonly db: DataSource) {}
+
+  // Aggregate views only. Never cache audience, campaign or authorization data.
+  private stats<T>(key: string, work: (m: EntityManager) => Promise<T>): Promise<T> {
+    return this.reads.run(key, async () => {
+      const cached = this.cache.get(key);
+      if (cached && cached.expires > Date.now()) return cached.value as T;
+      const value = await this.read(work);
+      this.cache.delete(key);
+      if (this.cache.size >= 16) this.cache.delete(this.cache.keys().next().value!);
+      this.cache.set(key, { expires: Date.now() + 15_000, value });
+      return value;
+    });
+  }
+
   private read<T>(work: (m: EntityManager) => Promise<T>) {
     return this.db.transaction('REPEATABLE READ', async (m) => {
       await m.query(
@@ -104,7 +130,7 @@ export class MarketingAnalytics {
     const window = period(q),
       interval = q.interval ?? 'day',
       role = q.role ?? null;
-    return this.read(async (m) => {
+    return this.stats(JSON.stringify(['overview', window.from, window.to, interval, role]), async (m) => {
       const [current] = await m.query(summary, [window.from, window.to, role]);
       const [previous] = await m.query(summary, [
         window.previousFrom,
@@ -136,6 +162,15 @@ export class MarketingAnalytics {
         }[],
       };
     });
+  }
+
+  trips(q: TripsDto) {
+    // Valider avant d'ouvrir la transaction : une période fautive ne touche pas la base.
+    const window = period(q);
+    const interval = tripInterval(window.days, q.interval);
+    return this.stats(JSON.stringify(['trips', window.from, window.to, interval]), m =>
+      tripStatistics(m, { from: window.from, to: window.to, interval }),
+    );
   }
 
   audience(q: AudienceDto) {

@@ -301,6 +301,7 @@ export class BookingPaymentsService {
     payment: PaymentTransaction,
     effects: BookingPaymentEffects,
   ): Promise<Booking> {
+    let conflict = false;
     const savedBooking = await this.repository.withLockedBooking(
       booking.id,
       async (transaction) => {
@@ -313,6 +314,8 @@ export class BookingPaymentsService {
             payment.status === PaymentStatus.SUCCEEDED &&
             current.paymentTransactionId !== payment.id
           ) {
+            await transaction.flagPaymentConflict(payment.id);
+            conflict = true;
             this.logger.warn(
               `BOOKING_PAYMENT_REVIEW_REQUIRED bookingId=${current.id} paymentId=${payment.id}`,
             );
@@ -363,6 +366,7 @@ export class BookingPaymentsService {
         return transaction.save();
       },
     );
+    if (conflict) return savedBooking;
     await effects.invalidateBookingCaches(savedBooking);
 
     // A failed attempt is not a refund. Reversing a booking-wide reward here

@@ -187,6 +187,9 @@ describe('PawaPay refund lifecycle', () => {
       }),
     );
     await service.createRefund(dto(), actor);
+    await expect(service.retryRefund(refundId, { ...dto(), amount: 41 })).rejects.toThrow('diffère');
+    await expect(service.retryRefund(refundId, { ...dto(), reason: 'Autre motif' })).rejects.toThrow('diffère');
+    expect(pawa.checkRefund).not.toHaveBeenCalled();
     refunds.get(refundId)!.createdAt = new Date(Date.now() - 121_000);
     pawa.checkRefund.mockResolvedValueOnce({
       paymentId: refundId,
@@ -194,7 +197,7 @@ describe('PawaPay refund lifecycle', () => {
       raw: { status: 'NOT_FOUND' },
     });
 
-    const retried = await service.retryRefund(refundId);
+    const retried = await service.retryRefund(refundId, dto());
 
     expect(retried.status).toBe(PawaPayRefundStatus.INITIATED);
     expect(pawa.initiateRefund).toHaveBeenCalledTimes(2);
@@ -204,7 +207,7 @@ describe('PawaPay refund lifecycle', () => {
   it('does not retry a refund before two minutes or when pawaPay already knows it', async () => {
     await service.createRefund(dto(), actor);
     refunds.get(refundId)!.createdAt = new Date();
-    await expect(service.retryRefund(refundId)).rejects.toThrow('deux minutes');
+    await expect(service.retryRefund(refundId, dto())).rejects.toThrow('deux minutes');
     refunds.get(refundId)!.createdAt = new Date(Date.now() - 121_000);
     pawa.checkRefund.mockResolvedValueOnce({
       paymentId: refundId,
@@ -218,7 +221,7 @@ describe('PawaPay refund lifecycle', () => {
       },
     });
 
-    expect((await service.retryRefund(refundId)).status).toBe(
+    expect((await service.retryRefund(refundId, dto())).status).toBe(
       PawaPayRefundStatus.INITIATED,
     );
     expect(pawa.initiateRefund).toHaveBeenCalledTimes(1);

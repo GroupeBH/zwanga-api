@@ -7,6 +7,7 @@ import { Booking, BookingStatus } from '../bookings/entities/booking.entity';
 import { User } from '../users/entities/user.entity';
 import { NotificationService } from './notifications.service';
 import { activePushUsers } from './active-push-users';
+import { runScheduledTask } from '../common/scheduled-task';
 
 interface PreferredLocations {
   departures: string[];
@@ -34,12 +35,14 @@ export class TripAvailabilityNotificationService {
   ) {}
 
   @Cron(CronExpression.EVERY_HOUR, { waitForCompletion: true })
-  async sendRecommendationNotifications() {
-    // Keep failures attached to the promise observed by Nest's scheduler.
-    await (async () => {
-      this.logger.debug('Running trip availability recommendation cron job');
+  async scheduleRecommendations() {
+    await runScheduledTask(this.userRepository.manager, 'trip-recommendations', 3600, () => this.sendRecommendationNotifications());
+  }
 
-    for await (const user of activePushUsers(this.userRepository)) {
+  async sendRecommendationNotifications() {
+    this.logger.debug('Running trip availability recommendation cron job');
+
+    for await (const user of activePushUsers(this.userRepository, 'recommendations')) {
       if (!user.fcmToken) {
         continue;
       }
@@ -61,7 +64,6 @@ export class TripAvailabilityNotificationService {
 
       await this.notifyUserAboutTrips(user, matchingTrips);
     }
-    })();
   }
 
   private async getPreferredLocations(

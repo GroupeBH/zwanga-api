@@ -125,7 +125,8 @@ const bin = process.env.NOTIFICATIONS_TEST_POSTGRES_BIN;
         fetchSpy.mockImplementation(async () => {
           // If receipt checking held its SQL locks over HTTP, this would block.
           await db.query(RETIRE_REQUEST_NOTIFICATIONS_SQL, [requestId, true]);
-          await repository.update(row.id, {
+          await repository.save({
+            id: row.id,
             isRead: true,
             readAt,
             data: { type: 'driver_dispatch_offer', retired: true },

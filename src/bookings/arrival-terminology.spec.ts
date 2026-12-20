@@ -1,7 +1,8 @@
 import { CashReceiptsService } from './cash-receipts.service';
 import { TripsService } from '../trips/trips.service';
-import { BookingStatus } from './entities/booking.entity';
-import { TripStatus } from '../trips/entities/trip.entity';
+import { Booking, BookingStatus } from './entities/booking.entity';
+import { Trip, TripStatus } from '../trips/entities/trip.entity';
+import { User } from '../users/entities/user.entity';
 import { RideProgressNotificationsService } from './notifications/ride-progress-notifications.service';
 
 describe('arrival wording without changing ride completion rules', () => {
@@ -17,13 +18,13 @@ describe('arrival wording without changing ride completion rules', () => {
       } as any,
       notification as any,
     );
-    await service.notifyDriverAboutAutomaticDropoffConfirmation({
+    await service.notifyDriverAboutAutomaticDropoffConfirmation(Object.assign(new Booking(), {
       id: 'booking',
       tripId: 'trip',
       passengerId: 'passenger',
-      passenger: { firstName: 'Passager', lastName: 'Test' },
-      trip: { driverId: 'driver' },
-    });
+      passenger: Object.assign(new User(), { firstName: 'Passager', lastName: 'Test' }),
+      trip: Object.assign(new Trip(), { driverId: 'driver' }),
+    } satisfies Partial<Booking>));
     expect(notification.sendNotification).toHaveBeenCalledWith(
       'synthetic-token',
       'Arrivée à destination confirmée',

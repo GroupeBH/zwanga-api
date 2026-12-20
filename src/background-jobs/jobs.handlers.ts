@@ -31,7 +31,7 @@ export class BackgroundJobHandlers {
       'kyc-review-sync-v1': () => this.kycReview.tick(),
       'store-imports-v1': async () => {
         await this.stores.schedule();
-        await this.stores.tick();
+        await this.stores.tick('bullmq');
       },
     };
   }

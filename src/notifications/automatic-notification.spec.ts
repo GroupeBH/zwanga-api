@@ -35,6 +35,10 @@ describe('Automatic notification coordination', () => {
       }),
     );
     expect(service.deliverSavedNotification).not.toHaveBeenCalled();
+    await service.sendAutomaticNotification('device', 'title', 'body', { type: 'daily_engagement' }, 'user');
+    expect(repository.save).toHaveBeenLastCalledWith(expect.objectContaining({
+      eventKey: expect.stringMatching(/^automatic:user:daily:\d{4}-\d{2}-\d{2}$/),
+    }));
     repository.findOne.mockResolvedValue({ id: 'already-queued' });
     expect(
       await service.sendAutomaticNotification(
@@ -45,7 +49,7 @@ describe('Automatic notification coordination', () => {
         'user',
       ),
     ).toBe(false);
-    expect(repository.save).toHaveBeenCalledTimes(1);
+    expect(repository.save).toHaveBeenCalledTimes(2);
   });
   it('reads recipients in bounded keyset batches', async () => {
     const batch = Array.from({ length: 100 }, (_, n) => ({

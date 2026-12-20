@@ -69,7 +69,8 @@ export class SubscriptionsController {
   @SensitiveThrottle(120, 60000)
   @ApiOperation({ summary: 'Receive FlexPay payment callback' })
   async handleFlexPayCallback(@Body() dto: FlexPayCallbackDto) {
-    return this.subscriptionsService.handleFlexPayCallback(dto);
+    await this.subscriptionsService.handleFlexPayCallback(dto);
+    return { received: true };
   }
 
   @Get('payments/:orderNumber/status')

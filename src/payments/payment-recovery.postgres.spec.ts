@@ -208,7 +208,7 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
         apply,
         payments: new PaymentsService(
           db.getRepository(PaymentTransaction),
-          {} as never,
+          { get: () => undefined } as never,
           flex as never,
           {} as never,
           { apply } as never,
@@ -216,6 +216,36 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
         ),
       };
     }
+
+    it.each([PaymentStatus.FAILED, PaymentStatus.CANCELLED])(
+      'keeps %s terminal and records concurrent verified late successes once', async status => {
+        const orderNumber = randomUUID();
+        const payment = await create({ status, orderNumber });
+        const fixture = service(payment, orderNumber);
+        const callback = { reference: payment.reference, code: '0', orderNumber };
+        const results = await Promise.all([1, 2, 3].map(() => fixture.payments.handleFlexPayCallback(callback)));
+        expect(results.map(result => result.status)).toEqual([status, status, status]);
+        expect(fixture.flex.checkTransaction).toHaveBeenCalledTimes(3);
+        const reviews = new PaymentReviewRepository(db);
+        const { items } = await reviews.list(1, 20);
+        expect(items).toMatchObject([{ paymentId: payment.id, reviewReason: 'FLEXPAY_LATE_SUCCESS', status }]);
+        expect(await db.query('SELECT action FROM payment_reconciliation_review_events')).toEqual([{ action: 'required' }]);
+        await expect(reviews.resume(payment.id, Number(items[0].revision), randomUUID())).rejects.toThrow('manuelle');
+        expect(await db.query('SELECT * FROM simulated_settlements')).toHaveLength(0);
+      },
+    );
+
+    it('does not infer a final failure from a free-text message', async () => {
+      const orderNumber = randomUUID();
+      const payment = await create({ orderNumber });
+      const fixture = service(payment, orderNumber);
+      fixture.flex.checkTransaction.mockResolvedValue({
+        ...fixture.check, message: 'Demande non rejetée',
+        transaction: { ...fixture.check.transaction, status: '2' },
+      });
+      const result = await fixture.payments.handleFlexPayCallback({ reference: payment.reference, code: '0', orderNumber });
+      expect(result.status).toBe(PaymentStatus.PENDING);
+    });
 
     it('concurrent recovery binds once, preserves verified success and retries the idempotent settlement', async () => {
       const payment = await create();

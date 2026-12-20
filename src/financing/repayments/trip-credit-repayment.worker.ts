@@ -1,7 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { CreditStore } from '../shared/credit.store';
 import { CreditLedgerService } from '../ledger/credit-ledger.service';
-import { Interval } from '@nestjs/schedule';
+import { Cron } from '@nestjs/schedule';
+import { runScheduledTask } from '../../common/scheduled-task';
 import type { EarningRow, AllocationRow, IdRow } from '../shared/credit.rows';
 import { cents, floorWallet, decimal, minimum } from '../shared/money';
 import { repaymentAllocation } from './repayment-allocation.policy';
@@ -16,7 +17,11 @@ export class TripCreditRepaymentWorker {
     private readonly finance: CreditLedgerService,
   ) {}
 
-  @Interval(15000)
+  @Cron('*/15 * * * * *', { waitForCompletion: true })
+  async scheduleDrain() {
+    await runScheduledTask(this.store.db, 'trip-credit', 15, () => this.drain());
+  }
+
   async drain() {
     if (this.running) return;
     this.running = true;

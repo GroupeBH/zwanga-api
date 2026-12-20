@@ -6,6 +6,7 @@ import {
   Post,
   Body,
   Request,
+  Ip,
   Param,
   UploadedFiles,
   UploadedFile,
@@ -221,8 +222,9 @@ export class UsersController {
   })
   async sendPhoneVerificationOtp(
     @Body() sendOtpDto: SendPhoneVerificationOtpDto,
+    @Ip() ip: string,
   ) {
-    return this.usersService.sendPhoneVerificationOtp(sendOtpDto);
+    return this.usersService.sendPhoneVerificationOtp(sendOtpDto, ip || 'unknown');
   }
 
   @Post('phone/verify')
