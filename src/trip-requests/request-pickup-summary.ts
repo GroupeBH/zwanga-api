@@ -18,9 +18,10 @@ export const PICKUP_SUMMARY_SQL = `SELECT r.id, r."selectedDriverId", r."passeng
   ${ONGOING_DRIVER_POSITION_TIME_SQL} AS "driverPositionAt",
   ST_Y(b."passengerCurrentLocation"::geometry) AS "passengerLat",
   ST_X(b."passengerCurrentLocation"::geometry) AS "passengerLng",
-  b."passengerLastLocationUpdateAt" AS "passengerPositionAt",
+  CASE WHEN NOT r."isGuestRide" THEN b."passengerLastLocationUpdateAt" END AS "passengerPositionAt",
   concat_ws(' ',d."firstName",d."lastName") AS "driverName",
-  concat_ws(' ',u."firstName",u."lastName") AS "passengerName",
+  CASE WHEN r."isGuestRide" THEN 'Passager invité'
+    ELSE concat_ws(' ',u."firstName",u."lastName") END AS "passengerName",
   v.brand, v.model, v.color, v."licensePlate", r."departureDateMin" AS "departureAt",
   CASE WHEN EXISTS (SELECT 1 FROM driver_trip_interruption_requests interruption
     WHERE interruption."tripId"=t.id AND interruption.status='confirmed') THEN 'confirmed' END AS "interruptionStatus"

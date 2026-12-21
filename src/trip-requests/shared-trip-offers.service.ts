@@ -1,3 +1,4 @@
+import { assertGuestIdentity } from './guest-passenger';
 import { assertSequentialInvitation } from './dispatch/sequential-policy';
 import {
   BadRequestException,
@@ -67,6 +68,7 @@ export class SharedTripOffersService {
       ? await manager.findOneBy(Vehicle, { id: trip.vehicleId })
       : null;
     assertSharedTripAvailable(request, trip, vehicle, driverId);
+    assertGuestIdentity(request, trip.requiresPassengerKyc);
     // Use the newest GPS fix, consistently with discovery and driver-facing lists.
     const [location] = await manager.query(
       `SELECT ST_DWithin(
@@ -320,6 +322,7 @@ export class SharedTripOffersService {
               });
           },
         },
+        request.isGuestRide,
       );
       await this.afterCommit(requestId, true);
       return {

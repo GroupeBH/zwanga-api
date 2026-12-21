@@ -503,6 +503,7 @@ export class BookingWaitingService {
 
   /** Message explaining why no stop can be requested or started now, or null. */
   private stopBlockReason(booking: Booking): string | null {
+    if (booking.isGuestRide) return 'Le suivi à distance ne permet pas de demander un arrêt.';
     const trip = booking.trip;
     if (!trip || trip.status !== TripStatus.ACTIVE || booking.status !== BookingStatus.ACCEPTED || !isBoarded(booking) || isDroppedOff(booking)) {
       return 'Un arrêt ne peut être demandé que pendant un trajet en cours, une fois le passager à bord.';

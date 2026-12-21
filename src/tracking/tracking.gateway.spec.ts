@@ -1,3 +1,4 @@
+import { GuestRideEvents } from '../ride-declarations/guest-ride-events';
 import { TrackingGateway } from './tracking.gateway';
 
 describe('TrackingGateway boarding detection recovery', () => {
@@ -19,6 +20,7 @@ describe('TrackingGateway boarding detection recovery', () => {
     updatePassengerLocation: jest.Mock;
   };
   let gateway: TrackingGateway;
+  const guestEvents = new GuestRideEvents();
 
   beforeEach(() => {
     tripsService = {
@@ -40,7 +42,34 @@ describe('TrackingGateway boarding detection recovery', () => {
       {} as any,
       {} as any,
       {} as any,
+      guestEvents,
     );
+  });
+
+  it('ends the booking subscription at dropoff without disconnecting the other passengers', async () => {
+    const client = createClient(), socketsLeave = jest.fn(), emit = jest.fn();
+    gateway.server = { to: () => ({ emit }), in: jest.fn(() => ({ socketsLeave })) } as any;
+    tripsService.ensureUserCanTrackTrip.mockResolvedValue({ isDriver: false, bookingId: 'b1' });
+    await gateway.handleJoinTrip(client, { tripId: 'trip-1' });
+    expect(client.join).toHaveBeenCalledWith('tracking-booking:trip-1:b1');
+    gateway.publishAutomaticProgress({ tripId: 'trip-1', events: [{ type: 'dropoff_confirmed', bookingId: 'b1' }] } as any);
+    expect(gateway.server.in).toHaveBeenCalledWith('tracking-booking:trip-1:b1');
+    expect(socketsLeave).toHaveBeenCalledWith(['trip:trip-1', 'tracking-booking:trip-1:b1']);
+  });
+
+  it('sends manual confirmations to the organizer room and stops at dropoff', () => {
+    const socketsLeave = jest.fn(), emit = jest.fn();
+    gateway.server = { to: jest.fn(() => ({ emit })), in: jest.fn(() => ({ socketsLeave })) } as any;
+    guestEvents.confirmed('trip', 'first', 'pickup');
+    expect(gateway.server.to).toHaveBeenCalledWith('tracking-booking:trip:first');
+    expect(socketsLeave).not.toHaveBeenCalled();
+    guestEvents.confirmed('trip', 'first', 'dropoff');
+    expect(emit).toHaveBeenLastCalledWith('booking_auto_progress', { tripId: 'trip',
+      events: [{ bookingId: 'first', tripId: 'trip', type: 'dropoff_confirmed' }] });
+    expect(socketsLeave).toHaveBeenCalledWith(['trip:trip', 'tracking-booking:trip:first']);
+    gateway.onModuleDestroy();
+    guestEvents.confirmed('trip', 'first', 'dropoff');
+    expect(emit).toHaveBeenCalledTimes(2);
   });
 
   it('queues progress on reconnect and broadcasts only committed worker events', async () => {

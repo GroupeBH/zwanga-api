@@ -3505,22 +3505,21 @@ export class TripsService {
     }
 
     const isDriver = trip.driverId === userId;
-    const isPassenger =
-      trip.bookings?.some(
-        (booking) =>
-          booking.passengerId === userId &&
-          booking.status === BookingStatus.ACCEPTED,
-      ) ?? false;
+    const passenger = trip.bookings?.find((booking) =>
+      booking.passengerId === userId && booking.status === BookingStatus.ACCEPTED &&
+      !booking.droppedOff && !booking.droppedOffAt && !booking.droppedOffConfirmedByPassenger,
+    );
+    const isPassenger = !!passenger;
 
     if (!isDriver && !isPassenger) {
       throw new ForbiddenException('Vous ne faites pas partie de ce trajet');
     }
 
-    return { trip, isDriver, isPassenger };
+    return { trip, isDriver, isPassenger, bookingId: passenger?.isGuestRide ? passenger.id : undefined };
   }
 
   async ensureUserCanTrackTrip(tripId: string, userId: string) {
-    const { trip, isDriver } = await this.verifyTripParticipant(tripId, userId);
+    const { trip, isDriver, bookingId } = await this.verifyTripParticipant(tripId, userId);
 
     // Real-time tracking is only allowed for ACTIVE trips
     if (trip.status !== TripStatus.ACTIVE) {
@@ -3531,7 +3530,7 @@ export class TripsService {
         'Le suivi en temps réel est uniquement disponible pour les trajets en cours',
       );
     }
-    return { isDriver };
+    return bookingId && !isDriver ? { isDriver, bookingId } : { isDriver };
   }
 
   private assertDriverLocationWritable(trip: Trip | null, driverId: string): asserts trip is Trip {

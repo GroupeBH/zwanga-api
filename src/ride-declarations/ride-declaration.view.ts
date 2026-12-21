@@ -18,13 +18,14 @@ export function rideDeclarationView(
   if (booking.passengerId !== userId && driverId !== userId)
     throw new ForbiddenException('Cette réservation ne vous appartient pas.');
   const declarations = booking.rideDeclarations ?? {};
-  const confirmationMode = rideConfirmationMode(trip);
+  const confirmationMode = rideConfirmationMode(trip, booking);
   return {
     bookingId: booking.id,
+    ...(booking.isGuestRide && { isGuestRide: true }),
     tripId: booking.tripId,
     actor: driverId === userId ? 'driver' : 'passenger',
     confirmationMode,
-    arrivalAssistance: booking.arrivalPrompt
+    arrivalAssistance: !booking.isGuestRide && booking.arrivalPrompt
       ? {
           id: booking.arrivalPrompt.id,
           expiresAt: booking.arrivalPrompt.expiresAt,

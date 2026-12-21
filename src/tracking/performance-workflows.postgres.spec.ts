@@ -613,10 +613,10 @@ const bin = process.env.PERFORMANCE_TEST_POSTGRES_BIN;
         // Fresh isolated cluster only: deliberately fail the final CTE.
         await db.query('ALTER TABLE ride_progress_jobs ADD CONSTRAINT test_reject_gps CHECK (false) NOT VALID');
         try {
-          const persist = passenger ? persistPassengerLocation : persistDriverLocation;
-          await expect(persist(db, { tripId: f.trip.id, bookingId: booking.id,
-            ownerId: passenger ? f.accepted.id : f.driver.id, longitude: 15.3002, latitude: -4.3, observedAt: new Date(),
-          })).rejects.toMatchObject({ code: '23514' });
+          const sample = { tripId: f.trip.id, ownerId: passenger ? f.accepted.id : f.driver.id,
+            longitude: 15.3002, latitude: -4.3, observedAt: new Date() };
+          await expect(passenger ? persistPassengerLocation(db, { ...sample, bookingId: booking.id })
+            : persistDriverLocation(db, sample)).rejects.toMatchObject({ code: '23514' });
           const trip = await db.getRepository(Trip).findOneByOrFail({ id: f.trip.id });
           const saved = await db.getRepository(Booking).findOneByOrFail({ id: booking.id });
           expect(trip.currentLocation).toEqual(point);

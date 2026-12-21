@@ -11,6 +11,7 @@ import {
   BookingPaymentStatus,
 } from '../entities/booking.entity';
 import { Trip, TripStatus } from '../../trips/entities/trip.entity';
+import { assertGuestIdentity, guestRecord } from '../../trip-requests/guest-passenger';
 import type { CreateBookingDto } from '../dto/booking.dto';
 import { BookingCreationRepository } from '../repositories/booking-creation.repository';
 import { BookingCreationLocationService } from '../booking-creation-location.service';
@@ -44,11 +45,14 @@ export class CreateBookingService {
     passengerId: string,
     createBookingDto: CreateBookingDto,
     repository: BookingCreationRepository = this.repository,
+    linkedGuest = false,
   ): Promise<Booking> {
     this.logger.log(
       `Creating booking for passenger ${passengerId} on trip ${createBookingDto.tripId} (${createBookingDto.numberOfSeats} seats)`,
     );
 
+    const guest = guestRecord(createBookingDto.guestPassenger);
+    const isGuestRide = linkedGuest || !!guest;
     // Validate numberOfSeats input
     if (!createBookingDto.numberOfSeats || createBookingDto.numberOfSeats < 1) {
       throw new BadRequestException('Le nombre de places doit être au moins 1');
@@ -77,6 +81,7 @@ export class CreateBookingService {
       );
     }
 
+    assertGuestIdentity({ isGuestRide }, trip.requiresPassengerKyc);
     await this.ensurePassengerKycApprovedForTrip(
       trip,
       () => repository.hasApprovedPassengerKyc(passengerId),
@@ -202,6 +207,8 @@ export class CreateBookingService {
     }
 
     const booking = repository.newBooking({
+      ...(isGuestRide && { isGuestRide: true }),
+      ...(guest && { guestPassenger: guest }),
       tripId: createBookingDto.tripId,
       passengerId,
       numberOfSeats: createBookingDto.numberOfSeats,
@@ -256,6 +263,7 @@ export class CreateBookingService {
       booking.numberOfSeats,
       async (transaction) => {
         const currentTrip = transaction.trip;
+        assertGuestIdentity({ isGuestRide }, currentTrip.requiresPassengerKyc);
         if (bookingRouteSignature(currentTrip) !== validatedRouteSignature) {
           throw new BadRequestException(
             'L’itinéraire a changé. Actualisez le trajet avant de réserver.',
@@ -302,6 +310,8 @@ export class CreateBookingService {
           );
         }
         const saved = await transaction.saveBooking(booking);
+        // A TypeORM insert returns the supplied fields even for select:false columns.
+        delete saved.guestPassenger;
         await transaction.selected(saved);
         return saved;
       },

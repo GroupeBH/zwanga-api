@@ -264,7 +264,7 @@ export class DriverDispatchService {
       actionable: this.enabled && (!offer.phase || offer.phase === 'driver') && !request.selectedDriverId && !request.tripId &&
         request.departureDateMax.getTime() > Date.now() && request.maxPricePerSeat !== null &&
         dispatchOfferIsActionable(offer.status, offer.expiresAt, request.status),
-      request: { id: request.id, passengerName: request.passenger.firstName,
+      request: { id: request.id, passengerName: request.isGuestRide ? 'Passager invité' : request.passenger.firstName,
         departure: request.departureLocation, arrival: request.arrivalLocation,
         seats: request.numberOfSeats, pricePerSeat: request.maxPricePerSeat == null ? null : Number(request.maxPricePerSeat),
         paymentMode: request.paymentMode, vehicleType: request.vehicleType, vehicleTypes: requestVehicleTypes(request) },
@@ -470,7 +470,7 @@ export class DriverDispatchService {
       [requestId, expiresAt, offers.map(x => x.id), offers.map(x => x.driverId), offers.map(x => x.vehicleId), offers.map(x => x.seats)]);
     await enqueueTransactionalNotifications(manager, offers.map(offer => ({
       eventKey: `dispatch-offer:${offer.id}`, userId: offer.driverId,
-      title: 'Commande de trajet à proximité',
+      title: request.isGuestRide ? 'Course pour un passager invité' : 'Commande de trajet à proximité',
       body: `${request.departureLocation} → ${request.arrivalLocation} · ${request.numberOfSeats} place(s) · ${request.maxPricePerSeat} FC/place · ${offer.brand} ${offer.model}. Accepter ou refuser ?`,
       data: { type: 'driver_dispatch_offer', offerId: offer.id, tripRequestId: requestId, driverId: offer.driverId, passengerId: request.passengerId,
         ...rideSpeechData({ departure: request.departureLocation, arrival: request.arrivalLocation,

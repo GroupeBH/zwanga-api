@@ -74,11 +74,13 @@ function fixture() {
       order.push('cache');
     }),
   };
+  const confirmed = jest.fn();
   const facade = new RideDeclarationsService(
     command,
     {} as any,
     {} as any,
     bookings as any,
+    { confirmed } as any,
   );
   const dto: RideDeclarationDto = {
     eventId: 'event',
@@ -97,11 +99,24 @@ function fixture() {
     command,
     facade,
     bookings,
-    dto,
+    dto, confirmed,
   };
 }
 
 describe('ride use case boundaries', () => {
+  it('guest ride on a published trip: only the driver confirms both stages', async () => {
+    const h = fixture();
+    h.trip.tripRequestId = null;
+    h.booking.isGuestRide = true;
+    await expect(h.facade.declare('booking', 'passenger', { ...h.dto, actorUserId: 'passenger' })).rejects.toThrow(/invité/);
+    expect(h.tx.persist).not.toHaveBeenCalled();
+    const pickup = await h.facade.declare('booking', 'driver', h.dto);
+    expect(pickup).toMatchObject({ confirmationMode: 'driver_only', pickup: { status: 'confirmed' } });
+    const dropoff = await h.facade.declare('booking', 'driver', { ...h.dto, stage: 'dropoff', eventId: 'arrival' });
+    expect(dropoff.dropoff.status).toBe('confirmed');
+    expect(h.booking.droppedOffConfirmedByPassenger).not.toBe(true);
+    expect(h.confirmed.mock.calls).toEqual([['trip', 'booking', 'pickup'], ['trip', 'booking', 'dropoff']]);
+  });
   it('wires the actual module registrations without exposing persistence through HTTP', async () => {
     const wanted = [
       DeclareRideStageService,

@@ -92,6 +92,26 @@ function fixture() {
 }
 
 describe('booking creation command', () => {
+  it('guest ride preserves the account and stores private contact only on the new booking', async () => {
+    const { create, transaction } = fixture();
+    const guestPassenger = { name: 'Invité Test', phone: '081 000 0000', consent: true };
+    await expect(create({ guestPassenger: { ...guestPassenger, consent: false } })).rejects.toThrow();
+    expect(transaction.saveBooking).not.toHaveBeenCalled();
+    const saved = await create({ guestPassenger });
+    expect(transaction.saveBooking).toHaveBeenCalledWith(expect.objectContaining({
+      passengerId: 'passenger', isGuestRide: true, status: BookingStatus.PENDING,
+      guestPassenger: { name: guestPassenger.name, phone: '+243810000000', consentedAt: expect.any(String) },
+    }));
+    expect(saved.guestPassenger).toBeUndefined();
+  });
+
+  it('guest ride checks passenger verification again while holding the trip lock', async () => {
+    const { create, transaction } = fixture();
+    transaction.trip.requiresPassengerKyc = true;
+    await expect(create({ guestPassenger: { name: 'Test', phone: '0810000000', consent: true } }))
+      .rejects.toThrow(/invitée/);
+    expect(transaction.saveBooking).not.toHaveBeenCalled();
+  });
   beforeAll(() => Logger.overrideLogger(false));
   it('binds the domain port and the compatibility adapter to the same singleton', async () => {
     const providers = Reflect.getMetadata(

@@ -44,6 +44,7 @@ export class ArrivalAssistanceService {
     if (
       !trip ||
       !point ||
+      booking.isGuestRide ||
       booking.arrivalPrompt ||
       booking.status !== 'accepted' ||
       trip.status !== 'ongoing' ||
@@ -122,6 +123,7 @@ export class ArrivalAssistanceService {
         !trip ||
         !booking ||
         booking.tripId !== trip.id ||
+        booking.isGuestRide ||
         booking.arrivalPrompt ||
         booking.status !== 'accepted' ||
         trip.status !== 'ongoing' ||

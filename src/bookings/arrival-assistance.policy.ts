@@ -102,7 +102,7 @@ export function canAcceptArrivalPrompt(
   const prompt = booking.arrivalPrompt,
     at = new Date(trip.lastLocationUpdateAt ?? NaN).getTime();
   return Boolean(
-    prompt &&
+    !booking.isGuestRide && prompt &&
     !prompt.acceptedAt &&
     Date.parse(prompt.expiresAt) > now &&
     Date.parse(prompt.proposedAt) <= now &&

@@ -47,7 +47,10 @@ export async function readPassengerTrackingBooking(db: Pick<Repository<Booking>,
       'departurePoint', ST_AsGeoJSON(t."departurePoint")::json,
       'arrivalPoint', ST_AsGeoJSON(t."arrivalPoint")::json) END AS trip
     FROM bookings b LEFT JOIN trips t ON t.id = b."tripId"
-    WHERE (b.id, b."passengerId") IN (SELECT * FROM unnest($1::uuid[], $2::uuid[]))`,
+    WHERE (b.id, b."passengerId") IN (SELECT * FROM unnest($1::uuid[], $2::uuid[]))
+      AND NOT b."isGuestRide"
+      AND NOT EXISTS (SELECT 1 FROM trip_requests gr WHERE gr."isGuestRide" AND gr."deletedAt" IS NULL
+        AND gr."tripId"=b."tripId"::text AND gr."passengerId"=b."passengerId" AND gr.status='driver_selected')`,
       [keys.map(key => key.bookingId), keys.map(key => key.passengerId)]);
       const byOwner = new Map(rows.map(row => [`${row.id}:${row.passengerId}`, row]));
       // Pair IDs, not two independent ANY predicates: another owner's booking

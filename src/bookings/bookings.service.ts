@@ -509,6 +509,7 @@ export class BookingsService implements OnModuleInit {
     createBookingDto: CreateBookingDto,
     // Internal compatibility bridge; all hooks share the creation transaction.
     sharedSelection?: TransactionalBookingSelection,
+    linkedGuest = false,
   ): Promise<Booking> {
     const savedBooking = await this.creation.execute(
       passengerId,
@@ -516,6 +517,7 @@ export class BookingsService implements OnModuleInit {
       sharedSelection
         ? this.creationRepository.forSelection(sharedSelection)
         : undefined,
+      linkedGuest,
     );
     // Pending bookings do not consume seats; never overwrite a concurrent acceptance.
     await this.cacheService.del(
@@ -579,6 +581,7 @@ export class BookingsService implements OnModuleInit {
       throw new NotFoundException('Réservation non trouvée');
     }
 
+    if (booking.isGuestRide) throw new ForbiddenException('Le suivi à distance ne permet pas d’interrompre le trajet.');
     if (booking.trip.status !== TripStatus.ACTIVE) {
       throw new BadRequestException(
         'Vous ne pouvez demander une interruption que pendant un trajet en cours',
@@ -2533,7 +2536,7 @@ export class BookingsService implements OnModuleInit {
       throw new NotFoundException('Réservation non trouvée');
     }
 
-    assertPassengerCanConfirmRide(booking.trip);
+    assertPassengerCanConfirmRide(booking.trip, booking);
 
     if (booking.status !== BookingStatus.ACCEPTED) {
       throw new BadRequestException(
@@ -2616,7 +2619,7 @@ export class BookingsService implements OnModuleInit {
       throw new NotFoundException('Réservation non trouvée');
     }
 
-    assertPassengerCanConfirmRide(booking.trip);
+    assertPassengerCanConfirmRide(booking.trip, booking);
 
     if (!this.hasBookingBeenPickedUpForRideProgress(booking)) {
       throw new BadRequestException(

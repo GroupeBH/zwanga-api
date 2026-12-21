@@ -7,6 +7,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { Booking, BookingStatus } from '../entities/booking.entity';
 import { TripStatus } from '../../trips/entities/trip.entity';
+import { assertGuestIdentity } from '../../trip-requests/guest-passenger';
 import type { UpdateBookingStatusDto } from '../dto/booking.dto';
 import { acceptedBookingProposalTotal } from '../booking-price-proposal';
 import { releaseFirstTripSubsidyReservation } from '../booking-fare.policy';
@@ -122,6 +123,7 @@ export class ChangeBookingStatusService {
               "Ce trajet n'est plus disponible pour accepter une réservation",
             );
           }
+          assertGuestIdentity(booking, trip.requiresPassengerKyc);
           await this.ensurePassengerKycApprovedForTrip(transaction);
           if (trip.totalSeats === null || trip.totalSeats === undefined) {
             throw new BadRequestException(

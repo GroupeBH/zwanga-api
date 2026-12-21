@@ -49,6 +49,16 @@ export class BookingResponseInterceptor implements NestInterceptor {
       .innerJoin('booking.trip', 'trip')
       .select('booking.id', 'id')
       .addSelect('booking.tripId', 'tripId')
+      // A shared trip can have several requests. Match the seat holder and the assigned driver.
+      .addSelect('booking.isGuestRide', 'isGuestRide')
+      .addSelect(`CASE WHEN NOT booking."isGuestRide" THEN NULL
+        WHEN booking."guestPassenger" IS NOT NULL THEN json_build_object(
+        'name', booking."guestPassenger"->>'name', 'phone', booking."guestPassenger"->>'phone')
+        ELSE (SELECT json_build_object('name', gr."guestPassenger"->>'name', 'phone', gr."guestPassenger"->>'phone')
+        FROM trip_requests gr WHERE gr."isGuestRide" AND gr."deletedAt" IS NULL
+          AND gr."tripId"=booking."tripId"::text AND gr."passengerId"=booking."passengerId"
+          AND gr."selectedDriverId"::text=trip."driverId"::text AND gr.status='driver_selected'
+        ORDER BY gr."createdAt" DESC LIMIT 1) END`, 'guestPassenger')
       .addSelect('booking.passengerId', 'passengerId')
       .addSelect('booking.status', 'status')
       .addSelect('booking.droppedOff', 'droppedOff')

@@ -7,6 +7,7 @@ import { PaymentRequestController } from './payment-request.controller';
 import { PaymentRequestService } from './payment-request.service';
 import { ArrivalAssistanceService } from './arrival-assistance.service';
 import { RideDeclarationsController } from '../ride-declarations/ride-declarations.controller';
+import { GuestRideEvents } from '../ride-declarations/guest-ride-events';
 import { RideDeclarationsService } from '../ride-declarations/ride-declarations.service';
 import { DeclareRideStageService } from '../ride-declarations/commands/declare-ride-stage.service';
 import { RideDeclarationReadsService } from '../ride-declarations/queries/ride-declaration-reads.service';
@@ -151,7 +152,7 @@ import {
       provide: BookingCancellationRepository,
       useClass: TypeOrmBookingCancellationRepository,
     },
-    BookingResponseInterceptor, BookingsService, RideDeclarationsService, ArrivalAssistanceService,
+    BookingResponseInterceptor, BookingsService, RideDeclarationsService, GuestRideEvents, ArrivalAssistanceService,
     CashReceiptsService, MixedCashPaymentService, TokenCashFallbackService, PaymentRequestService,
     BookingDestinationChangesService,
     DestinationRecoveryService,
@@ -159,6 +160,6 @@ import {
     DestinationExitQuoteRepository,
     BookingWaitingService, BookingWaitingProgressService,
   ],
-  exports: [BookingsService],
+  exports: [BookingsService, GuestRideEvents],
 })
 export class BookingsModule {}

@@ -1,3 +1,4 @@
+import { assertGuestIdentity, guestRecord, requestGuest, type GuestContact } from './guest-passenger';
 import { negotiateRequestPrice } from './negotiate-request-price';
 import { requestPickupSummary } from './request-pickup-summary';
 import { requestProfileStats } from './request-profile-stats';
@@ -158,6 +159,8 @@ export interface SanitizedDriverOfferWithTripRequest extends SanitizedDriverOffe
 }
 
 export interface SanitizedTripRequest {
+  isGuestRide?: boolean;
+  guestPassenger?: GuestContact;
   driverScheduleConflict?: ReturnType<typeof scheduleConflictForDriver>;
   responseWindow?: { phase: 'driver' | 'passenger' | 'accepting'; expiresAt: string; serverNow: string };
   targetDriverId?: string | null;
@@ -283,6 +286,7 @@ export class TripRequestsService {
       throw new NotFoundException('Utilisateur non trouvé');
     }
 
+    const guest = guestRecord(createTripRequestDto.guestPassenger, createTripRequestDto.destinationRecoveryId);
     const numberOfSeats = createTripRequestDto.numberOfSeats ?? 1;
     if (numberOfSeats < 1) {
       throw new BadRequestException('Le nombre de places doit être au moins 1');
@@ -302,6 +306,7 @@ export class TripRequestsService {
       vehicleTypes: _vehicleTypes,
       destinationRecoveryId: _destinationRecoveryId,
       pickupObservedAt: _pickupObservedAt,
+      guestPassenger: _guestPassenger,
       ...rest
     } = createTripRequestDto;
 
@@ -358,6 +363,8 @@ export class TripRequestsService {
 
     const tripRequest = this.tripRequestRepository.create({
       ...rest,
+      isGuestRide: !!guest,
+      guestPassenger: guest,
       sequentialDispatch: Boolean(this.driverDispatch?.enabled),
       immediateDispatch: Boolean(createTripRequestDto.immediateDispatch && this.driverDispatch?.enabled),
       paymentMode: rest.paymentMode ?? TripPaymentMode.CASH,
@@ -1002,6 +1009,9 @@ export class TripRequestsService {
 
     const premium = await this.loadRequestPremium([tripRequest]);
     const result = await this.sanitizeTripRequest(tripRequest, userId, false, premium);
+    if (tripRequest.isGuestRide && (isPassenger || tripRequest.selectedDriverId === userId)) {
+      result.guestPassenger = await requestGuest(this.tripRequestRepository.manager, id, userId);
+    }
     // Only the authorized driver's detail gets a preview. Admission still rechecks under lock.
     if (options.includeDriverSchedule && !isPassenger && !this.hasAcceptedDriver(tripRequest)) {
       const conflict = await findDriverRequestConflict(this.tripRequestRepository.manager, userId, id);
@@ -1231,6 +1241,7 @@ export class TripRequestsService {
     }
 
     assertRequestTarget(tripRequest, driverId);
+    assertGuestIdentity(tripRequest, createDriverOfferDto.requiresPassengerKyc);
     if (!counterProposal) await assertSequentialInvitation(this.tripRequestRepository.manager, tripRequest, driverId);
     await this.expireRequests([tripRequest]);
 
@@ -1570,6 +1581,7 @@ export class TripRequestsService {
     }
     this.assertVehicleMatchesTripRequest(offer.vehicle, tripRequest);
 
+    assertGuestIdentity(tripRequest, offer.requiresPassengerKyc);
     if (offer.requiresPassengerKyc) {
       await this.ensurePassengerKycApprovedForDriverRequirement(passengerId, {
         tripRequestId,
@@ -1704,6 +1716,7 @@ export class TripRequestsService {
     const requiresPassengerKyc =
       acceptedOffer.requiresPassengerKyc ||
       tripRequest.selectedDriverRequiresPassengerKyc;
+    assertGuestIdentity(tripRequest, requiresPassengerKyc);
     if (requiresPassengerKyc) {
       await this.ensurePassengerKycApprovedForDriverRequirement(
         tripRequest.passengerId,
@@ -1780,7 +1793,7 @@ export class TripRequestsService {
           const current = await manager.findOneByOrFail(TripRequest, { id: tripRequestId });
           await completeRequestAcceptance(manager, current, await manager.findOneByOrFail(Trip, { id: trip.id }));
         },
-      });
+      }, tripRequest.isGuestRide);
     } catch (error) {
       // A failed booking must not leave an empty upcoming trip on the driver's Home.
       // A booking that actually committed (ambiguous response) is never cancelled here.
@@ -1885,6 +1898,7 @@ export class TripRequestsService {
     // The driver accepts the request as-is, without proposing a price
     const pricePerSeat = Number(tripRequest.maxPricePerSeat ?? 0);
     const requiresPassengerKyc = acceptDto.requiresPassengerKyc ?? false;
+    assertGuestIdentity(tripRequest, requiresPassengerKyc);
 
     if (requiresPassengerKyc) {
       await this.ensurePassengerKycApprovedForDriverRequirement(
@@ -2039,7 +2053,7 @@ export class TripRequestsService {
             const current = await manager.findOneByOrFail(TripRequest, { id: tripRequestId });
             await completeRequestAcceptance(manager, current, await manager.findOneByOrFail(Trip, { id: trip.id }));
           },
-        });
+        }, tripRequest.isGuestRide);
       } catch (error) {
         // Cache invalidation can fail after the booking/selection transaction committed.
         const committed = await this.tripRequestRepository.findOneBy({ id: tripRequestId, tripId: trip.id, selectedDriverId: driverId });
@@ -2064,7 +2078,7 @@ export class TripRequestsService {
         passengerDestination: tripRequest.arrivalLocation,
         passengerDestinationReference: tripRequest.arrivalReference || undefined,
         paymentMode: tripRequest.paymentMode,
-      });
+      }, undefined, tripRequest.isGuestRide);
     } catch (error) {
       try {
         await this.tripsService.cancelFailedRequestTrip(trip.id, driverId, tripRequest.id);
@@ -2955,6 +2969,7 @@ export class TripRequestsService {
 
     return {
       id: tripRequest.id,
+      ...(tripRequest.isGuestRide ? { isGuestRide: true } : {}),
       targetDriverId: tripRequest.targetDriverId ?? null,
       targetDriverName: tripRequest.targetDriver ? [tripRequest.targetDriver.firstName, tripRequest.targetDriver.lastName].filter(Boolean).join(' ') : null,
       targetDriverPriorityUntil: tripRequest.targetDriverPriorityUntil,

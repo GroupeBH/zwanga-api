@@ -1,3 +1,4 @@
+import type { GuestRecord } from '../guest-passenger';
 import type { Point } from 'typeorm';
 import {
   Entity,
@@ -30,7 +31,14 @@ export enum TripRequestStatus {
 @Index(['departureDateMin'])
 @Index(['departureDateMax'])
 @Index('IDX_trip_requests_vehicle_type', ['vehicleType'])
+@Index('IDX_guest_request_trip', ['tripId', 'passengerId'], { where: '"isGuestRide" AND "deletedAt" IS NULL' })
 export class TripRequest {
+  @Column({ type: 'boolean', default: false })
+  isGuestRide: boolean;
+
+  @Column({ type: 'jsonb', nullable: true, select: false })
+  guestPassenger: GuestRecord | null;
+
   @Index('IDX_request_target_driver', { where: '"targetDriverId" IS NOT NULL' })
   @Column({ type: 'uuid', nullable: true })
   targetDriverId: string | null;

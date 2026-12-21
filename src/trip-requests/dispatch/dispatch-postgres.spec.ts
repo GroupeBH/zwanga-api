@@ -14,6 +14,13 @@ import { SequentialRequestQueue1780000097000 } from '../../database/migrations/1
 import { findDriverChoices, validateTargetDriver } from '../driver-choices';
 import { assertRequestDriverProximity } from '../request-proximity';
 import { sequentialCandidates, lockNextQueuedCandidate } from './sequential-candidates';
+import { Booking, BookingStatus } from '../../bookings/entities/booking.entity';
+import { BookingResponseInterceptor } from '../../bookings/booking-response.interceptor';
+import { readPassengerTrackingBooking } from '../../tracking/read-tracking-location';
+import { GuestBookings1780000176000 } from '../../database/migrations/1780000176000-GuestBookings';
+import { GuestTripRequests1780000175000 } from '../../database/migrations/1780000175000-GuestTripRequests';
+import { PICKUP_SUMMARY_SQL } from '../request-pickup-summary';
+import { guestRecord, assertGuestIdentity } from '../guest-passenger';
 import { Trip, TripStatus } from '../../trips/entities/trip.entity';
 import { requestSearchMap } from '../request-search-map';
 import { TargetTripRequestDriver1780000096000 } from '../../database/migrations/1780000096000-TargetTripRequestDriver';
@@ -383,6 +390,111 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
 
   homeDiscoveryPostgresTests(() => ({ source, driver, request, browsing }));
   counterOfferPostgresTests(() => ({ source, driver, request, editor }));
+
+  it('guest ride keeps the payer, restricts the contact to the assigned driver and ignores organizer GPS', async () => {
+    const owner = await passenger(), chosen = await driver(), edits = editor();
+    (edits.findOne as jest.Mock).mockRestore();
+    (edits as any).driverDispatch = service;
+    const guestPassenger = { name: 'Invité Test', phone: '081 000 0000', consent: true as const };
+    const created = await edits.create(owner.id, { targetDriverId: chosen.user.id, immediateDispatch: true,
+      departureLocation: 'Départ test', arrivalLocation: 'Arrivée test', departureCoordinates: [15.31, -4.3],
+      arrivalCoordinates: [15.32, -4.3], departureDateMin: new Date(Date.now() + 60_000).toISOString(),
+      departureDateMax: new Date(Date.now() + 600_000).toISOString(), vehicleType: VehicleType.CAR,
+      guestPassenger, maxPricePerSeat: 2500 });
+    const contact = { name: guestPassenger.name, phone: '+243810000000' };
+    expect(created.guestPassenger).toEqual(contact);
+    expect(created.passenger.id).toBe(owner.id);
+    expect(created.isGuestRide).toBe(true);
+    expect((await source.getRepository(TripRequest).findOneByOrFail({ id: created.id })).guestPassenger).toBeUndefined();
+    await waitForDispatchCycles();
+    const before = await edits.findOne(created.id, chosen.user.id);
+    expect(before.isGuestRide).toBe(true);
+    expect(JSON.stringify(before)).not.toContain(contact.phone);
+    expect(JSON.stringify(before)).not.toContain(contact.name);
+    const [invitation] = await offers(created.id);
+    await service.respond(chosen.user.id, invitation.id, 'accept');
+    expect((await edits.findOne(created.id, chosen.user.id)).guestPassenger).toEqual(contact);
+    const trip = await source.getRepository(Trip).save({ driverId: chosen.user.id, vehicleId: chosen.vehicle.id,
+      tripRequestId: created.id, status: TripStatus.PENDING, departureDate: new Date(Date.now() + 60000),
+      departureLocation: 'Départ', arrivalLocation: 'Arrivée', totalSeats: 3, availableSeats: 1, pricePerSeat: 2500 });
+    await source.getRepository(TripRequest).update(created.id, { tripId: trip.id });
+    const repo = source.getRepository(Booking);
+    const booking = await repo.save({ passengerId: owner.id, tripId: trip.id, numberOfSeats: 1, isGuestRide: true, status: BookingStatus.ACCEPTED });
+    const other = await repo.save({ passengerId: (await passenger()).id, tripId: trip.id, numberOfSeats: 1, status: BookingStatus.ACCEPTED });
+    const response = new BookingResponseInterceptor(repo);
+    const [pickup] = await source.query(PICKUP_SUMMARY_SQL, [created.id, chosen.user.id]);
+    expect(pickup).toMatchObject({ passengerName: 'Passager invité', passengerPositionAt: null });
+    const page = await response.present([booking, other], chosen.user.id) as any[];
+    expect(page[0].guestPassenger).toEqual(contact);
+    expect(page[1].guestPassenger).toBeUndefined();
+    expect((await edits.findOne(created.id, chosen.user.id)).guestPassenger).toEqual(contact);
+    expect(await readPassengerTrackingBooking(repo, booking.id, owner.id)).toBeNull();
+    expect(await readPassengerTrackingBooking(repo, other.id, other.passengerId)).toBeTruthy();
+    await repo.update(booking.id, { droppedOff: true });
+    expect((await response.present(booking, chosen.user.id) as any).guestPassenger).toBeUndefined();
+    expect((await edits.findOne(created.id, chosen.user.id)).guestPassenger).toBeUndefined();
+  }, 20000);
+
+  it('guest ride on a published trip keeps contacts scoped through acceptance, pickup and dropoff', async () => {
+    const owner = await passenger(), chosen = await driver(), otherOwner = await passenger();
+    const trip = await source.getRepository(Trip).save({ driverId: chosen.user.id, vehicleId: chosen.vehicle.id,
+      status: TripStatus.PENDING, departureDate: new Date(Date.now() + 60000),
+      departureLocation: 'Départ', arrivalLocation: 'Arrivée', totalSeats: 3, availableSeats: 2, pricePerSeat: 2500 });
+    const repo = source.getRepository(Booking);
+    const personal = await repo.save({ passengerId: otherOwner.id, tripId: trip.id, numberOfSeats: 1, status: BookingStatus.ACCEPTED });
+    await source.transaction(async manager => {
+      const migration = new GuestBookings1780000176000();
+      await migration.down(manager.queryRunner!);
+      await migration.up(manager.queryRunner!);
+      expect((await manager.findOneByOrFail(Booking, { id: personal.id })).isGuestRide).toBe(false);
+    });
+    const guest = { name: 'Test Invité', phone: '+243810000000' };
+    const booking = await repo.save({ passengerId: owner.id, tripId: trip.id, numberOfSeats: 1, status: BookingStatus.PENDING,
+      isGuestRide: true, guestPassenger: guestRecord({ ...guest, consent: true }) });
+    expect((await repo.findOneByOrFail({ id: booking.id })).guestPassenger).toBeUndefined();
+    const response = new BookingResponseInterceptor(repo);
+    const present = (id: string) => response.present(booking, id) as Promise<any>;
+    expect((await present(owner.id)).guestPassenger).toEqual(guest);
+    expect(await present(chosen.user.id)).toMatchObject({ isGuestRide: true });
+    expect((await present(chosen.user.id)).guestPassenger).toBeUndefined();
+    await expect(present(otherOwner.id)).rejects.toThrow();
+    await repo.update(booking.id, { status: BookingStatus.ACCEPTED });
+    const page = await response.present([booking, personal], chosen.user.id) as any[];
+    expect(page[0].guestPassenger).toEqual(guest);
+    expect(page[1].guestPassenger).toBeUndefined();
+    expect(await readPassengerTrackingBooking(repo, booking.id, owner.id)).toBeNull();
+    expect(await readPassengerTrackingBooking(repo, personal.id, otherOwner.id)).toBeTruthy();
+    await source.getRepository(Trip).update(trip.id, { status: TripStatus.ACTIVE,
+      currentLocation: { type: 'Point', coordinates: [15.31, -4.3] }, lastLocationUpdateAt: new Date() });
+    await repo.update(booking.id, { pickedUp: true });
+    const live = await response.present({ ...booking, trip }, owner.id) as any;
+    expect(live.trip.currentLocation.coordinates).toEqual([15.31, -4.3]);
+    await repo.update(booking.id, { droppedOff: true });
+    expect((await present(chosen.user.id)).guestPassenger).toBeUndefined();
+    expect((await response.present({ ...booking, trip }, owner.id) as any).trip.currentLocation).toBeNull();
+  }, 20000);
+
+  it('guest ride migration preserves existing requests and can be replayed', async () => {
+    const r = await request(false), migration = new GuestTripRequests1780000175000();
+    await source.transaction(async manager => {
+      const runner = manager.queryRunner!;
+      await migration.down(runner);
+      await migration.up(runner);
+      await migration.up(runner);
+      expect((await manager.findOneByOrFail(TripRequest, { id: r.id })).isGuestRide).toBe(false);
+    });
+  });
+
+  it('guest ride rejects incomplete contact, absent consent, recovery and KYC-only rides', () => {
+    const guest = { name: 'Jean Test', phone: '+243810000000', consent: true as const };
+    expect(guestRecord(undefined)).toBeNull();
+    expect(() => guestRecord({ ...guest, name: '   ' })).toThrow();
+    expect(() => guestRecord({ ...guest, phone: '123' })).toThrow();
+    expect(() => guestRecord({ ...guest, consent: false as never })).toThrow();
+    expect(() => guestRecord(guest, randomUUID())).toThrow();
+    expect(() => assertGuestIdentity({ isGuestRide: true }, true)).toThrow();
+    expect(() => assertGuestIdentity({ isGuestRide: false }, true)).not.toThrow();
+  });
 
   it('previews only the viewing driver’s schedule on detail and rechecks it after rescheduling or cancellation', async () => {
     const d = await driver(), other = await driver(), r = await request(false), reads = browsing();

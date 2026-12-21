@@ -8,7 +8,8 @@ import {
   OnGatewayDisconnect,
   WsException,
 } from '@nestjs/websockets';
-import { Logger, UseFilters, UseGuards, UsePipes, UseInterceptors } from '@nestjs/common';
+import { GuestRideEvents } from '../ride-declarations/guest-ride-events';
+import { Logger, Optional, UseFilters, UseGuards, UsePipes, UseInterceptors } from '@nestjs/common';
 import { WsSessionService } from '../common/services/ws-session.service';
 import { WsWorkInterceptor } from '../common/ws-work.interceptor';
 import { Namespace, Socket } from 'socket.io';
@@ -48,6 +49,8 @@ export class TrackingGateway
   server: Namespace;
   private readonly logger = new Logger(TrackingGateway.name);
 
+  private readonly stopGuestEvents?: () => void;
+
   constructor(
     private readonly tripsService: TripsService,
     private readonly bookingsService: BookingsService,
@@ -55,7 +58,19 @@ export class TrackingGateway
     private readonly configService: ConfigService,
     private readonly sessions: WsSessionService,
     private readonly trackingState: TrackingStateService,
-  ) {}
+    @Optional() guestEvents?: GuestRideEvents,
+  ) {
+    this.stopGuestEvents = guestEvents?.listen((tripId, bookingId, stage) => {
+      if (!this.server) return;
+      const room = `tracking-booking:${tripId}:${bookingId}`;
+      this.server.to(room).emit('booking_auto_progress', {
+        tripId, events: [{ bookingId, tripId, type: stage === 'pickup' ? 'pickup_confirmed' : 'dropoff_confirmed' }],
+      });
+      if (stage === 'dropoff') this.server.in(room).socketsLeave([`trip:${tripId}`, room]);
+    });
+  }
+
+  onModuleDestroy() { this.stopGuestEvents?.(); }
 
   private parseCoordinates(coordinates?: [number, number]): [number, number] {
     const normalizedCoordinates = normalizeLngLatCoordinates(coordinates);
@@ -70,6 +85,12 @@ export class TrackingGateway
   publishAutomaticProgress(progress: AutomaticRideProgressResult) {
     if (progress.events.length && this.server)
       this.server.to(`trip:${progress.tripId}`).emit('booking_auto_progress', progress);
+    for (const event of progress.events) {
+      if (this.server && event.type === 'dropoff_confirmed' && event.bookingId) {
+        const room = `tracking-booking:${progress.tripId}:${event.bookingId}`;
+        this.server.in(room).socketsLeave([`trip:${progress.tripId}`, room]);
+      }
+    }
   }
 
   private shouldSampleGpsPosition(): boolean {
@@ -176,8 +197,19 @@ export class TrackingGateway
         data.tripId,
         client.data.userId,
       );
-      assertSocketRoomCapacity(client, `trip:${data.tripId}`);
-      await client.join(`trip:${data.tripId}`);
+      const shared = `trip:${data.tripId}`;
+      assertSocketRoomCapacity(client, shared);
+      await client.join(shared);
+      if (access.bookingId) {
+        const room = `tracking-booking:${data.tripId}:${access.bookingId}`;
+        try {
+          assertSocketRoomCapacity(client, room);
+          await client.join(room);
+        } catch (error) {
+          await client.leave(shared);
+          throw error;
+        }
+      }
       if (access.isDriver) {
         const room = `trip-driver:${data.tripId}`;
         assertSocketRoomCapacity(client, room);
@@ -195,6 +227,9 @@ export class TrackingGateway
     @ConnectedSocket() client: Socket,
     @MessageBody() data: TripSocketDto,
   ) {
+    for (const room of client.rooms ?? []) {
+      if (room.startsWith(`tracking-booking:${data.tripId}:`)) await client.leave(room);
+    }
     await client.leave(`trip-driver:${data.tripId}`);
     await client.leave(`trip:${data.tripId}`);
   }

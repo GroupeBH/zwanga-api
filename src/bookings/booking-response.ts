@@ -40,6 +40,8 @@ function user(value: unknown, contact: boolean) {
     : null;
 }
 export interface BookingResponseAccess {
+  isGuestRide?: boolean;
+  guestPassenger?: { name: string; phone: string } | null;
   id: string;
   tripId: string;
   passengerId: string;
@@ -116,7 +118,7 @@ export function bookingResponse(
   const live = active && age >= 0 && age <= 120_000;
   const passengerAge =
     Date.now() - new Date(access.passengerLastLocationUpdateAt ?? '').getTime();
-  const passengerLive = active && passengerAge >= 0 && passengerAge <= 120_000;
+  const passengerLive = active && !access.isGuestRide && !access.guestPassenger && passengerAge >= 0 && passengerAge <= 120_000;
   const contact = canContactBookingDriver(access.status, access.tripStatus);
   const tripInterruption = interruption(
     source.tripInterruptionRequest ?? trip.interruptionRequest,
@@ -131,6 +133,9 @@ export function bookingResponse(
     id: access.id,
     tripId: access.tripId,
     passengerId: access.passengerId,
+    ...(access.isGuestRide || access.guestPassenger ? { isGuestRide: true,
+      ...(access.guestPassenger && (active || (!driver && access.status === BookingStatus.PENDING)) ? { guestPassenger: { name: access.guestPassenger.name, phone: access.guestPassenger.phone } } : {}),
+    } : {}),
     status: access.status,
     droppedOff: access.droppedOff,
     droppedOffAt: access.droppedOffAt,
