@@ -9,6 +9,15 @@ import { ArrivalAssistanceService } from './arrival-assistance.service';
 import { rideDeclarationsFixture } from '../../test/ride-declarations-fixture';
 import { isRideProgressDeliverable } from '../notifications/ride-progress-delivery';
 
+// Drain both transactions before the next test can TRUNCATE, even on failure.
+async function runConcurrently<T>(operations: Promise<T>[]) {
+  const results = await Promise.allSettled(operations);
+  return results.map((result) => {
+    if (result.status === 'rejected') throw result.reason;
+    return result.value;
+  });
+}
+
 // Fresh loopback cluster only; never loads .env or application connection URLs.
 const bin = process.env.ARRIVAL_TEST_POSTGRES_BIN;
 (bin ? describe : describe.skip)(
@@ -37,6 +46,8 @@ const bin = process.env.ARRIVAL_TEST_POSTGRES_BIN;
               id: { type: 'uuid', primary: true },
               driverId: { type: 'uuid' },
               tripRequestId: { type: String, nullable: true },
+              totalSeats: { type: 'int', nullable: true },
+              availableSeats: { type: 'int' },
               status: { type: String },
               startedAt: nullableTime,
               lastLocationUpdateAt: nullableTime,
@@ -52,6 +63,7 @@ const bin = process.env.ARRIVAL_TEST_POSTGRES_BIN;
               id: { type: 'uuid', primary: true },
               tripId: { type: 'uuid' },
               passengerId: { type: 'uuid' },
+              numberOfSeats: { type: 'int', default: 1 },
               status: { type: String },
               pickedUp: boolean,
               droppedOff: boolean,
@@ -133,6 +145,8 @@ const bin = process.env.ARRIVAL_TEST_POSTGRES_BIN;
         id: tripId,
         driverId,
         tripRequestId: 'request',
+        totalSeats: 4,
+        availableSeats: 2,
         status: 'ongoing' as any,
         startedAt: new Date(now.getTime() - 600000),
         lastLocationUpdateAt: now,
@@ -146,13 +160,16 @@ const bin = process.env.ARRIVAL_TEST_POSTGRES_BIN;
         id: bookingId,
         tripId,
         passengerId,
+        numberOfSeats: 2,
         status: 'accepted' as any,
         pickedUp: true,
         pickedUpAt: new Date(now.getTime() - 600000),
       });
     });
+    const loadTrip = () =>
+      db.getRepository(Trip).findOneByOrFail({ id: tripId });
     async function setup() {
-      const trip = (await db.getRepository(Trip).findOneBy({ id: tripId }))!;
+      const trip = await loadTrip();
       const observation = {
         longitude: 15.3,
         latitude: trip.currentLocation!.coordinates[1],
@@ -181,7 +198,7 @@ const bin = process.env.ARRIVAL_TEST_POSTGRES_BIN;
     }
     it('concurrent replicas create one proposal and exactly two outbox notifications', async () => {
       const h = await setup();
-      await Promise.all([
+      await runConcurrently([
         h.assistance['propose'](bookingId, tripId, h.observation),
         h.assistance['propose'](bookingId, tripId, h.observation),
       ]);
@@ -217,7 +234,7 @@ const bin = process.env.ARRIVAL_TEST_POSTGRES_BIN;
         decision: 'confirm' as const,
         arrivalPromptId: prompt.id,
       };
-      const results = await Promise.all([
+      const results = await runConcurrently([
         h.service.declare(bookingId, passengerId, dto),
         h.service.declare(bookingId, passengerId, dto),
       ]);
@@ -235,6 +252,7 @@ const bin = process.env.ARRIVAL_TEST_POSTGRES_BIN;
         dropoffDetectionMethod: 'manual_passenger_near_destination',
       });
       expect(row.arrivalPrompt.acceptedAt).toBeDefined();
+      expect((await loadTrip()).availableSeats).toBe(4);
       const notice = (await db.getRepository(Notification).find())[0];
       expect(await isRideProgressDeliverable(db.manager, notice)).toBe(false);
     });
@@ -262,6 +280,7 @@ const bin = process.env.ARRIVAL_TEST_POSTGRES_BIN;
         [bookingId],
       );
       expect(row).toEqual({ status: 'accepted', rideEffectsVersion: 0 });
+      expect((await loadTrip()).availableSeats).toBe(2);
     });
     it('a failure to persist prompt acceptance rolls back arrival, evidence and follow-up together', async () => {
       const h = await setup();
@@ -296,6 +315,7 @@ const bin = process.env.ARRIVAL_TEST_POSTGRES_BIN;
           rideEffectsPending: [],
           arrivalPrompt: prompt,
         });
+        expect((await loadTrip()).availableSeats).toBe(2);
       } finally {
         await db.query(
           'ALTER TABLE bookings DROP CONSTRAINT test_refuse_consent',
@@ -303,6 +323,8 @@ const bin = process.env.ARRIVAL_TEST_POSTGRES_BIN;
       }
     });
     it('simultaneous driver confirmation and passenger consent share one terminal transition', async () => {
+      // Older trips rely on the running counter, so duplicate releases are visible.
+      await db.getRepository(Trip).update(tripId, { totalSeats: null });
       const h = await setup();
       await h.assistance['propose'](bookingId, tripId, h.observation);
       const prompt = (await db
@@ -313,7 +335,7 @@ const bin = process.env.ARRIVAL_TEST_POSTGRES_BIN;
         stage: 'dropoff' as const,
         decision: 'confirm' as const,
       };
-      const results = await Promise.all([
+      const results = await runConcurrently([
         h.service.declare(bookingId, driverId, {
           ...event,
           actorUserId: driverId,
@@ -332,6 +354,7 @@ const bin = process.env.ARRIVAL_TEST_POSTGRES_BIN;
         [bookingId],
       );
       expect(row.rideEffectsVersion).toBe(1);
+      expect((await loadTrip()).availableSeats).toBe(4);
       expect([
         'manual_driver_confirmation',
         'manual_passenger_near_destination',
