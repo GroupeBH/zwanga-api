@@ -5,6 +5,7 @@ import { IsolatedPostgres } from '../../../test/isolated-postgres';
 import { Notification } from '../../notifications/entities/notification.entity';
 import { OngoingTripExpiry1780000155000 } from '../../database/migrations/1780000155000-OngoingTripExpiry';
 import { TripLifecycleGuards1780000171000 } from '../../database/migrations/1780000171000-TripLifecycleGuards';
+import { TripExpiryTransition1780000183000 } from '../../database/migrations/1780000183000-TripExpiryTransition';
 import { TypeOrmOngoingTripExpiryRepository } from './typeorm-ongoing-trip-expiry.repository';
 import {
   EMPTY_ONGOING_EXPIRY_AGE_MS,
@@ -124,6 +125,53 @@ const now = new Date('2026-12-06T12:00:00Z');
       );
       return { trip, booking };
     }
+    it('fences legacy claims and gives existing pauses and resumes a full expiry window', async () => {
+      const paused = await seed({ empty: true, status: 'upcoming' });
+      const resumed = await seed({ empty: true });
+      const future = await seed({ empty: true, status: 'upcoming' });
+      const payment = await seed();
+      await db.query('UPDATE trips SET "startedAt"=NULL WHERE id=$1', [future.id]);
+      await db.query('UPDATE bookings SET "pickedUp"=true WHERE id=$1', [payment.bookingId]);
+      const oldClaim = () => db.query(`WITH candidates AS (
+        SELECT id FROM trips WHERE status='ongoing' AND "expiredAt" IS NULL
+          AND "ongoingExpiryNextCheckAt" <= now() ORDER BY id LIMIT 20 FOR UPDATE SKIP LOCKED
+        ), claimed AS (UPDATE trips t SET "ongoingExpiryNextCheckAt"=now()+interval '10 minutes',
+          "ongoingExpiryLease"=$1 FROM candidates c WHERE t.id=c.id RETURNING t.id)
+        SELECT * FROM claimed`, [randomUUID()]);
+      expect(await oldClaim()).toHaveLength(2);
+      const start = (await state(resumed.id)).trip.startedAt;
+      const transition = new TripExpiryTransition1780000183000();
+      await db.transaction(m => transition.up(m.queryRunner!));
+      try {
+        const { trip } = await state(resumed.id);
+        expect(trip.startedAt).toEqual(start);
+        expect(trip.ongoingExpiryLease).toBeNull();
+        expect(trip.ongoingExpiryAnchorAt).toBeInstanceOf(Date);
+        expect((await state(paused.id)).trip.ongoingExpiryAnchorAt).toEqual(trip.ongoingExpiryAnchorAt);
+        expect((await state(future.id)).trip.ongoingExpiryAnchorAt).toBeNull();
+        const anchor = trip.ongoingExpiryAnchorAt.getTime();
+        expect(await repository.claim(new Date(anchor + EMPTY_ONGOING_EXPIRY_AGE_MS - 1))).toEqual([]);
+        await db.query(`UPDATE trips SET "ongoingExpiryNextCheckAt"=now()-interval '1 minute'`);
+        expect(await oldClaim()).toEqual([]);
+        const after = new Date(anchor + EMPTY_ONGOING_EXPIRY_AGE_MS + 2);
+        const batch = await repository.claim(after);
+        expect(batch.map(c => c.id).sort()).toEqual([paused.id, resumed.id].sort());
+        // A pre-upgrade API writes only status. Its resume must invalidate the lease.
+        await db.query(`UPDATE trips SET status='ongoing' WHERE id=$1`, [paused.id]);
+        const changed = (await state(paused.id)).trip;
+        expect(changed.ongoingExpiryAnchorAt.getTime()).toBeGreaterThan(anchor);
+        expect(changed.ongoingExpiryLease).toBeNull();
+        expect(await repository.expireEmpty(batch.find(c => c.id === paused.id)!, after)).toBe(false);
+        expect(await repository.expireEmpty(batch.find(c => c.id === resumed.id)!, after)).toBe(true);
+        const later = new Date(anchor + ONGOING_EXPIRY_AGE_MS + 2);
+        const held = (await repository.claim(later)).find(c => c.id === payment.id)!;
+        expect(await repository.expire(held, 10000, later)).toBe(false);
+        expect((await state(payment.id)).booking.status).toBe('accepted');
+        expect(await oldClaim()).toEqual([]);
+      } finally {
+        await db.transaction(m => transition.down(m.queryRunner!));
+      }
+    });
     it('ages from the last explicit pause or resume while preserving the original start', async () => {
       const resumed = await seed({ empty: true });
       const paused = await seed({ empty: true, status: 'upcoming' });

@@ -5,6 +5,10 @@ import type { DestinationExitQuote } from './destination-exit-quote.entity';
 
 export const DESTINATION_EXIT_QUOTE_TTL_MS = 60000;
 
+function refreshRequired(message: string) {
+  return new ConflictException({ code: 'DESTINATION_EXIT_QUOTE_REFRESH_REQUIRED', message });
+}
+
 /** Caller holds trip/booking locks. Later driver movement must not reprice an exit. */
 export function requireDestinationExitQuote(
   booking: Booking, quote: DestinationExitQuote | null, changeId: string,
@@ -16,10 +20,10 @@ export function requireDestinationExitQuote(
       !Number.isFinite(quote.expiresAt.getTime()) || quote.expiresAt.getTime() <= now ||
       quote.expiresAt.getTime() - quote.issuedAt.getTime() > DESTINATION_EXIT_QUOTE_TTL_MS ||
       quote.evidence.fareRevision !== passengerInterruptionFareRevision(booking)) {
-    throw new ConflictException('Le devis de sortie a expiré ou la course a changé. Actualisez l’estimation avant de confirmer.');
+    throw refreshRequired('Le devis de sortie a expiré ou la course a changé. Actualisez l’estimation avant de confirmer.');
   }
   if (!Number.isFinite(confirmedAmount) || quote.fare.passengerAmount !== confirmedAmount) {
-    throw new ConflictException('Le montant a changé. Consultez la nouvelle estimation avant de confirmer.');
+    throw refreshRequired('Le montant a changé. Consultez la nouvelle estimation avant de confirmer.');
   }
   return { ...quote.fare };
 }

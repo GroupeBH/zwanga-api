@@ -304,6 +304,10 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       const replacement = await f.quote();
       expect(replacement.id).not.toBe(first.id);
       expect(replacement).not.toHaveProperty('locationRevision');
+      await expect(f.stop(first.id)).rejects.toMatchObject({
+        status: 400, response: { code: 'INTERRUPTION_QUOTE_CHANGED' },
+      });
+      expect(f.apply).not.toHaveBeenCalled();
       await f.stop(replacement.id);
       expect(f.apply).toHaveBeenCalledTimes(1);
     });

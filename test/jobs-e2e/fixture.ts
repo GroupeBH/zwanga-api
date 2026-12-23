@@ -41,6 +41,7 @@ import { AppUpdateDispatchService } from '../../src/app-updates/app-update-dispa
 import { InstallationUpdateDispatchService } from '../../src/app-updates/installation-update-dispatch.service';
 import { OngoingTripExpiry1780000155000 } from '../../src/database/migrations/1780000155000-OngoingTripExpiry';
 import { TripLifecycleGuards1780000171000 } from '../../src/database/migrations/1780000171000-TripLifecycleGuards';
+import { TripExpiryTransition1780000183000 } from '../../src/database/migrations/1780000183000-TripExpiryTransition';
 import { OngoingTripExpiryService } from '../../src/trips/ongoing-expiry/ongoing-trip-expiry.service';
 import { TypeOrmOngoingTripExpiryRepository } from '../../src/trips/ongoing-expiry/typeorm-ongoing-trip-expiry.repository';
 import { DiditAdminReview1780000156000 } from '../../src/database/migrations/1780000156000-DiditAdminReview';
@@ -263,6 +264,7 @@ export class JobsE2eFixture {
       new ProfileNameReview1780000151000(),
       new OngoingTripExpiry1780000155000(),
       new TripLifecycleGuards1780000171000(),
+      new TripExpiryTransition1780000183000(),
       new DiditAdminReview1780000156000(),
     ]) {
       await this.db.transaction((m) => migration.up(m.queryRunner!));

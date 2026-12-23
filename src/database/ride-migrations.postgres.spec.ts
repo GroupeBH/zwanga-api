@@ -20,14 +20,17 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
         "pickedUpAt" timestamptz, "pickedUp" boolean);
       CREATE TABLE driver_trip_interruption_confirmations ("passengerId" uuid, "decisionAt" timestamp, decision text);
       CREATE TABLE users (id uuid PRIMARY KEY);
+      CREATE TABLE trips (id uuid PRIMARY KEY, status text, "startedAt" timestamp,
+        "expiredAt" timestamp, "ongoingExpiryAnchorAt" timestamp, "ongoingExpiryLease" uuid);
+      INSERT INTO trips (id, status, "startedAt") VALUES (gen_random_uuid(), 'ongoing', now() - interval '2 days');
       CREATE TABLE support_tickets (id uuid PRIMARY KEY);
       CREATE TABLE notifications (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "createdAt" timestamp, "userId" uuid, data jsonb);
     `);
     const migrations = databaseMigrations.filter(m => {
       const time = Number(m.name.slice(-13));
-      return time >= 1780000175000 && time <= 1780000182000;
+      return time >= 1780000175000 && time <= 1780000183000;
     });
-    expect(migrations).toHaveLength(8);
+    expect(migrations).toHaveLength(9);
     db.setOptions({ migrations, migrationsTransactionMode: 'each' });
     await (db as any).buildMetadatas();
   });
@@ -99,7 +102,11 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       await other.query("SELECT pg_advisory_unlock(hashtext('zwanga:typeorm_migrations'))");
       await other.release();
     }
-    expect(await runLockedMigrations(db)).toHaveLength(8);
+    expect(await runLockedMigrations(db)).toHaveLength(9);
+    const anchors = () => db.query('SELECT "ongoingExpiryAnchorAt"::text AS anchor FROM trips');
+    const first = await anchors();
+    expect(first).toEqual([{ anchor: expect.any(String) }]);
     expect(await runLockedMigrations(db)).toHaveLength(0);
+    expect(await anchors()).toEqual(first);
   });
 });

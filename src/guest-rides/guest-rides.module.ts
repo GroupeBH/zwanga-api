@@ -30,7 +30,16 @@ type Member = { user: { userId: string } };
 
 @Controller('guest-rides')
 export class GuestController {
-  constructor(private readonly access: GuestAccess, private readonly rides: GuestRides) {}
+  constructor(
+    private readonly access: GuestAccess,
+    private readonly rides: GuestRides,
+    private readonly delivery: GuestDelivery,
+  ) {}
+
+  @Get('capabilities') @Auth() @Header('Cache-Control', 'no-store')
+  capabilities() {
+    return { canCreate: this.delivery.enabled };
+  }
 
   @Post('code') @Public() @HttpCode(200) @SensitiveThrottle(6, 60000) @Header('Cache-Control', 'no-store')
   code(@Body() body: Invitation) { return this.access.sendCode(body.invitation); }

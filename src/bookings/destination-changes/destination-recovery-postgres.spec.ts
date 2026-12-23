@@ -217,7 +217,11 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     const f = await fixture(state !== 'missing');
     if (state === 'expired') await expireQuote(f.change.id);
     jest.mocked(f.bookings.preparePassengerInterruptionFare).mockClear();
-    await expect(f.service.choose(f.booking.id, f.passenger.id, f.dto)).rejects.toThrow('devis');
+    await expect(f.service.choose(f.booking.id, f.passenger.id, f.dto)).rejects.toMatchObject({
+      status: 409, response: {
+        code: 'DESTINATION_EXIT_QUOTE_REFRESH_REQUIRED', message: expect.stringContaining('devis'),
+      },
+    });
     expect(await f.readBooking()).toMatchObject({ status: 'accepted', interruptionFareLocked: false });
     expect(Number((await f.readBooking()).paymentAmount)).toBe(10000);
     expect(f.bookings.preparePassengerInterruptionFare).not.toHaveBeenCalled();

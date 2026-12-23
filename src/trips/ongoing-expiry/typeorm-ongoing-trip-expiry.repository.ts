@@ -43,7 +43,8 @@ export class TypeOrmOngoingTripExpiryRepository extends OngoingTripExpiryReposit
   }
 
   async claim(now: Date): Promise<OngoingExpiryCandidate[]> {
-    // Fair, bounded SQL lease. Never retain a connection while Google is called.
+    // The marker is transaction-local and bound to this random lease. During
+    // rollout the database skips claims made with the legacy 30 km policy.
     return this.db.query(
       `WITH candidates AS (
       SELECT t.id, CASE WHEN ${emptyTripPredicate} THEN 'empty' ELSE 'short' END AS rule
@@ -52,7 +53,8 @@ export class TypeOrmOngoingTripExpiryRepository extends OngoingTripExpiryReposit
         AND (${ageAnchor} < $1::timestamp OR (${emptyTripPredicate}))
         AND t."ongoingExpiryNextCheckAt" <= $2
       ORDER BY t."ongoingExpiryNextCheckAt", t.id LIMIT $3 FOR UPDATE OF t SKIP LOCKED
-    ), claimed AS (UPDATE trips t SET "ongoingExpiryNextCheckAt"=$4, "ongoingExpiryLease"=$5
+    ), claimed AS (UPDATE trips t SET "ongoingExpiryNextCheckAt"=$4,
+      "ongoingExpiryLease"=set_config('zwanga.expiry_claim_v2',$5::text,true)::uuid
       FROM candidates c WHERE t.id=c.id
       RETURNING t.id,t."driverId",t."tripRequestId",
         ST_AsGeoJSON(t."departurePoint")::json AS "departurePoint",

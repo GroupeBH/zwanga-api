@@ -319,9 +319,10 @@ export class DriverInterruptionWorkflow {
         dto.decision === 'stop' &&
         (!confirmation.fareQuote || confirmation.fareQuote.id !== dto.quoteId)
       ) {
-        throw new BadRequestException(
-          'Vérifiez le montant affiché avant de confirmer votre arrêt.',
-        );
+        throw new BadRequestException({
+          code: 'INTERRUPTION_QUOTE_CHANGED',
+          message: 'Vérifiez le montant affiché avant de confirmer votre arrêt.',
+        });
       }
       if (
         !booking ||

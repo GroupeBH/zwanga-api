@@ -28,6 +28,7 @@ import { guestRecord } from '../trip-requests/guest-passenger';
 import { GuestAccess, guestSessionTracker } from './guest-access';
 import { GuestRides } from './guest-rides.service';
 import { GuestDelivery } from './guest-delivery';
+import { GuestController } from './guest-rides.module';
 import { randomUUID } from 'node:crypto';
 
 const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
@@ -86,6 +87,12 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       departureLocation: 'A', arrivalLocation: 'B', departureDateMin: new Date(), departureDateMax: new Date(),
     });
     const disabled = new GuestDelivery(db.manager, { get: () => 'false' } as any, messaging as any);
+    expect(new GuestController(access, rides, delivery).capabilities()).toEqual({ canCreate: true });
+    expect(new GuestController(access, rides, disabled).capabilities()).toEqual({ canCreate: false });
+    const invalidOrigin = new GuestDelivery(db.manager, {
+      get: (name: string) => name === 'GUEST_RIDES_ENABLED' ? 'true' : 'http://example.test',
+    } as any, messaging as any);
+    expect(new GuestController(access, rides, invalidOrigin).capabilities()).toEqual({ canCreate: false });
     await db.query(`UPDATE trip_requests SET "updatedAt"=now()-interval '31 days' WHERE id=$1`, [linkedRequest.id]);
     await db.query(`UPDATE bookings SET "updatedAt"=now()-interval '31 days' WHERE id=$1`, [b.id]);
     const readContact = async () => (await db.query(

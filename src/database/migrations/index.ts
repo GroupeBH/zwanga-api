@@ -16,6 +16,7 @@ import { ScheduledTaskLeases1780000173000 } from './1780000173000-ScheduledTaskL
 import { RequestDispatchRenewal1780000180000 } from './1780000180000-RequestDispatchRenewal';
 import { ValidateGuestBookings1780000181000 } from './1780000181000-ValidateGuestBookings';
 import { RideOnlineIndexes1780000182000 } from './1780000182000-RideOnlineIndexes';
+import { TripExpiryTransition1780000183000 } from './1780000183000-TripExpiryTransition';
 import { RescueSupport1780000179000 } from './1780000179000-RescueSupport';
 import { RideRescueOffers1780000178000 } from './1780000178000-RideRescueOffers';
 import { GuestRideAccess1780000177000 } from './1780000177000-GuestRideAccess';
@@ -371,4 +372,5 @@ export const databaseMigrations = [
   RequestDispatchRenewal1780000180000,
   ValidateGuestBookings1780000181000,
   RideOnlineIndexes1780000182000,
+  TripExpiryTransition1780000183000,
 ];
