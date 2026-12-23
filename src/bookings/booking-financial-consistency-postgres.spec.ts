@@ -1,7 +1,8 @@
-import { Logger } from '@nestjs/common';
+import { BadRequestException, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { DataSource, EntityTarget } from 'typeorm';
 import { IsolatedPostgres } from '../../test/isolated-postgres';
+import { CacheService } from '../common/services/cache.service';
 import { typeOrmEntities } from '../database/entities';
 import { ReconcileFlexPayDeposits1780000067000 } from '../database/migrations/1780000067000-ReconcileFlexPayDeposits';
 import { FinancialRecovery1780000083000 } from '../database/migrations/1780000083000-FinancialRecovery';
@@ -198,7 +199,7 @@ const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
           getBookingFlexPayCallbackUrl: () =>
             'https://example.invalid/callback',
           applyFirstTripSubsidyPolicy: noop,
-          invalidateBookingCaches: noop,
+          cacheService: { del: jest.fn().mockResolvedValue(undefined) },
           finalizeCompletedBooking: jest.fn(),
           buildPaymentResponse: (b: Booking, p: PaymentTransaction) => ({
             booking: b,
@@ -369,6 +370,7 @@ const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
       const trip = await repo(Trip).findOneByOrFail({ id: f.trip.id });
       expect(Number(trip.pricePerSeat)).toBe(5000);
       expect(trip.availableSeats).toBe(2);
+      expect(f.service.cacheService.del).toHaveBeenCalledWith(CacheService.getTripsListKey('all'));
       const rows = await db.query('SELECT count(*)::int AS count FROM notifications WHERE "eventKey"=$1',
         [`booking-response:${saved.id}:accepted`]);
       expect(rows[0].count).toBe(1);
@@ -379,6 +381,7 @@ const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
       await expect(f.service.acceptBooking(f.booking.id, f.driver.id)).rejects.toThrow('Ce passager propose');
       await repo(Trip).update(f.trip.id, { totalSeats: 1, availableSeats: 1 });
       await expect(f.service.acceptBooking(f.booking.id, f.driver.id, 2000)).rejects.toThrow('Pas assez');
+      expect(f.service.cacheService.del).not.toHaveBeenCalled();
       const saved = await f.load();
       expect(saved.status).toBe(BookingStatus.PENDING);
       expect(Number(saved.grossPaymentAmount)).toBe(5000);
@@ -396,6 +399,7 @@ const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
         paymentStatus: BookingPaymentStatus.PENDING, paymentMode: TripPaymentMode.CASH });
       const outcomes = await Promise.allSettled([f.booking.id, second.id].map(id => f.service.acceptBooking(id, f.driver.id, 2000)));
       expect(outcomes.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+      expect(outcomes).toContainEqual({ status: 'rejected', reason: expect.any(BadRequestException) });
       const bookings = await repo(Booking).find({ where: { tripId: f.trip.id, status: BookingStatus.ACCEPTED } });
       expect(bookings.reduce((sum, booking) => sum + booking.numberOfSeats, 0)).toBe(3);
       expect((await repo(Trip).findOneByOrFail({ id: f.trip.id })).availableSeats).toBe(1);
@@ -445,6 +449,7 @@ const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
       const outcomes = await Promise.allSettled([true, false].map(accept =>
         f.service.respondToInvitation(f.booking.id, f.driver.id, accept)));
       expect(outcomes.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+      expect(outcomes).toContainEqual({ status: 'rejected', reason: expect.any(BadRequestException) });
       expect([BookingStatus.ACCEPTED, BookingStatus.REJECTED]).toContain((await f.load()).status);
       expect((await db.query('SELECT count(*)::int AS count FROM notifications WHERE "eventKey"=ANY($1)',
         [[`booking-response:${f.booking.id}:accepted`, `booking-response:${f.booking.id}:rejected`]]))[0].count).toBe(1);

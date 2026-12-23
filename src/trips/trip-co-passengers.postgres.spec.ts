@@ -54,6 +54,7 @@ const bin = process.env.CO_PASSENGERS_TEST_POSTGRES_BIN;
               id: { type: 'uuid', primary: true },
               tripId: { type: 'uuid' },
               passengerId: { type: String },
+              isGuestRide: { type: 'boolean', default: false, update: false },
               status: { type: String },
               numberOfSeats: { type: Number },
               createdAt: { type: 'timestamptz', createDate: true },
@@ -140,6 +141,36 @@ const bin = process.env.CO_PASSENGERS_TEST_POSTGRES_BIN;
             seats: 2,
           },
         ],
+      });
+    });
+    it('shows guest seats without revealing the profile of the person who booked them', async () => {
+      const guestBookingId = randomUUID();
+      await db
+        .getRepository(User)
+        .update(fellowId, { profilePicture: 'private-avatar' });
+      await db.getRepository(Booking).insert({
+        id: guestBookingId,
+        tripId,
+        passengerId: fellowId,
+        isGuestRide: true,
+        status: BookingStatus.ACCEPTED,
+        numberOfSeats: 1,
+      });
+      const { participants } = await list();
+      expect(participants).toHaveLength(2);
+      expect(participants).toContainEqual({
+        id: guestBookingId,
+        userId: null,
+        firstName: 'Passager',
+        avatarUrl: null,
+        seats: 1,
+      });
+      expect(participants).toContainEqual({
+        id: fellowBookingId,
+        userId: fellowId,
+        firstName: 'Exemple',
+        avatarUrl: 'private-avatar',
+        seats: 2,
       });
     });
     it.each([
