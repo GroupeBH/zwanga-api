@@ -61,6 +61,8 @@ export class DeclareRideStageService {
           trip.driverId === userId
             ? ('driver' as const)
             : ('passenger' as const);
+        if (booking.isGuestRide && actor === 'passenger')
+          throw new ForbiddenException('Seul le conducteur confirme le trajet de votre invité.');
         if (expectedActor && actor !== expectedActor)
           throw new ForbiddenException(
             'Vous ne pouvez pas confirmer à la place de l’autre personne.',
@@ -105,10 +107,10 @@ export class DeclareRideStageService {
             });
           }
         } else if (actor === 'passenger' && dto.decision === 'confirm')
-          assertPassengerCanConfirmRide(trip);
+          assertPassengerCanConfirmRide(trip, booking);
         const mode = dto.arrivalPromptId
           ? 'shared'
-          : rideConfirmationMode(trip);
+          : rideConfirmationMode(trip, booking);
         const change = recordDeclaration(
           booking.rideDeclarations,
           dto.stage,

@@ -25,6 +25,7 @@ export enum UserRole {
   ADMIN = 'admin',
   SUPER_ADMIN = 'super_admin',
   MARKETER = 'marketer',
+  MARKETING_MANAGER = 'marketing_manager',
 }
 
 export enum UserGender {
@@ -59,11 +60,11 @@ export class User {
   @Column({ unique: true, nullable: true })
   email: string;
 
-  @Column({ unique: true, nullable: true })
-  googleId: string;
+  @Column({ type: 'varchar', unique: true, nullable: true })
+  googleId: string | null;
 
-  @Column({ unique: true, nullable: true })
-  appleId: string;
+  @Column({ type: 'varchar', unique: true, nullable: true })
+  appleId: string | null;
 
   @Column({ unique: true, nullable: true })
   phone: string;

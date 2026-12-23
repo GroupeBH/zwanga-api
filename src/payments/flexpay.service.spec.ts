@@ -68,9 +68,22 @@ describe('FlexPayService', () => {
           'Content-Type': 'application/json',
         }),
         timeout: 30000,
+        maxRedirects: 0,
       }),
     );
     expect(result.orderNumber).toBe('9bsTX7qXdpQe243891234567');
+  });
+
+  it.each([
+    ['ECONNREFUSED', true],
+    ['ENOTFOUND', true],
+    ['ECONNRESET', false],
+    ['ETIMEDOUT', false],
+  ])('classifies %s at the financial HTTP boundary', async (code, retryable) => {
+    httpService.post.mockReturnValue(throwError(() => ({ isAxiosError: true, code })));
+    await expect(service.initiatePayment({
+      ...baseInput, method: PaymentMethod.MOBILE_MONEY, phone: '+243891234567',
+    })).rejects.toMatchObject({ retryable, uncertainDelivery: !retryable });
   });
 
   it('surfaces Mobile Money timeout details without exposing credentials', async () => {

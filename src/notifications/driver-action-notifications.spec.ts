@@ -391,8 +391,12 @@ describe('driver notification transport', () => {
     expect(query.mock.calls[0][0]).toContain('r."tripId" IS NULL');
     expect(query.mock.calls[0][0]).toContain('r."departureDateMax" > now()');
     expect(query.mock.calls[0][0]).toContain('r."passengerId" <> $2');
-    expect(query.mock.calls[0][1]).toEqual(['request', 'driver']);
+    expect(query.mock.calls[0][1]).toEqual(['request', 'driver', null]);
+    expect(query.mock.calls[0][0]).toContain('active.id::text=$3');
+    const targeted = { ...notification, data: { ...notification.data, offerId: 'offer' } };
     query.mockResolvedValue([]);
+    await expect(service.isCriticalNotificationStillDeliverable(targeted)).resolves.toBe(false);
+    expect(query.mock.calls[1][1]).toEqual(['request', 'driver', 'offer']);
     await expect(service.isCriticalNotificationStillDeliverable(notification)).resolves.toBe(false);
     query.mockClear(); notification.data.alertExpiresAt = new Date(0).toISOString();
     await expect(service.isCriticalNotificationStillDeliverable(notification)).resolves.toBe(false);
@@ -408,6 +412,7 @@ describe('booking invitation late actions', () => {
     const manager = { getRepository: (entity: unknown) => ({ findOne: async () => entity === Booking ? booking : trip }) };
     const orm: any = { findOne: async () => booking, manager: { transaction: work => work(manager) } };
     const service = Object.assign(Object.create(BookingsService.prototype), {
+      cacheService: { del: jest.fn() },
       decisions: new ChangeBookingStatusService(new TypeOrmBookingDecisionRepository(orm), { get: () => undefined } as any),
       invalidateBookingCaches: jest.fn(), refundPointsPaymentIfNeeded: jest.fn(), logger: { log() {}, warn() {} },
     });

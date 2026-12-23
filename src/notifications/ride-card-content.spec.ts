@@ -7,6 +7,18 @@ const fixture = (data: Record<string, unknown> = {}) => ({ id: 'local-notificati
     ridePriceKind: 'budget', ridePricePerSeat: '2500', rideDeparture: 'Départ test', rideArrival: 'Arrivée test', ...data },
 }) as unknown as Notification;
 describe('price and route as text only', () => {
+  it.each(['requestReissued', 'mapDriverPriority'])('preserves %s across FCM, Expo restoration and APNs', field => {
+    const until = new Date(Date.now() + 40000).toISOString();
+    const n = fixture({ [field]: true, offerId: 'invitation', alertExpiresAt: until });
+    const android = nativeAndroidDriverPush(n, 'synthetic', until);
+    const ios = iosDriverPush(n, 'synthetic', until);
+    const fields = { [field]: 'true', offerId: 'invitation', alertExpiresAt: until };
+    expect(android.data).toMatchObject(fields);
+    expect(JSON.parse(android.data.body)).toMatchObject({ ...fields, [field]: true });
+    expect(ios.data).toMatchObject(fields);
+    expect(ios.apns?.payload?.body).toMatchObject(fields);
+  });
+
   it.each(['new_booking','trip_request_nearby','driver_dispatch_offer'])('shows price and route for %s in native Android and APNs', type => {
     const n = fixture({ type }), until = new Date(Date.now()+60000).toISOString();
     const android = nativeAndroidDriverPush(n, 'synthetic', until);

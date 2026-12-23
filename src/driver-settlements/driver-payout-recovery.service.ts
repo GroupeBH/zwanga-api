@@ -19,6 +19,7 @@ import {
 } from '../payments/entities/payment-transaction.entity';
 import { User } from '../users/entities/user.entity';
 import { DriverSettlementsService } from './driver-settlements.service';
+import { assertFinanceActor } from '../otp/finance-actor';
 import {
   DriverPayout,
   DriverPayoutStatus,
@@ -180,6 +181,7 @@ export class DriverPayoutRecoveryService {
     id: string,
     dto: ResolveDriverPayoutDto,
   ) {
+    await assertFinanceActor(this.source.manager, actorId);
     if (
       dto.confirmedNotPaid !== true ||
       !dto.evidenceReference?.trim() ||
@@ -209,6 +211,7 @@ export class DriverPayoutRecoveryService {
       }
     }
     const result = await this.source.transaction(async (manager) => {
+      await assertFinanceActor(manager, actorId);
       const payout = await this.lock(manager, expected);
       const payment = await this.lockPayment(manager, payout);
       if (dto.expectedReference !== (payment?.reference ?? payout.id)) {
@@ -289,9 +292,11 @@ export class DriverPayoutRecoveryService {
     id: string,
     dto: ClosePayoutIncidentDto,
   ) {
+    await assertFinanceActor(this.source.manager, actorId);
     const expected = await this.find(id);
     const result = await this.source.transaction(async (manager) => {
       const payout = await this.lock(manager, expected);
+      await assertFinanceActor(manager, actorId);
       if (!payout.recoveryBlocked) return payout;
       if (payout.status !== DriverPayoutStatus.SUCCEEDED)
         throw new ConflictException('Dossier incohérent');

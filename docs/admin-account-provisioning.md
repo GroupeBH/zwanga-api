@@ -229,8 +229,10 @@ Content-Type: application/json
 
 - seuls les rôles `driver` et `passenger` sont acceptés par l'inscription
   publique, Google, Apple et la mise à jour du profil ;
-- le bootstrap et l'interface `super_admin` peuvent promouvoir un compte public
-  existant en compte back-office ;
+- la route de création back-office refuse un numéro déjà utilisé, même pour un
+  `super_admin` : elle ne change jamais le rôle, le PIN, les sessions ou le statut
+  d'un compte client existant. Une promotion exige un flux distinct et audité,
+  non exposé par cette route ;
 - la commande CLI de secours refuse par défaut un numéro déjà utilisé, sauf
   évolution explicite de son mode opératoire ;
 - aucun compte `admin` ou `super_admin` existant n'est écrasé silencieusement ;

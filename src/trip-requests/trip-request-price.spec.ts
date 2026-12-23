@@ -14,6 +14,7 @@ describe('Confirmed request price propagation', () => {
   function buildService(price: number | string) {
     const request = {
       id: 'request-1',
+      isGuestRide: false,
       passengerId: 'passenger-1',
       passenger: { id: 'passenger-1' },
       status: TripRequestStatus.PENDING,
@@ -146,6 +147,8 @@ describe('Confirmed request price propagation', () => {
           numberOfSeats: 2,
           paymentMode: 'cash',
         }),
+        undefined, // Legacy non-sequential requests do not pass selection hooks.
+        false,
       );
       expect(bookingsService.acceptBooking).toHaveBeenCalledWith(
         'booking-1',

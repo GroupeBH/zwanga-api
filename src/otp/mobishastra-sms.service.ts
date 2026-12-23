@@ -11,7 +11,7 @@ import { Agent, type AgentOptions } from 'node:https';
 import type { AxiosProxyConfig } from 'axios';
 import { context } from '@opentelemetry/api';
 import { suppressTracing } from '@opentelemetry/core';
-import { mobishastraProxy } from './mobishastra-proxy';
+import { mobishastraProxy, rejectDirectSmsLookup } from './mobishastra-proxy';
 import { MobishastraOtpPurpose } from './otp.types';
 
 const DEFAULT_URL = 'https://mshastra.com/sendurl.aspx';
@@ -59,6 +59,7 @@ export class MobishastraSmsService implements OnModuleDestroy {
         timeout: 10000,
         rejectUnauthorized: true,
         proxyEnv: key ? { https_proxy: key } : {},
+        lookup: proxy ? rejectDirectSmsLookup : undefined,
       };
       this.httpsAgent = new Agent(options);
       this.agentProxyKey = key;
@@ -98,7 +99,6 @@ export class MobishastraSmsService implements OnModuleDestroy {
     code: string,
     purpose: MobishastraOtpPurpose = 'phone_verification',
   ): Promise<void> {
-    const { url, proxy, ...credentials } = this.settings();
     const codePattern =
       purpose === 'phone_verification' ? /^[1-9]\d{4}$/ : /^[1-9]\d{5}$/;
     if (!/^[1-9]\d{6,14}$/.test(phone) || !codePattern.test(code)) {
@@ -114,6 +114,20 @@ export class MobishastraSmsService implements OnModuleDestroy {
           : purpose === 'admin_finance'
             ? 'confirmation de virement administrateur'
             : 'modification du PIN';
+    return this.sendText(phone,
+      `Votre code de ${operation} est ${code}. Valable 15 minutes. Ne le partagez avec personne.`);
+  }
+
+  // Transactional guest texts only. The caller owns the invitation and the five-minute code.
+  async sendGuestText(phone: string, text: string): Promise<void> {
+    if (!/^[1-9]\d{7,14}$/.test(phone) || !/^[a-zA-Z0-9 .:#/_-]{1,160}$/.test(text)) {
+      throw new ServiceUnavailableException('Format du SMS invité non pris en charge.');
+    }
+    return this.sendText(phone, text);
+  }
+
+  private async sendText(phone: string, text: string): Promise<void> {
+    const { url, proxy, ...credentials } = this.settings();
     try {
       // The selected single-message API uses HTTPS GET (PDF pp.13–14).
       // Its query contains secrets: suppress HTTP spans (ADOT/X-Ray), including
@@ -126,15 +140,15 @@ export class MobishastraSmsService implements OnModuleDestroy {
               pwd: credentials.pwd,
               senderid: credentials.sender,
               mobileno: phone,
-              msgtext: `Votre code de ${operation} est ${code}. Valable 15 minutes. Ne le partagez avec personne.`,
+              msgtext: text,
               priority: 'High',
               CountryCode: 'ALL',
               ShowError: 'C',
             },
-            // Node owns the tunnel and its lifecycle; Axios must not install a
-            // second proxy agent or inherit HTTP(S)_PROXY/NO_PROXY globally.
+            // Axios strips native proxyEnv when proxy is false. Only use
+            // that option for a deliberately direct connection.
             adapter: 'http',
-            proxy: false,
+            proxy: proxy ? undefined : false,
             httpsAgent: this.transportAgent(proxy),
             // Bounds DNS, proxy negotiation and TLS, not just response inactivity.
             signal: AbortSignal.timeout(10000),

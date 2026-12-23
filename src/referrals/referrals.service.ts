@@ -1,4 +1,5 @@
 import { hasCurrentApprovedIdentity } from '../users/current-identity';
+import { assertFieldBonusAmount } from '../partners/field-bonus.policy';
 import {
   REFERRAL_MIN_WITHDRAWAL_TOKENS,
   TOKEN_VALUE_CDF,
@@ -15,6 +16,7 @@ import {
 import { HttpService } from '@nestjs/axios';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { runScheduledTask } from '../common/scheduled-task';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomBytes, randomUUID } from 'crypto';
 import { PayoutRetry } from '../payments/entities/payout-retry.entity';
@@ -1022,6 +1024,10 @@ export class ReferralsService implements OnModuleInit {
   }
 
   @Cron('*/5 * * * *', { waitForCompletion: true })
+  async scheduleRecoverUnsentWithdrawals() {
+    await runScheduledTask(this.dataSource, 'referral-withdrawals', 300, () => this.recoverUnsentWithdrawals());
+  }
+
   async recoverUnsentWithdrawals(): Promise<void> {
     const rows = await this.withdrawalRepository.find({
       where: { status: ReferralWithdrawalStatus.PENDING, paymentTransactionId: IsNull(),
@@ -1069,6 +1075,10 @@ export class ReferralsService implements OnModuleInit {
   }
 
   @Cron(CronExpression.EVERY_MINUTE, { waitForCompletion: true })
+  async scheduleReleaseMatureRewards() {
+    await runScheduledTask(this.dataSource, 'referral-rewards', 60, () => this.releaseMatureRewards());
+  }
+
   async releaseMatureRewards(): Promise<void> {
     const rewards = await this.rewardRepository.find({
       select: { id: true },
@@ -1670,6 +1680,7 @@ export class ReferralsService implements OnModuleInit {
   /** Called inside the monthly award transaction; no payout or external effect. */
   async creditFieldPerformanceBonus(manager: EntityManager, userId: string, bonusId: string, amountTokens: number, description: string): Promise<void> {
     if (!manager.queryRunner?.isTransactionActive) throw new Error('A bonus requires a transaction');
+    assertFieldBonusAmount(amountTokens);
     await this.lockReferralUser(manager, userId);
     const [user] = await manager.query('SELECT "isActive",status FROM users WHERE id=$1 FOR UPDATE', [userId]);
     if (!user?.isActive || !['active', 'pending_kyc'].includes(user.status)) {

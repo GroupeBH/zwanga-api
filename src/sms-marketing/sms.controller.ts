@@ -41,7 +41,7 @@ type Actor = { user: { userId: string } };
 @Controller('admin/sms-marketing')
 @UseFilters(SmsHttpErrors)
 @Auth()
-@Roles(UserRole.ADMIN, UserRole.MARKETER)
+@Roles(UserRole.ADMIN, UserRole.MARKETER, UserRole.MARKETING_MANAGER)
 export class SmsMarketingController {
   constructor(
     private readonly campaigns: SmsCampaignsService,
@@ -112,20 +112,24 @@ export class SmsMarketingController {
   ) {
     return this.campaigns.duplicate(r.user.userId, id, dto.requestId);
   }
-  @Get('campaigns/:id/recipients') recipients(
+  @Get('campaigns/:id/recipients')
+  @Roles(UserRole.ADMIN, UserRole.MARKETER) recipients(
     @Request() r: Actor,
     @Param('id', ParseUUIDPipe) id: string,
     @Query() q: SmsPageDto,
   ) {
     return this.campaigns.recipients(r.user.userId, id, q);
   }
-  @Get('opt-outs') listOptOuts(@Request() r: Actor, @Query() q: SmsPageDto) {
+  @Get('opt-outs')
+  @Roles(UserRole.ADMIN, UserRole.MARKETER) listOptOuts(@Request() r: Actor, @Query() q: SmsPageDto) {
     return this.optOuts.list(r.user.userId, q);
   }
-  @Post('opt-outs') optOut(@Request() r: Actor, @Body() dto: SmsOptOutDto) {
+  @Post('opt-outs')
+  @Roles(UserRole.ADMIN, UserRole.MARKETER) optOut(@Request() r: Actor, @Body() dto: SmsOptOutDto) {
     return this.optOuts.add(r.user.userId, dto);
   }
-  @Delete('opt-outs/:id') optIn(
+  @Delete('opt-outs/:id')
+  @Roles(UserRole.ADMIN, UserRole.MARKETER) optIn(
     @Request() r: Actor,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: SmsReasonDto,

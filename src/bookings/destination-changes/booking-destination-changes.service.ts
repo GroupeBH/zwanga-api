@@ -280,6 +280,7 @@ export class BookingDestinationChangesService {
   private async loadForPassenger(bookingId: string, passengerId: string) {
     const booking = await this.bookingsRepository.findOne({ where: { id: bookingId, passengerId }, relations: ['trip'] });
     if (!booking) throw new NotFoundException('Réservation non trouvée.');
+    if (booking.isGuestRide) throw new ForbiddenException('La destination ne peut pas être modifiée à distance.');
     return booking;
   }
 

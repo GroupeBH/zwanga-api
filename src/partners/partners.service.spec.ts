@@ -5,6 +5,37 @@ import { Notification, NotificationStatus } from '../notifications/entities/noti
 import { PartnerMember, PartnerOrganization } from './partner.entities';
 import { PartnersController } from './partners.controller';
 import { PartnersService } from './partners.service';
+  it('enriches only the requested SQL page and keeps the full count', async () => {
+    const { service, leads } = fixture('FIELD_AGENT');
+    const manager = { query: jest.fn(), queryRunner: {} };
+    Object.assign(leads, { manager: { transaction: (_mode, work) => work(manager) } });
+    const rows = [{ id: 'page-2' }];
+    const q = { setQueryRunner: jest.fn().mockReturnThis(), orderBy: jest.fn().mockReturnThis(),
+      addOrderBy: jest.fn().mockReturnThis(), skip: jest.fn().mockReturnThis(), take: jest.fn().mockReturnThis(),
+      getManyAndCount: jest.fn().mockResolvedValue([rows, 53]) };
+    const base = jest.spyOn(service as any, 'fieldLeadsQuery').mockReturnValue(q);
+    const progress = jest.spyOn(service as any, 'leadProgress').mockResolvedValue(rows);
+    const options = { page: 2, search: 'Jean' };
+    await expect(service.fieldLeadsPage('agent', organization.id, options)).resolves.toMatchObject({
+      items: rows, total: 53, page: 2, limit: 25,
+    });
+    expect(base).toHaveBeenCalledWith('agent', organization.id, false, options);
+    expect(q.skip).toHaveBeenCalledWith(25);
+    expect(q.take).toHaveBeenCalledWith(25);
+    expect(progress).toHaveBeenCalledWith(rows, manager);
+  });
+
+  it('bounds the legacy preview without losing later leads in totals', async () => {
+    const { service } = fixture('FIELD_AGENT');
+    jest.spyOn(service as any, 'fieldProgressPages').mockImplementation(async function* () {
+      yield Array(100).fill({ status: 'CONTACTED', createdAt: new Date(), agentId: 'agent' });
+      yield [{ status: 'CONTACTED', createdAt: new Date(), agentId: 'agent' }];
+    });
+    const result = await service.overview('agent', organization.id);
+    expect(result.leads).toHaveLength(100);
+    expect(result).toMatchObject({ hasMore: true, total: 101 });
+  });
+
 
 const organization = {
   id: '11111111-1111-4111-8111-111111111111',
@@ -33,10 +64,53 @@ describe('PartnersService field access', () => {
       if(status==='SUSPENDED') expect(caps.permissions).not.toContain('vehicles.assign_driver');
     }
   });
-  it('reserves team and agent administration to Zwanga admins', () => {
-    for (const method of ['activate', 'listAdminOrganizations', 'listAdminMembers', 'adminFieldTeam', 'createFieldOrganization', 'createFieldAgent', 'removeFieldAgent', 'setTarget', 'setZones'] as const) {
+  it('reserves team and account administration to Zwanga admins', () => {
+    for (const method of ['activate', 'createFieldOrganization', 'createFieldAgent', 'removeFieldAgent', 'createCompanyOrganization', 'addCompanyManager', 'removeCompanyManager'] as const) {
       expect(Reflect.getMetadata(ROLES_KEY, PartnersController.prototype[method])).toEqual([UserRole.ADMIN, UserRole.SUPER_ADMIN]);
     }
+  });
+
+  it('lets the marketing manager steer field teams: read, targets and zones', () => {
+    for (const method of ['listAdminOrganizations', 'listAdminMembers', 'adminFieldTeam', 'setTarget', 'setZones'] as const) {
+      expect(Reflect.getMetadata(ROLES_KEY, PartnersController.prototype[method])).toEqual([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETING_MANAGER]);
+    }
+  });
+
+  it('limits the marketing manager to field teams and their field members', async () => {
+    const query = { andWhere: jest.fn().mockReturnThis(), orderBy: jest.fn().mockReturnThis(), take: jest.fn().mockReturnThis(), getManyAndCount: jest.fn().mockResolvedValue([[], 0]) };
+    const organizations = { createQueryBuilder: jest.fn(() => query), findOne: jest.fn(), exists: jest.fn().mockResolvedValue(true) };
+    const memberRepo = { find: jest.fn().mockResolvedValue([]) };
+    const service = new PartnersService(organizations as any, memberRepo as any, {} as any, { findBy: jest.fn() } as any, {} as any, {} as any, {} as any, {} as any);
+    await service.listAdminOrganizations(undefined, true);
+    expect(query.andWhere).toHaveBeenCalledWith('organization.partnerTypes @> CAST(:fieldCategory AS jsonb)', expect.anything());
+    await expect(service.listAdminOrganizations('PARTNER', true)).rejects.toBeInstanceOf(ForbiddenException);
+    organizations.findOne.mockResolvedValue({ ...organization, partnerTypes: [{ type: 'FLEET_OWNER', status: 'ACTIVE' }] });
+    await expect(service.listAdminMembers(organization.id, undefined, true)).rejects.toThrow('Espace inconnu');
+    expect(memberRepo.find).not.toHaveBeenCalled();
+    organizations.findOne.mockResolvedValue(organization);
+    await service.listAdminMembers(organization.id, undefined, true);
+    expect(memberRepo.find.mock.calls[0][0].where.role.value).toEqual(['FIELD_AGENT', 'FIELD_SUPERVISOR']);
+    // Un admin garde la vue complète de tout espace.
+    await service.listAdminMembers(organization.id);
+    expect(memberRepo.find.mock.calls[1][0].where).not.toHaveProperty('role');
+  });
+
+  it('journals a manager target change with the write and refuses an inactive manager', async () => {
+    const member = { userId: '22222222-2222-4222-8222-222222222222', organizationId: organization.id, status: 'ACTIVE', role: 'FIELD_AGENT', organization };
+    const targets = { findOneBy: jest.fn().mockResolvedValue(null), create: jest.fn((value) => value), save: jest.fn(async (value) => value) };
+    const manager = { query: jest.fn(), getRepository: jest.fn(() => targets) };
+    const members = { findOne: jest.fn().mockResolvedValue(member), manager: { transaction: jest.fn(async (fn) => fn(manager)) } };
+    const service = new PartnersService({} as any, members as any, {} as any, { save: jest.fn() } as any, {} as any, {} as any, {} as any, {} as any);
+    const actor = '55555555-5555-4555-8555-555555555555';
+    manager.query.mockResolvedValueOnce([{ role: UserRole.MARKETING_MANAGER, status: 'active', isActive: true, passwordChangeRequired: false }]);
+    await service.setTarget(organization.id, member.userId, { period: '2026-12', goal: 40 }, actor);
+    expect(targets.save).toHaveBeenCalledWith(expect.objectContaining({ agentId: member.userId, goal: 40 }));
+    expect(manager.query).toHaveBeenLastCalledWith(expect.stringContaining('INSERT INTO marketing_audit'), [actor, 'field.target', member.userId, JSON.stringify({ organizationId: organization.id, period: '2026-12', goal: 40 })]);
+    targets.save.mockClear();
+    manager.query.mockReset().mockResolvedValueOnce([{ role: UserRole.MARKETING_MANAGER, status: 'active', isActive: false, passwordChangeRequired: false }]);
+    await expect(service.setTarget(organization.id, member.userId, { period: '2026-12', goal: 50 }, actor)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(targets.save).not.toHaveBeenCalled();
+    expect(manager.query).toHaveBeenCalledTimes(1);
   });
 
   it('provisions a field agent as a regular user with scoped team membership', async () => {
@@ -87,6 +161,7 @@ describe('PartnersService field access', () => {
 
   it('keeps suspended history readable but blocks new tickets', async () => {
     const { service, members } = fixture('FIELD_AGENT');
+    jest.spyOn(service as any, 'fieldProgressPages').mockImplementation(async function* () { yield []; });
     members.findOne.mockResolvedValue({ role: 'FIELD_AGENT', organization: { ...organization, status: 'SUSPENDED' } });
     await expect(service.overview('22222222-2222-4222-8222-222222222222', organization.id)).resolves.toMatchObject({ leads: [] });
     await expect(service.createTicket('22222222-2222-4222-8222-222222222222', organization.id, {

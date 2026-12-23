@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
 import { ConfigService } from '@nestjs/config';
 import {
+  Logger,
   INestApplication,
   UnauthorizedException,
   ValidationPipe,
@@ -271,6 +272,21 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
         recipients: 0,
         excluded: { frequencyCap: 1 },
       });
+    });
+
+    it('flags sensitive wording once without logging the text or a recipient', async () => {
+      const id = await referral();
+      const requestId = randomUUID();
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+      try {
+        const message = 'Ne partagez jamais votre PIN. Exemple 3000 FC';
+        const result = await send([id], message, requestId);
+        await send([id], message, requestId);
+        const events = warn.mock.calls.filter(([value]) => String(value).includes('FIELD_SMS_REVIEW'));
+        expect(events).toEqual([[`FIELD_SMS_REVIEW campaign=${result.campaignId} signals=credentials,amount`]]);
+      } finally {
+        warn.mockRestore();
+      }
     });
 
     it('replays the same request without sending twice and rejects a reused key', async () => {

@@ -74,6 +74,11 @@ export const STORE_PROFILES: Record<string, readonly StorePermissionName[]> = {
     'store.sync.read',
   ],
 };
+export const MANAGER_PERMISSIONS: readonly StorePermissionName[] = [
+  'store.analytics.read', 'store.reviews.read', 'store.reviews.draft', 'store.reports.export',
+  'store.versions.read', 'mobile.analytics.read', 'mobile.campaigns.read',
+  'mobile.campaigns.create', 'mobile.campaigns.approve', 'mobile.campaigns.launch',
+];
 export const storePermissions = (
   role: unknown,
 ): readonly StorePermissionName[] =>
@@ -81,7 +86,7 @@ export const storePermissions = (
     ? STORE_PERMISSIONS
     : role === UserRole.ADMIN
       ? READ_ONLY
-      : [];
+      : role === UserRole.MARKETING_MANAGER ? MANAGER_PERMISSIONS : [];
 @Injectable()
 export class StoreAccess {
   constructor(
@@ -100,7 +105,7 @@ export class StoreAccess {
       .findOneBy({ userId });
     return grant
       ? grant.permissions.filter((p): p is StorePermissionName =>
-          STORE_PERMISSIONS.includes(p as StorePermissionName),
+          (role === UserRole.MARKETING_MANAGER ? MANAGER_PERMISSIONS : STORE_PERMISSIONS).includes(p as StorePermissionName),
         )
       : storePermissions(role);
   }

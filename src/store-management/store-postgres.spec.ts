@@ -72,6 +72,55 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       );
       await db.query('INSERT INTO users(id) VALUES ($1)', [actor]);
     });
+    it('keeps per-task freshness live on a cached dashboard and reports the actual worker for this attempt', async () => {
+      const cache = { get: jest.fn(async () => ({ freshness: [], cached: true })) };
+      const service = new StoreService(
+        new StoreConfig(new ConfigService({
+          STORE_MANAGEMENT_ENABLED: 'true',
+          STORE_GOOGLE_PACKAGE_NAME: 'com.test',
+          STORE_APPLE_APP_ID: '123',
+        })), repository, cache as unknown as CacheService,
+      );
+      const filter = { platform: 'google', ...job().input } as const;
+      const submit = async (task: StoreSyncJob['task']) => {
+        await repository.enqueue({ ...job('auto-' + task, task), actorId: null });
+        return (await repository.claim('google', 'com.test'))!;
+      };
+      const report = await submit('reports');
+      expect(await service.dashboard(filter)).toMatchObject({
+        cached: true, freshness: [{ task: 'reports', state: 'running' }],
+      });
+      await repository.finish(report);
+      await db.query(`UPDATE store_sync_jobs SET "completedAt"=now()-interval '40 hours' WHERE id=$1`, [report.id]);
+      await repository.finish(await submit('reviews'));
+      await repository.finish(await submit('connection'));
+      const apple = await repository.enqueue({ ...job('apple', 'reviews'), platform: 'apple', appId: '123' });
+      await repository.finish((await repository.claim('apple', apple.appId))!);
+      const partial = await submit('vitals');
+      const execution = {
+        executor: 'bullmq' as const,
+        issues: [{ source: 'slowStartRateMetricSet', code: 'PROVIDER_REQUEST_REJECTED' }],
+      };
+      await repository.finish(partial, new StoreProviderError('STORE_PARTIAL_IMPORT'), execution);
+      const alerts = (await service.alerts()).items;
+      expect(alerts).toEqual(expect.arrayContaining([
+        expect.objectContaining({ platform: 'google', task: 'reports', code: 'STORE_DATA_STALE_OR_MISSING' }),
+        expect.objectContaining({ platform: 'apple', task: 'reports', code: 'STORE_REPORTS_NEVER_IMPORTED' }),
+        expect.objectContaining({ task: 'vitals', code: 'STORE_PARTIAL_IMPORT', severity: 'critical' }),
+      ]));
+      expect(alerts).toHaveLength(3);
+      const { freshness } = await service.dashboard(filter);
+      expect(freshness).toHaveLength(4);
+      expect(freshness.every((item) => item.platform === 'google')).toBe(true);
+      expect(freshness.find((item) => item.task === 'vitals')?.state).toBe('failed');
+      const history = await service.history({ page: 1, limit: 10 });
+      expect(history.items.find((item) => item.id === partial.id)?.execution).toEqual(execution);
+      const result = await service.job(partial.id);
+      expect(result.execution).toEqual(execution);
+      expect(result).not.toHaveProperty('input');
+      await db.getRepository(StoreSyncJob).update(partial.id, { attempts: 2 });
+      expect((await service.job(partial.id)).execution).toBeNull();
+    });
     it('enqueues concurrent identical requests exactly once and rejects payload reuse', async () => {
       const results = await Promise.all([
         repository.enqueue(job()),
@@ -289,6 +338,62 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       await repository.enqueue({ ...job('analytics-key', 'analytics_request'), platform: 'apple', appId: '123', input: { from: '1970-01-01', to: '1970-01-01', accessType: 'ONGOING' } });
       await expect(repository.enqueue({ ...job('analytics-key', 'analytics_request'), platform: 'apple', appId: '123', input: { from: '1970-01-01', to: '1970-01-01', accessType: 'ONE_TIME_SNAPSHOT' } })).rejects.toThrow();
     });
+    it('stores start-type rates idempotently without creating a dimensionless dashboard total', async () => {
+      await repository.enqueue(job('slow-start', 'vitals'));
+      const claimed = (await repository.claim('google', 'com.test'))!;
+      const batch = { partitions: [false, true].map(byVersion => ({
+        dataset: 'slowStartRateMetricSet' + (byVersion ? '_by_version' : ''),
+        date: '2026-01-01', revision: '2026-01-03',
+        points: ['COLD', 'WARM', 'HOT'].map((startType, index) => ({
+          date: '2026-01-01', metric: 'google.slowStartRate', value: index + 1,
+          dimension: JSON.stringify({ ...(byVersion ? { version: '182' } : {}), startType }),
+        })),
+      })) };
+      await repository.apply(claimed, batch);
+      await repository.apply(claimed, batch);
+      expect(await db.getRepository(StoreMetric).count()).toBe(6);
+      const service = downloadService();
+      const filter = { from: '2026-01-01', to: '2026-01-02', platform: 'google' as const };
+      for (const version of [undefined, '182']) {
+        const board = await service.dashboard({ ...filter, version }) as any;
+        expect(board.series).toEqual([]);
+        expect(board.notes.join(' ')).toContain('COLD/WARM/HOT');
+      }
+      const detail = await service.metrics({ ...filter, version: '182', page: 1, limit: 25 });
+      expect(detail.total).toBe(3);
+      expect(detail.items.map(p => JSON.parse(p.dimension).startType).sort()).toEqual(['COLD', 'HOT', 'WARM']);
+      // A complete correction replaces this dataset/day, not other breakdowns.
+      await repository.apply(claimed, { partitions: [{ ...batch.partitions[1], revision: '2026-01-04',
+        points: [{ ...batch.partitions[1].points[0], value: 0.5 }] }] });
+      const corrected = await service.metrics({ ...filter, version: '182', page: 1, limit: 25 });
+      expect(corrected.total).toBe(1);
+      expect(Number(corrected.items[0].value)).toBe(0.5);
+      expect(await db.getRepository(StoreMetric).count()).toBe(4);
+    });
+    it('does not generate false start-type threshold alerts while other rate alerts still fire', async () => {
+      const config = new StoreConfig(new ConfigService({ STORE_MANAGEMENT_ENABLED: 'true', STORE_GOOGLE_PACKAGE_NAME: 'com.test' }));
+      const alerts = new StoreAlertsService(config, repository, new StoreAccess(db, config));
+      const [{ date }] = await db.query("SELECT (current_date-1)::text AS date");
+      const ruleRepo = db.getRepository(StoreAlertRule);
+      const rules = await ruleRepo.save(['google.slowStartRate', 'google.crashRate'].map(metric => ({
+        name: metric, platform: 'google' as const, type: 'metric_above', metric, threshold: 4,
+        severity: 'warning', enabled: true, recipients: [], email: false,
+      })));
+      await db.getRepository(StoreMetric).insert([
+        ...['COLD', 'WARM', 'HOT'].map(startType => ({
+          platform: 'google' as const, appId: 'com.test', dataset: 'slowStartRateMetricSet',
+          date, metric: 'google.slowStartRate', dimension: JSON.stringify({ startType }), value: '2',
+        })),
+        { platform: 'google', appId: 'com.test', dataset: 'crashRateMetricSet',
+          date, metric: 'google.crashRate', dimension: '{}', value: '5' },
+      ]);
+      await alerts.evaluate();
+      await alerts.evaluate();
+      const events = await db.getRepository(StoreAlertEvent).find();
+      expect(events).toHaveLength(1);
+      expect(events[0].ruleId).toBe(rules.find(r => r.metric === 'google.crashRate')!.id);
+      expect(events[0].emailState).toBe('not_requested');
+    });
     const downloadService = (
       cache: unknown = {
         get: jest.fn().mockResolvedValue(undefined),
@@ -491,6 +596,82 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       const corrected = await service.downloads(range);
       expect(corrected.metrics[0].latest).toBeNull();
       expect(corrected.metrics[0].period.value).toBeNull();
+    });
+    it('builds the growth view per store without adding breakdowns, datasets or stores together', async () => {
+      const point = (overrides: Partial<StoreMetric>) => downloadPoint({ date: '2026-01-05', ...overrides });
+      await db.getRepository(StoreMetric).insert([
+        // Google : deux pays s'additionnent, la ventilation par appareil décrit les mêmes installations.
+        point({ value: '7' }),
+        point({ dimension: JSON.stringify({ country: 'FR' }), value: '3' }),
+        point({ dataset: 'installs_device', value: '500' }),
+        point({ date: '2026-01-02', value: '4' }),
+        point({ metric: 'google.installed_base', date: '2026-01-04', value: '100' }),
+        point({ metric: 'google.installed_base', date: '2026-01-06', value: '120' }),
+        point({ metric: 'google.installed_base', date: '2026-01-08', value: '125' }),
+        point({ dataset: 'store_performance', metric: 'google.store_visitors', value: '50' }),
+        point({ dataset: 'store_performance', metric: 'google.store_acquisitions', value: '10' }),
+        // Un jour sans visiteurs publiés n'entre pas dans le taux.
+        point({ dataset: 'store_performance', metric: 'google.store_acquisitions', date: '2026-01-06', value: '90' }),
+        point({ dataset: 'store_performance', metric: 'google.store_visitors', date: '2026-01-02', value: '40' }),
+        point({ dataset: 'store_performance', metric: 'google.store_acquisitions', date: '2026-01-02', value: '4' }),
+        point({ appId: 'com.other', value: '999' }),
+        // Apple : deux rapports portent les suppressions, le plus complet est retenu.
+        ...[
+          ['App Store Discovery and Engagement', 'apple.impressions', '1000'],
+          ['App Store Discovery and Engagement', 'apple.product_page_views', '200'],
+          ['App Store Downloads', 'apple.first_time_downloads', '30'],
+          ['App Store Installations and Deletions', 'apple.deletions', '4'],
+          ['App Installations and Deletions', 'apple.deletions', '5'],
+        ].map(([dataset, metric, value]) =>
+          point({ platform: 'apple', appId: '123', dataset, metric, value, dimension: '{}' }),
+        ),
+      ]);
+      const review = (platform: 'google' | 'apple', id: string, rating: number, modifiedAt: string, response: string | null = null) => ({
+        platform,
+        appId: platform === 'google' ? 'com.test' : '123',
+        kind: 'review' as const,
+        externalId: id,
+        content: { rating, modifiedAt, response, text: 'avis' },
+      });
+      await db.getRepository(StoreRecord).save([
+        review('google', 'g1', 5, '2026-01-05T10:00:00Z'),
+        review('google', 'g2', 1, '2026-01-06T10:00:00Z', 'Merci'),
+        review('google', 'g3', 3, '2026-01-02T10:00:00Z'),
+        review('apple', 'a1', 4, '2026-01-04T10:00:00Z'),
+      ]);
+      await db.query(
+        `INSERT INTO users(id, role, "createdAt") VALUES
+         (uuid_generate_v4(), 'passenger', '2026-01-04 08:00'), (uuid_generate_v4(), 'driver', '2026-01-06 23:00'),
+         (uuid_generate_v4(), 'passenger', '2026-01-03 12:00'), (uuid_generate_v4(), 'admin', '2026-01-05 12:00')`,
+      );
+      await db.getRepository(StoreSyncJob).insert({ ...job('growth'), state: 'succeeded', completedAt: new Date('2026-01-07T06:00:00Z') });
+
+      const result = await downloadService().growth({ from: '2026-01-04', to: '2026-01-06' });
+      expect(result).toMatchObject({ previousFrom: '2026-01-01', previousTo: '2026-01-03', days: 3, comparableAcrossStores: false });
+      const [google, apple] = result.platforms;
+      const metric = (p: typeof google, id: string) => p.metrics.find((m) => m.metric === id)!;
+      expect(metric(google, 'google.device_installs')).toMatchObject({ current: 10, previous: 4, observedDays: 1, expectedDays: 3 });
+      expect(metric(google, 'google.device_installs').daily.map((d) => d.value)).toEqual([null, 10, null]);
+      // Un stock retient le dernier jour publié de la période, et le dernier connu à part.
+      expect(metric(google, 'google.installed_base')).toMatchObject({
+        current: 120,
+        previous: null,
+        latest: { date: '2026-01-08', value: 125 },
+      });
+      expect(google.rates[0]).toMatchObject({ id: 'google.listing_conversion', current: 20, previous: 10 });
+      expect(google.reviews).toEqual({
+        count: 2, unanswered: 1, average: 3, previousCount: 1, previousAverage: 3,
+        ratings: { 1: 1, 2: 0, 3: 0, 4: 0, 5: 1 },
+        overall: { count: 3, average: 3 },
+      });
+      expect(google.countries).toEqual([{ country: 'CD', value: 7 }, { country: 'FR', value: 3 }]);
+      expect(google.dataThrough).toBe('2026-01-08');
+      expect(google.lastImport.reports).toEqual(new Date('2026-01-07T06:00:00Z'));
+      expect(metric(apple, 'apple.deletions').current).toBe(5);
+      expect(metric(apple, 'apple.impressions').current).toBe(1000);
+      expect(apple.rates[0]).toMatchObject({ current: 3, previous: null });
+      expect(apple.reviews).toMatchObject({ count: 1, average: 4, ratings: { 4: 1 } });
+      expect(result.registrations).toEqual({ current: 2, previous: 1 });
     });
     it('migration up/down/up leaves existing business data untouched', async () => {
       const runner = db.createQueryRunner();

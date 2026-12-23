@@ -3,7 +3,6 @@ import { validateSync } from 'class-validator';
 import { loadPaymentContext, PaymentContextDto } from './payment-context';
 
 const id = '00000000-0000-4000-8000-000000000001';
-const at = '2026-09-23T09:00:00.000000';
 function fixture() {
   const query = {
     where: jest.fn().mockReturnThis(), andWhere: jest.fn().mockReturnThis(), clone: jest.fn().mockReturnThis(),
@@ -27,24 +26,22 @@ describe('targeted payment reads', () => {
     expect(f.query.getCount).not.toHaveBeenCalled();
   });
 
-  it('searches past declined attempts in bounded pages, preserving a valid older pending subscription', async () => {
+  it('keeps the latest pending subscription even with ambiguous operator text', async () => {
     const f = fixture();
-    const declined = { id, orderNumber: 'order', providerMessage: 'Transaction échouée', providerStatusCode: null };
-    const valid = { ...declined, providerMessage: 'En attente de confirmation' };
-    f.query.getRawAndEntities.mockResolvedValueOnce({ entities: Array(26).fill(declined),
-      raw: Array(26).fill({ cursorTime: at }) }).mockResolvedValueOnce({ entities: [valid], raw: [{ cursorTime: at }] });
+    const valid = { id, orderNumber: 'order', providerMessage: 'Transaction échouée', providerStatusCode: '4' };
+    f.query.getMany.mockResolvedValue([valid]);
     const now = Date.parse('2026-09-23T09:00:00Z');
     expect(await loadPaymentContext(f.repository, 'account', { kind: 'subscription' }, now)).toEqual([valid]);
     expect(f.query.where).toHaveBeenCalledWith('entry.userId = :userId', { userId: 'account' });
     expect(f.query.andWhere).toHaveBeenCalledWith('entry.createdAt >= :since', { since: new Date(now - 30 * 60_000) });
     expect(f.query.andWhere).toHaveBeenCalledWith('entry.status IN (:...statuses)', { statuses: ['pending', 'initiated'] });
-    expect(f.query.take).toHaveBeenCalledWith(26);
-    expect(f.query.getRawAndEntities).toHaveBeenCalledTimes(2);
+    expect(f.query.take).toHaveBeenCalledWith(1);
+    expect(f.query.getMany).toHaveBeenCalledTimes(1);
   });
 
   it('returns empty if no relevant payment exists, and propagates a database failure', async () => {
     const f = fixture();
-    f.query.getRawAndEntities.mockResolvedValue({ entities: [], raw: [] });
+    f.query.getMany.mockResolvedValue([]);
     expect(await loadPaymentContext(f.repository, 'account', { kind: 'subscription' })).toEqual([]);
     f.query.getMany.mockRejectedValue(new Error('unavailable'));
     await expect(loadPaymentContext(f.repository, 'account', { kind: 'booking', bookingId: id })).rejects.toThrow('unavailable');

@@ -17,6 +17,7 @@ import {
   MobishastraMarketingTransport,
 } from './mobishastra-marketing.transport';
 import { HttpService } from '@nestjs/axios';
+import type { AxiosRequestConfig } from 'axios';
 import { of, throwError } from 'rxjs';
 import { safeRequestError, safeRequestPath } from '../common/safe-request-log';
 
@@ -207,7 +208,7 @@ describe('Mobishastra marketing result and confidentiality', () => {
         MOBISHASTRA_PROXY_URL: '',
         MOBISHASTRA_PROXY_REQUIRED: 'false',
       });
-      const http = { get: jest.fn(() => of({ status: 200, data: '000' })) };
+      const http = { get: jest.fn((_url: string, _options: AxiosRequestConfig) => of({ status: 200, data: '000' })) };
       const transport = new MobishastraMarketingTransport(
         c,
         http as unknown as HttpService,
@@ -266,7 +267,7 @@ describe('Mobishastra marketing result and confidentiality', () => {
   });
   it('bounds requests and does not retry or leak an ambiguous error', async () => {
     const http = {
-      get: jest.fn(() =>
+      get: jest.fn((_url: string, _options: AxiosRequestConfig) =>
         throwError(() => new Error('synthetic-secret +243900000001 message')),
       ),
     };
@@ -282,7 +283,14 @@ describe('Mobishastra marketing result and confidentiality', () => {
       expect(http.get).toHaveBeenCalledTimes(1);
       expect(http.get.mock.calls[0][1]).toMatchObject({
         maxRedirects: 0,
-        proxy: false,
+        proxy: undefined,
+        httpsAgent: expect.objectContaining({
+          options: expect.objectContaining({
+            proxyEnv: { https_proxy: 'http://127.0.0.1:13128' },
+            lookup: expect.any(Function),
+            rejectUnauthorized: true,
+          }),
+        }),
         timeout: 10000,
       });
     } finally {

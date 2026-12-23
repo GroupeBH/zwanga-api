@@ -73,3 +73,4 @@ infra-aws/environments/*/**/__pycache__/
 
 # Local renderings and temporary validation artifacts
 /tmp/
+*.pem

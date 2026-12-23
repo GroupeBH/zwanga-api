@@ -3,7 +3,7 @@ import type { EntityManager } from 'typeorm';
 import { User, UserRole, UserStatus } from './entities/user.entity';
 import { KycDocument, KycStatus } from './entities/kyc-document.entity';
 import { Vehicle } from '../vehicles/entities/vehicle.entity';
-import { isAdminRole } from './user-role.policy';
+import { isBackOfficeRole } from './user-role.policy';
 import { LATEST_IDENTITY_ORDER } from './profile-state';
 
 export async function driverRequirements(manager: EntityManager, userId: string) {
@@ -38,7 +38,7 @@ export async function activateRequestedDriver(
   const users = manager.getRepository(User);
   const user = await users.findOne({ where: { id: userId }, lock: { mode: 'pessimistic_write' } });
   if (!user) throw new NotFoundException('Utilisateur introuvable');
-  if (isAdminRole(user.role) || !user.isActive || user.status === UserStatus.SUSPENDED || user.status === UserStatus.INACTIVE) {
+  if (isBackOfficeRole(user.role) || !user.isActive || user.status === UserStatus.SUSPENDED || user.status === UserStatus.INACTIVE) {
     if (options.request) throw new ForbiddenException('Ce compte ne peut pas activer le profil conducteur.');
     return user;
   }

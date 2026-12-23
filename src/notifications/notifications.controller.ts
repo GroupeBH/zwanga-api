@@ -5,7 +5,6 @@ import {
   Body,
   Request,
   Query,
-  ParseIntPipe,
   Post,
   HttpCode,
   Header,
@@ -17,7 +16,7 @@ import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@ne
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { UseGuards } from '@nestjs/common';
 import { NotificationService } from './notifications.service';
-import { MarkNotificationsAsReadDto } from './dto/notification.dto';
+import { MarkNotificationsAsReadDto, NotificationInboxQueryDto } from './dto/notification.dto';
 
 @ApiTags('Notifications')
 @Controller('notifications')
@@ -58,15 +57,9 @@ export class NotificationsController {
   @ApiResponse({ status: 200, description: 'Liste des notifications' })
   async findAll(
     @Request() req,
-    @Query('limit') limit?: number,
-    @Query('offset') offset?: number,
-    @Query('scope') scope?: string,
+    @Query() query: NotificationInboxQueryDto,
   ) {
-    return this.notificationService.findAllByUser(req.user.userId, {
-      limit: limit ? parseInt(String(limit)) : undefined,
-      offset: offset ? parseInt(String(offset)) : undefined,
-      scope: scope === 'critical' ? 'critical' : 'all',
-    });
+    return this.notificationService.findAllByUser(req.user.userId, query);
   }
 
   @Put('mark-as-read')

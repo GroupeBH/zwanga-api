@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { HttpModule } from '@nestjs/axios';
+import { FinanceOtpModule } from '../otp/finance-otp.module';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { PaymentTransaction } from './entities/payment-transaction.entity';
 import { PayoutRetry } from './entities/payout-retry.entity';
@@ -12,10 +13,12 @@ import { PaymentsService } from './payments.service';
 import { PawaPayOperationsController } from './pawapay-operations.controller';
 import { PawaPayOperationsService } from './pawapay-operations.service';
 import { PaymentReconciliationService } from './payment-reconciliation.service';
+import { PaymentReviewRepository } from './payment-review.repository';
 
 @Module({
   imports: [
     HttpModule,
+    FinanceOtpModule,
     TypeOrmModule.forFeature([PaymentTransaction, PawaPayRefund, PayoutRetry]),
   ],
   controllers: [PaymentsController, PawaPayOperationsController],
@@ -26,7 +29,8 @@ import { PaymentReconciliationService } from './payment-reconciliation.service';
     PawaPayOperationsService,
     PaymentSettlementRegistry,
     PaymentReconciliationService,
+    PaymentReviewRepository,
   ],
-  exports: [PaymentsService],
+  exports: [PaymentsService, PaymentReviewRepository],
 })
 export class PaymentsModule {}

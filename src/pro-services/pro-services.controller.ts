@@ -31,6 +31,9 @@ import { ProServiceStore } from './pro-service.store';
 import { ProServiceWorkflow } from './pro-service.workflow';
 import { ProServiceFinance } from './pro-service.finance';
 import { ProServiceConfiguration } from './pro-service.configuration';
+import { UpdateDocumentPacksDto } from './document-pack.dto';
+import { DocumentPricesQueryDto, EstimateDocumentsDto } from './document-pricing.dto';
+import { PreviewDocumentContractDto, VerifyDocumentSignaturesDto } from './document-contract.dto';
 
 @Controller('pro-services')
 @SensitiveThrottle(30, 60000)
@@ -45,6 +48,37 @@ export class ProServicesController {
   @Public()
   catalogue() {
     return this.store.catalogue();
+  }
+  @Get('document-packs')
+  @Public()
+  documentPacks() { return this.store.documentPacks(); }
+
+  @Get('document-prices')
+  @Public()
+  documentPrices(@Query() query: DocumentPricesQueryDto) { return this.store.documentPrices(query.vehicleType); }
+
+  // Read-only simulation: no application, contract or payment is created.
+  @Post('document-estimate')
+  @Public()
+  documentEstimate(@Body() dto: EstimateDocumentsDto) { return this.store.documentEstimate(dto.documents, dto.vehicleType); }
+
+  @Get('admin/document-packs')
+  @Auth()
+  @Roles(UserRole.ADMIN)
+  adminDocumentPacks() { return this.store.documentPacks(true); }
+
+  @Post('admin/document-packs/preview')
+  @Auth()
+  @Roles(UserRole.SUPER_ADMIN)
+  previewDocumentPacks(@Body() dto: UpdateDocumentPacksDto) {
+    return this.configuration.previewDocumentPacks(dto);
+  }
+
+  @Put('admin/document-packs')
+  @Auth()
+  @Roles(UserRole.SUPER_ADMIN)
+  configureDocumentPacks(@Request() req, @Body() dto: UpdateDocumentPacksDto) {
+    return this.configuration.updateDocumentPacks(req.user.userId, dto);
   }
   @Post('public-applications')
   @Public()
@@ -78,6 +112,17 @@ export class ProServicesController {
   @Auth()
   detail(@Request() req, @Param('id', ParseUUIDPipe) id: string) {
     return this.store.detail(id, req.user.userId);
+  }
+  @Post('mine/:id/contract-preview')
+  @Auth()
+  preview(@Request() req, @Param('id', ParseUUIDPipe) id: string, @Body() dto: PreviewDocumentContractDto) {
+    return this.workflow.preview(id, req.user.userId, dto);
+  }
+  @Post('admin/cases/:id/verify-signatures')
+  @Auth()
+  @Roles(UserRole.ADMIN)
+  verifySignatures(@Request() req, @Param('id', ParseUUIDPipe) id: string, @Body() dto: VerifyDocumentSignaturesDto) {
+    return this.workflow.verifySignatures(id, req.user.userId, dto);
   }
   @Post('mine/:id/accept')
   @Auth()

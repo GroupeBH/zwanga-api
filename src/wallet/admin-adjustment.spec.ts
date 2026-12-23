@@ -2,7 +2,7 @@ import { ForbiddenException } from '@nestjs/common';
 import { WalletService } from './wallet.service';
 import { WalletAccount } from './entities/wallet-account.entity';
 import { WalletLedgerEntry } from './entities/wallet-ledger-entry.entity';
-import { User, UserRole } from '../users/entities/user.entity';
+import { User, UserRole, UserStatus } from '../users/entities/user.entity';
 
 describe('Admin wallet adjustment safeguards', () => {
   const reason = 'Correction justifiée par le support';
@@ -25,6 +25,7 @@ describe('Admin wallet adjustment safeguards', () => {
       findOne: jest.fn(async ({ where }) => ({
         id: where.id,
         role: where.id === 'admin' ? UserRole.SUPER_ADMIN : UserRole.PASSENGER,
+        isActive: true, status: UserStatus.ACTIVE, passwordChangeRequired: false,
       })),
     };
     const manager = {
@@ -49,6 +50,13 @@ describe('Admin wallet adjustment safeguards', () => {
     );
     return { service, account, entry, users, manager, source };
   }
+  it.each([25, -25])('rejects self-adjustment before moving funds (%i)', async amount => {
+    const f = fixture();
+    await expect(f.service.applyAdminAdjustment('admin', 'ADMIN', amount, reason, requestId))
+      .rejects.toBeInstanceOf(ForbiddenException);
+    expect(f.source.transaction).not.toHaveBeenCalled();
+  });
+
   it('creates an empty wallet for a first promotional credit and locks its owner first', async () => {
     const f = fixture(null);
     const result = await f.service.applyAdminAdjustment(
@@ -152,6 +160,17 @@ describe('Admin wallet adjustment safeguards', () => {
     await expect(
       f.service.applyAdminAdjustment('user', 'user', 25, reason, requestId),
     ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(f.source.transaction).not.toHaveBeenCalled();
+  });
+  it.each([
+    { role: UserRole.ADMIN }, { isActive: false },
+    { status: UserStatus.SUSPENDED }, { passwordChangeRequired: true },
+  ])('rejects a stale or insufficient finance identity %j', async (patch) => {
+    const f = fixture();
+    f.users.findOne.mockResolvedValueOnce({ id: 'admin', role: UserRole.SUPER_ADMIN,
+      status: UserStatus.ACTIVE, isActive: true, passwordChangeRequired: false, ...patch });
+    await expect(f.service.applyAdminAdjustment('admin', 'user', 25, reason, requestId))
+      .rejects.toBeInstanceOf(ForbiddenException);
     expect(f.source.transaction).not.toHaveBeenCalled();
   });
 });

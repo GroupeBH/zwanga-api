@@ -102,7 +102,7 @@ const pgBin = process.env.PAYOUT_TEST_POSTGRES_BIN;
       // Queries load the current PaymentTransaction entity, including the nullable
       // top-up quote added by TokenValue25Cdf (unused and null for driver payouts).
       await source.query(`CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-      CREATE TABLE users (id uuid PRIMARY KEY);
+      CREATE TABLE users (id uuid PRIMARY KEY, role text DEFAULT 'driver', status text DEFAULT 'active', "isActive" boolean DEFAULT true, "passwordChangeRequired" boolean DEFAULT false);
       CREATE TABLE payment_transactions (
         id uuid PRIMARY KEY DEFAULT uuid_generate_v4(), "userId" uuid, purpose varchar(80),
         "relatedEntityType" varchar(80), "relatedEntityId" varchar(80), provider varchar(20), method varchar(20),
@@ -130,7 +130,8 @@ const pgBin = process.env.PAYOUT_TEST_POSTGRES_BIN;
       await migration.up(runner);
       await runner.release();
       await source.transaction(manager => new PayoutRetries1780000105000().up(manager.queryRunner!));
-      await source.query('INSERT INTO users VALUES ($1),($2)', [driver, admin]);
+      await source.query('INSERT INTO users(id) VALUES ($1),($2)', [driver, admin]);
+      await source.query("UPDATE users SET role='super_admin' WHERE id=$1", [admin]);
       const payments: any = {
         findLatestTransactionForRelatedEntity: async (_type, id, userId) =>
           source

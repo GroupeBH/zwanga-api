@@ -1,3 +1,4 @@
+import type { DocumentPackEstimate, DocumentPackSelection } from './document-pack.types';
 export const SERVICE_CODES = [
   'documents',
   'vehicles',
@@ -30,8 +31,16 @@ export const DOCUMENT_OPTIONS = [
   ['controle-technique', 'Contrôle technique'],
   ['autorisation-transport', 'Autorisation de transport'],
   ['assurance-auto', 'Assurance automobile'],
+  ['fiche-enregistrement', 'Fiche d’enregistrement'],
+  ['taxe-stationnement', 'Taxe de stationnement'],
 ] as const;
 export interface ServiceApplication {
+  /** Server-created linkage; never accepted from application DTOs. */
+  relatedDocumentCaseId?: string;
+  documentVehicleType?: DocumentPackSelection['code'];
+  documentPack?: DocumentPackSelection;
+  /** Server snapshot only; never accepted from an application DTO. */
+  documentPackEstimate?: DocumentPackEstimate;
   fullName: string;
   phone: string;
   vehicleDescription: string;
@@ -40,6 +49,7 @@ export interface ServiceApplication {
   description: string;
 }
 export interface ServiceTerms {
+  documentContract?: import('./document-contract.dto').DocumentContractConfigDto;
   version: string;
   text: string;
   validationReference: string;
@@ -48,6 +58,11 @@ export interface ServiceTerms {
   validatedAt: string;
 }
 export interface ServiceQuote {
+  intake?: { signedName: string; mention: string; signedAt: string; receipt: string; appointment?: import('./document-intake').Appointment };
+  contractOffer?: import('./document-contract.dto').DocumentContractOfferDto;
+  contract?: import('./document-contract').DocumentContract;
+  costBreakdown?: { documents: { code: string; amountMinor: number }[]; feesMinor: number };
+  repaymentInstructions?: string;
   version: number;
   currency: 'CDF' | 'USD';
   totalMinor: number;

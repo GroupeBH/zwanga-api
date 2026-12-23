@@ -1,3 +1,4 @@
+import { DriverApproachDispatch1780000153000 } from '../../database/migrations/1780000153000-DriverApproachDispatch';
 import { RequestResponsePhases1780000098000 } from '../../database/migrations/1780000098000-RequestResponsePhases';
 import { ReceiptResponseWindow1780000110000 } from '../../database/migrations/1780000110000-ReceiptResponseWindow';
 import { driverSchedulePostgresTests } from '../../../test/driver-schedule-postgres';
@@ -13,6 +14,13 @@ import { SequentialRequestQueue1780000097000 } from '../../database/migrations/1
 import { findDriverChoices, validateTargetDriver } from '../driver-choices';
 import { assertRequestDriverProximity } from '../request-proximity';
 import { sequentialCandidates, lockNextQueuedCandidate } from './sequential-candidates';
+import { Booking, BookingStatus } from '../../bookings/entities/booking.entity';
+import { BookingResponseInterceptor } from '../../bookings/booking-response.interceptor';
+import { readPassengerTrackingBooking } from '../../tracking/read-tracking-location';
+import { GuestBookings1780000176000 } from '../../database/migrations/1780000176000-GuestBookings';
+import { GuestTripRequests1780000175000 } from '../../database/migrations/1780000175000-GuestTripRequests';
+import { PICKUP_SUMMARY_SQL } from '../request-pickup-summary';
+import { guestRecord, assertGuestIdentity } from '../guest-passenger';
 import { Trip, TripStatus } from '../../trips/entities/trip.entity';
 import { requestSearchMap } from '../request-search-map';
 import { TargetTripRequestDriver1780000096000 } from '../../database/migrations/1780000096000-TargetTripRequestDriver';
@@ -53,6 +61,7 @@ import { Vehicle, VehicleType } from '../../vehicles/entities/vehicle.entity';
 import { TripRequest, TripRequestStatus } from '../entities/trip-request.entity';
 import { DriverOffer } from '../entities/driver-offer.entity';
 import { TripRequestsService } from '../trip-requests.service';
+import { TripRequestsController } from '../trip-requests.controller';
 import { boundedInteger, dispatchOfferIsActionable } from './dispatch-policy';
 import { NotificationService } from '../../notifications/notifications.service';
 import { Notification } from '../../notifications/entities/notification.entity';
@@ -131,6 +140,7 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
     try {
       await new TargetTripRequestDriver1780000096000().up(runner);
       await new AddDriverDispatch1780000048000().up(runner);
+      await new DriverApproachDispatch1780000153000().up(runner);
       await new BroadcastDriverRequests1780000074000().up(runner);
       await new RetainDriverLastLocation1780000076000().up(runner);
       await new NearbyRequestRingingCooldown1780000087000().up(runner);
@@ -381,6 +391,139 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
   homeDiscoveryPostgresTests(() => ({ source, driver, request, browsing }));
   counterOfferPostgresTests(() => ({ source, driver, request, editor }));
 
+  it('guest ride keeps the payer, restricts the contact to the assigned driver and ignores organizer GPS', async () => {
+    const owner = await passenger(), chosen = await driver(), edits = editor();
+    (edits.findOne as jest.Mock).mockRestore();
+    (edits as any).driverDispatch = service;
+    const guestPassenger = { name: 'Invité Test', phone: '081 000 0000', consent: true as const };
+    await expect(edits.create(owner.id, { guestPassenger } as any)).rejects.toMatchObject({ status: 503 });
+    (edits as any).guestConfig = { get: (name: string) => name === 'GUEST_RIDES_ENABLED' ? 'true' : undefined };
+    const created = await edits.create(owner.id, { targetDriverId: chosen.user.id, immediateDispatch: true,
+      departureLocation: 'Départ test', arrivalLocation: 'Arrivée test', departureCoordinates: [15.31, -4.3],
+      arrivalCoordinates: [15.32, -4.3], departureDateMin: new Date(Date.now() + 60_000).toISOString(),
+      departureDateMax: new Date(Date.now() + 600_000).toISOString(), vehicleType: VehicleType.CAR,
+      guestPassenger, maxPricePerSeat: 2500 });
+    const contact = { name: guestPassenger.name, phone: '+243810000000' };
+    expect(created.guestPassenger).toEqual(contact);
+    expect(created.passenger.id).toBe(owner.id);
+    expect(created.isGuestRide).toBe(true);
+    expect((await source.getRepository(TripRequest).findOneByOrFail({ id: created.id })).guestPassenger).toBeUndefined();
+    await waitForDispatchCycles();
+    const before = await edits.findOne(created.id, chosen.user.id);
+    expect(before.isGuestRide).toBe(true);
+    expect(JSON.stringify(before)).not.toContain(contact.phone);
+    expect(JSON.stringify(before)).not.toContain(contact.name);
+    const [invitation] = await offers(created.id);
+    await service.respond(chosen.user.id, invitation.id, 'accept');
+    expect((await edits.findOne(created.id, chosen.user.id)).guestPassenger).toEqual(contact);
+    const trip = await source.getRepository(Trip).save({ driverId: chosen.user.id, vehicleId: chosen.vehicle.id,
+      tripRequestId: created.id, status: TripStatus.PENDING, departureDate: new Date(Date.now() + 60000),
+      departureLocation: 'Départ', arrivalLocation: 'Arrivée', totalSeats: 3, availableSeats: 1, pricePerSeat: 2500 });
+    await source.getRepository(TripRequest).update(created.id, { tripId: trip.id });
+    const repo = source.getRepository(Booking);
+    const booking = await repo.save({ passengerId: owner.id, tripId: trip.id, numberOfSeats: 1, isGuestRide: true, status: BookingStatus.ACCEPTED });
+    const other = await repo.save({ passengerId: (await passenger()).id, tripId: trip.id, numberOfSeats: 1, status: BookingStatus.ACCEPTED });
+    const response = new BookingResponseInterceptor(repo);
+    const [pickup] = await source.query(PICKUP_SUMMARY_SQL, [created.id, chosen.user.id]);
+    expect(pickup).toMatchObject({ passengerName: 'Passager invité', passengerPositionAt: null });
+    const page = await response.present([booking, other], chosen.user.id) as any[];
+    expect(page[0].guestPassenger).toEqual(contact);
+    expect(page[1].guestPassenger).toBeUndefined();
+    expect((await edits.findOne(created.id, chosen.user.id)).guestPassenger).toEqual(contact);
+    expect(await readPassengerTrackingBooking(repo, booking.id, owner.id)).toBeNull();
+    expect(await readPassengerTrackingBooking(repo, other.id, other.passengerId)).toBeTruthy();
+    await repo.update(booking.id, { droppedOff: true });
+    expect((await response.present(booking, chosen.user.id) as any).guestPassenger).toBeUndefined();
+    expect((await edits.findOne(created.id, chosen.user.id)).guestPassenger).toBeUndefined();
+  }, 20000);
+
+  it('guest ride on a published trip keeps contacts scoped through acceptance, pickup and dropoff', async () => {
+    const owner = await passenger(), chosen = await driver(), otherOwner = await passenger();
+    const trip = await source.getRepository(Trip).save({ driverId: chosen.user.id, vehicleId: chosen.vehicle.id,
+      status: TripStatus.PENDING, departureDate: new Date(Date.now() + 60000),
+      departureLocation: 'Départ', arrivalLocation: 'Arrivée', totalSeats: 3, availableSeats: 2, pricePerSeat: 2500 });
+    const repo = source.getRepository(Booking);
+    const personal = await repo.save({ passengerId: otherOwner.id, tripId: trip.id, numberOfSeats: 1, status: BookingStatus.ACCEPTED });
+    await source.transaction(async manager => {
+      const migration = new GuestBookings1780000176000();
+      await migration.down(manager.queryRunner!);
+      await migration.up(manager.queryRunner!);
+      expect((await manager.findOneByOrFail(Booking, { id: personal.id })).isGuestRide).toBe(false);
+    });
+    const guest = { name: 'Test Invité', phone: '+243810000000' };
+    const booking = await repo.save({ passengerId: owner.id, tripId: trip.id, numberOfSeats: 1, status: BookingStatus.PENDING,
+      isGuestRide: true, guestPassenger: guestRecord({ ...guest, consent: true }) });
+    expect((await repo.findOneByOrFail({ id: booking.id })).guestPassenger).toBeUndefined();
+    const response = new BookingResponseInterceptor(repo);
+    const present = (id: string) => response.present(booking, id) as Promise<any>;
+    expect((await present(owner.id)).guestPassenger).toEqual(guest);
+    expect(await present(chosen.user.id)).toMatchObject({ isGuestRide: true });
+    expect((await present(chosen.user.id)).guestPassenger).toBeUndefined();
+    await expect(present(otherOwner.id)).rejects.toThrow();
+    await repo.update(booking.id, { status: BookingStatus.ACCEPTED });
+    const page = await response.present([booking, personal], chosen.user.id) as any[];
+    expect(page[0].guestPassenger).toEqual(guest);
+    expect(page[1].guestPassenger).toBeUndefined();
+    expect(await readPassengerTrackingBooking(repo, booking.id, owner.id)).toBeNull();
+    expect(await readPassengerTrackingBooking(repo, personal.id, otherOwner.id)).toBeTruthy();
+    await source.getRepository(Trip).update(trip.id, { status: TripStatus.ACTIVE,
+      currentLocation: { type: 'Point', coordinates: [15.31, -4.3] }, lastLocationUpdateAt: new Date() });
+    await repo.update(booking.id, { pickedUp: true });
+    const live = await response.present({ ...booking, trip }, owner.id) as any;
+    expect(live.trip.currentLocation.coordinates).toEqual([15.31, -4.3]);
+    await repo.update(booking.id, { droppedOff: true });
+    expect((await present(chosen.user.id)).guestPassenger).toBeUndefined();
+    expect((await response.present({ ...booking, trip }, owner.id) as any).trip.currentLocation).toBeNull();
+  }, 20000);
+
+  it('guest ride migration preserves existing requests and can be replayed', async () => {
+    const r = await request(false), migration = new GuestTripRequests1780000175000();
+    await source.transaction(async manager => {
+      const runner = manager.queryRunner!;
+      await migration.down(runner);
+      await migration.up(runner);
+      await migration.up(runner);
+      expect((await manager.findOneByOrFail(TripRequest, { id: r.id })).isGuestRide).toBe(false);
+    });
+  });
+
+  it('guest ride rejects incomplete contact, absent consent, recovery and KYC-only rides', () => {
+    const guest = { name: 'Jean Test', phone: '+243810000000', consent: true as const };
+    expect(guestRecord(undefined)).toBeNull();
+    expect(() => guestRecord({ ...guest, name: '   ' })).toThrow();
+    expect(() => guestRecord({ ...guest, phone: '123' })).toThrow();
+    expect(() => guestRecord({ ...guest, consent: false as never })).toThrow();
+    expect(() => guestRecord(guest, randomUUID())).toThrow();
+    expect(() => assertGuestIdentity({ isGuestRide: true }, true)).toThrow();
+    expect(() => assertGuestIdentity({ isGuestRide: false }, true)).not.toThrow();
+  });
+
+  it('previews only the viewing driver’s schedule on detail and rechecks it after rescheduling or cancellation', async () => {
+    const d = await driver(), other = await driver(), r = await request(false), reads = browsing();
+    const trip = await source.getRepository(Trip).save({
+      driverId: d.user.id, vehicleId: d.vehicle.id, status: TripStatus.PENDING,
+      departureDate: r.departureDateMin, departureLocation: 'Départ prévu', arrivalLocation: 'Arrivée prévue',
+      totalSeats: 4, availableSeats: 4, pricePerSeat: 1000,
+    });
+    const controller = new TripRequestsController(reads);
+    const detail = (viewer: string) => controller.findOne(r.id, { user: { userId: viewer } });
+    expect((await detail(d.user.id)).driverScheduleConflict).toEqual({
+      kind: 'trip', id: trip.id, driverId: d.user.id, departure: trip.departureLocation,
+      arrival: trip.arrivalLocation, departureDate: trip.departureDate.toISOString(), status: 'upcoming',
+    });
+    expect((await detail(r.passengerId)).driverScheduleConflict).toBeUndefined();
+    expect((await detail(other.user.id)).driverScheduleConflict).toBeUndefined();
+    expect((await reads.findOne(r.id, d.user.id)).driverScheduleConflict).toBeUndefined();
+    await source.getRepository(Trip).update(trip.id, { departureDate: new Date(Date.now() + 86400000) });
+    expect((await detail(d.user.id)).driverScheduleConflict).toBeUndefined();
+    await source.getRepository(Trip).update(trip.id, { departureDate: r.departureDateMin });
+    expect((await detail(d.user.id)).driverScheduleConflict?.id).toBe(trip.id);
+    await source.getRepository(Trip).update(trip.id, { status: TripStatus.CANCELLED });
+    expect((await detail(d.user.id)).driverScheduleConflict).toBeUndefined();
+    expect(await source.getRepository(TripRequest).findOneByOrFail({ id: r.id }))
+      .toMatchObject({ status: TripRequestStatus.PENDING, selectedDriverId: null });
+  });
+
   it('hides Kinshasa requests from Kisangani across legacy lists, pages, detail, contact and direct acceptance', async () => {
     const d = await driver(), r = await request(false), edits = browsing();
     await source.getRepository(TripRequest).update(r.id, { createdAt: new Date('2026-01-01T00:00:00Z') });
@@ -475,25 +618,55 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
   });
 
 
-  it('request map shows each last-known position, including older ones, without exposing account identifiers', async () => {
+  it('request map shows only live positions without exposing account identifiers', async () => {
     const first = await driver(15.311), second = await driver(15.3115), far = await driver(15.8), stale = await driver(15.32);
     const r = await request(false);
     await source.query(`UPDATE driver_dispatch_presence SET "updatedAt" = now() - interval '11 minutes' WHERE "driverId" = $1`, [stale.user.id]);
     const map = await requestSearchMap(source.manager, r.passengerId, r.id);
-    expect(map.total).toBe(3); expect(map.groups).toHaveLength(1);
+    expect(map.total).toBe(2); expect(map.groups).toHaveLength(1);
     expect(map.groups[0]).toEqual({ id: '-4.3:15.31', latitude: -4.3, longitude: 15.31, count: 2 });
-    expect(map.vehicles.map(v => v.longitude)).toEqual([15.311, 15.3115, 15.32]);
-    expect(new Set(map.vehicles.map(v => v.id)).size).toBe(3);
+    expect(map.vehicles.map(v => v.longitude)).toEqual([15.31, 15.31]);
+    expect(new Set(map.vehicles.map(v => v.id)).size).toBe(2);
     expect(map.vehicles.every(v => v.latitude === -4.3 && v.vehicleType === 'car')).toBe(true);
-    expect(Date.now() - Date.parse(map.vehicles[2].positionUpdatedAt)).toBeGreaterThanOrEqual(11 * 60000);
+    expect(map.vehicles.every(v => Date.now() - Date.parse(v.positionUpdatedAt) < 60_000)).toBe(true);
     expect(JSON.stringify(map)).not.toContain(first.vehicle.id);
     expect(JSON.stringify(map)).not.toContain(first.user.id);
     expect(JSON.stringify(map)).not.toContain(second.user.id);
     await expect(requestSearchMap(source.manager, far.user.id, r.id)).rejects.toThrow('Commande introuvable');
     await declineRequestForDriver(source.manager, first.user.id, r.id);
-    expect((await requestSearchMap(source.manager, r.passengerId, r.id)).total).toBe(2);
+    expect((await requestSearchMap(source.manager, r.passengerId, r.id)).total).toBe(1);
     await source.getRepository(TripRequest).update(r.id, { status: TripRequestStatus.CANCELLED });
     expect(await requestSearchMap(source.manager, r.passengerId, r.id)).toMatchObject({ searching: false, total: 0, groups: [], vehicles: [] });
+  });
+
+  it('online activation requires a fresh fix, moves the same vehicle, and going offline withdraws a ringing invitation', async () => {
+    const d = await driver();
+    const id = d.user.id;
+    const r = await request(true);
+    const map = () => requestSearchMap(source.manager, r.passengerId, r.id);
+    const fix = (longitude: number, age = 0) => ({ longitude, latitude: -4.3, accuracy: 10,
+      recordedAt: new Date(Date.now() - age).toISOString() });
+    await service.setPresence(id, { available: false });
+    expect(await service.status(id)).toMatchObject({ driverOnline: false, available: false });
+    await expect(service.recordPosition(id, fix(15.31, 30000), true)).rejects.toThrow();
+    await expect(service.recordPosition(id, { ...fix(15.31), accuracy: 150 }, true)).rejects.toThrow();
+    expect((await map()).total).toBe(0);
+    expect(await service.recordPosition(id, fix(15.311), true)).toMatchObject({ driverOnline: true });
+    const first = (await map()).vehicles[0];
+    await expect(service.recordPosition(id, fix(15.312, 31000), false, true)).rejects.toThrow();
+    await service.recordPosition(id, fix(15.312), false, true);
+    expect((await map()).vehicles).toMatchObject([{ id: first.id, longitude: 15.31 }]);
+    await service.tick();
+    expect(await offers(r.id)).toMatchObject([{ status: 'pending' }]);
+    await service.setPresence(id, { available: false });
+    expect(await offers(r.id)).toMatchObject([{ status: 'cancelled' }]);
+    expect(await service.recordPosition(id, fix(15.313))).toMatchObject({ driverOnline: false, pendingOfferId: null });
+    expect((await map()).total).toBe(0);
+    const [row] = await source.query('SELECT ST_X(position::geometry) AS longitude FROM driver_dispatch_presence WHERE "driverId"=$1', [id]);
+    expect(row.longitude).toBe(15.312);
+    await source.query('DELETE FROM driver_dispatch_presence WHERE "driverId"=$1', [id]);
+    expect(await service.recordPosition(id, fix(15.314), false, true)).toMatchObject({ driverOnline: false });
+    expect((await map()).total).toBe(0);
   });
 
   it('request map preserves targeted audiences and never counts the passenger-driver as a nearby driver', async () => {
@@ -573,6 +746,21 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
     await expect(shared.context(other.user.id, r.id)).rejects.toMatchObject({ status: 404 });
   });
 
+  it('hides even an expired invitation after a subsequent explicit request refusal', async () => {
+    const d = await driver(), r = await request(), reads = browsing();
+    await service.tick();
+    const [offer] = await offers(r.id);
+    await source.query(`UPDATE trip_request_dispatch_offers SET status='expired',
+      "expiresAt"=now() - interval '1 second' WHERE id=$1`, [offer.id]);
+    // The end of the ring alone does not constitute a refusal.
+    await expect(service.getOffer(d.user.id, offer.id)).resolves.toMatchObject({ actionable: false });
+    await expect(reads.findOne(r.id, d.user.id)).resolves.toMatchObject({ id: r.id });
+    await service.declineNearbyRequest(d.user.id, r.id);
+    await expect(reads.findOne(r.id, d.user.id)).rejects.toMatchObject({ status: 404 });
+    await expect(service.getOffer(d.user.id, offer.id)).rejects.toMatchObject({ status: 404 });
+    await expect(reads.findOne(r.id, r.passengerId)).resolves.toMatchObject({ id: r.id });
+  });
+
   it('never broadcasts a targeted refusal until its owner explicitly broadens the request', async () => {
     const chosen = await driver(), other = await driver(15.32), r = await request(), edits = editor();
     (edits as any).driverDispatch = service;
@@ -580,6 +768,8 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
     await service.tick();
     const [offer] = await offers(r.id);
     await service.respond(chosen.user.id, offer.id, 'decline');
+    await expect(service.getOffer(chosen.user.id, offer.id)).rejects.toMatchObject({ status: 404 });
+    await expect(browsing().findOne(r.id, chosen.user.id)).rejects.toMatchObject({ status: 404 });
     await service.tick();
     expect((await offers(r.id)).map(o => o.driverId)).toEqual([chosen.user.id]);
     await expect(edits.openToNearbyDrivers(other.user.id, r.id)).rejects.toMatchObject({ status: 404 });

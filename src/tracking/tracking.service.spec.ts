@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, GoneException, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
@@ -12,7 +12,7 @@ const makeRepository = () => ({
   exist: jest.fn(),
   findOne: jest.fn(),
   save: jest.fn(),
-  update: jest.fn(),
+  update: jest.fn().mockResolvedValue({ affected: 1 }),
 });
 
 describe('TrackingService', () => {
@@ -140,11 +140,52 @@ describe('TrackingService', () => {
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
+  const link = () => ({
+    id: 'share-id', trip, booking, tripId, bookingId, ownerId: passengerId,
+    expiresAt: new Date(Date.now() + 60000), revokedAt: null,
+  });
+
+  it.each([
+    { trip: { ...trip, status: TripStatus.COMPLETED } },
+    { trip: { ...trip, status: TripStatus.CANCELLED } },
+    { trip: { ...trip, status: TripStatus.EXPIRED } },
+    { booking: { ...booking, status: BookingStatus.CANCELLED } },
+    { booking: { ...booking, droppedOff: true } },
+    { booking: null, bookingId: null },
+    { revokedAt: new Date() },
+    { ownerId: driverId },
+  ])('denies an invalid share before returning location or identity %#', async (override) => {
+    tripShareLinkRepository.findOne.mockResolvedValue({ ...link(), ...override });
+    await expect(service.getPublicTripTracking('token')).rejects.toBeInstanceOf(GoneException);
+    expect(tripShareLinkRepository.update).not.toHaveBeenCalled();
+  });
+
+  it('revokes only the requested link owned by the caller and handles races', async () => {
+    await service.revokeTripShareLink(passengerId, tripId, 'share-id');
+    expect(tripShareLinkRepository.update).toHaveBeenCalledWith(
+      { id: 'share-id', tripId, ownerId: passengerId, revokedAt: expect.anything() },
+      { revokedAt: expect.any(Date) },
+    );
+    tripShareLinkRepository.update.mockResolvedValue({ affected: 0 });
+    await expect(service.revokeTripShareLink(driverId, tripId, 'share-id')).rejects.toBeInstanceOf(NotFoundException);
+    tripShareLinkRepository.findOne.mockResolvedValue(link());
+    await expect(service.getPublicTripTracking('token')).rejects.toBeInstanceOf(GoneException);
+  });
+
+  it('allows a driver share before departure without disclosing GPS', async () => {
+    tripShareLinkRepository.findOne.mockResolvedValue({
+      ...link(), booking: null, bookingId: null, ownerId: driverId,
+      trip: { ...trip, status: TripStatus.PENDING },
+    });
+    expect((await service.getPublicTripTracking('token')).trip.currentLocation).toBeNull();
+  });
+
   it('returns public tracking data for a valid token', async () => {
     const expiresAt = new Date(Date.now() + 60_000);
     tripShareLinkRepository.findOne.mockResolvedValue({
       id: 'share-id',
       token: 'public-token',
+      tripId, bookingId, ownerId: passengerId,
       recipientName: 'Aline',
       expiresAt,
       revokedAt: null,
@@ -162,7 +203,7 @@ describe('TrackingService', () => {
       latitude: -4.33,
       longitude: 15.3,
     });
-    expect(tripShareLinkRepository.update).toHaveBeenCalledWith('share-id', {
+    expect(tripShareLinkRepository.update).toHaveBeenCalledWith(expect.objectContaining({ id: 'share-id' }), {
       lastAccessedAt: expect.any(Date),
     });
   });

@@ -13,6 +13,7 @@ import { CreditSchedulesModule } from './schedules/credit-schedules.module';
 import { CreditReportingModule } from './reporting/credit-reporting.module';
 import { CommerceModule } from './commerce/commerce.module';
 import { CreditCollectionsModule } from './collections/credit-collections.module';
+import { CreditRefundsModule } from './refunds/credit-refunds.module';
 
 /** Composition only: business logic belongs to the imported domain modules. */
 @Module({
@@ -31,6 +32,7 @@ import { CreditCollectionsModule } from './collections/credit-collections.module
     CreditReportingModule,
     CommerceModule,
     CreditCollectionsModule,
+    CreditRefundsModule,
   ],
 })
 export class FinancingModule {}

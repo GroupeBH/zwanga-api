@@ -1,3 +1,4 @@
+import { GuestPassengerDto } from '../../trip-requests/guest-passenger';
 import { LocationHistorySampleDto } from '../../common/dto/location-history-sample.dto';
 import {
   IsArray, ArrayMaxSize,
@@ -9,7 +10,7 @@ import {
   IsEnum,
   Min,
   Max,
-  ValidateNested,
+  ValidateNested, ValidateIf, IsObject,
   IsBoolean,
   IsDateString,
 } from 'class-validator';
@@ -77,6 +78,11 @@ class PassengerOriginCoordinatesDto {
 }
 
 export class CreateBookingDto {
+  @ApiProperty({ required: false, type: GuestPassengerDto })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsObject() @ValidateNested() @Type(() => GuestPassengerDto)
+  guestPassenger?: GuestPassengerDto;
+
   @ApiProperty({ required: false, description: 'Proposition du passager par place en FC, soumise au conducteur' })
   @IsOptional()
   @IsInt()

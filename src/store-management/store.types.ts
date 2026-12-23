@@ -31,7 +31,7 @@ export interface StorePartition {
 }
 export interface StoreBatch {
   /** Keep successful sources while surfacing an incomplete import to operators. */
-  sourceError?: { code: string; retryable: boolean; retryAfterSeconds?: number };
+  sourceError?: { source?: string; code: string; retryable: boolean; retryAfterSeconds?: number };
   integrationCheck?: Record<string, { available: boolean; errorCode?: string }>;
   items?: StoreItem[];
   replaceKinds?: StoreKind[];

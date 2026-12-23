@@ -89,6 +89,20 @@ describe('KYC on recurring and private-to-public publication', () => {
   });
   afterEach(() => jest.useRealTimers());
 
+  it('advances through recurring templates in bounded batches', async () => {
+    const f = fixture();
+    const first = Array.from({ length: 100 }, (_, id) => ({ ...f.template, id: String(id) }));
+    f.templates.find.mockResolvedValueOnce(first).mockResolvedValueOnce([f.template]);
+    f.service.generateTripsForTemplate = jest.fn();
+    await f.service.generateRecurringTrips();
+    expect(f.templates.find).toHaveBeenCalledTimes(2);
+    expect(f.templates.find).toHaveBeenLastCalledWith(expect.objectContaining({
+      take: 100, order: { id: 'ASC' },
+      where: expect.objectContaining({ id: expect.objectContaining({ value: '99' }) }),
+    }));
+    expect(f.service.generateTripsForTemplate).toHaveBeenCalledTimes(101);
+  });
+
   it.each([null, KycStatus.PENDING, KycStatus.REJECTED])(
     'cron does not publish or advance its cursor with latest KYC %s',
     async (status) => {

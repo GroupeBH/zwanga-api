@@ -95,6 +95,8 @@ def api_environment(config, credentials, integrations, owner=False):
     role = "owner" if owner else "app"
     env = {
         "NODE_ENV": "production", "APP_ENV": "staging", "HOST": "0.0.0.0", "PORT": "5200",
+        # Only Caddy on the dedicated edge bridge may supply forwarded IPs.
+        "TRUSTED_PROXY_CIDRS": "172.30.77.2/32",
         "API_PREFIX": "api/v1", "TYPEORM_SYNCHRONIZE": "false", "LOG_LEVEL": "warn",
         "DATABASE_URL": f"postgresql://staging_{role}:{credentials[role]}@postgres:5432/zwanga_staging?sslmode=disable",
         "REDIS_URL": f"redis://:{credentials['redis']}@redis:6379", "REDIS_TLS": "false",
@@ -124,6 +126,7 @@ def configuration(config, credentials, integrations, release):
     # Explicit starts through systemd/SSM prevent an old API auto-restarting after
     # failed migrations. Docker itself is not the deployment state machine.
     api = {**common, "image": image, "mem_limit": "1536m", "ports": ["127.0.0.1:5200:5200"],
+           "networks": {"default": {}, "edge": {}},
            "environment": api_environment(config, credentials, integrations),
            "volumes": ["uploads:/app/uploads"],
            "depends_on": {"postgres": {"condition": "service_healthy"}, "redis": {"condition": "service_healthy"}}}
@@ -140,9 +143,12 @@ def configuration(config, credentials, integrations, release):
         "migrate": {**common, "image": image, "mem_limit": "1024m", "profiles": ["tools"],
             "environment": api_environment(config, credentials, integrations, owner=True)},
         "proxy": {**common, "image": "caddy:2.10.2-alpine", "mem_limit": "128m", "ports": ["80:80", "443:443"],
+            "networks": {"edge": {"ipv4_address": "172.30.77.2"}},
             "volumes": [f"{ROOT}/Caddyfile:/etc/caddy/Caddyfile:ro", "caddy_data:/data", "caddy_config:/config"],
             "depends_on": {"api": {"condition": "service_healthy"}}},
-    }, "volumes": {v: {} for v in ["postgres", "redis", "uploads", "caddy_data", "caddy_config"]}})
+    }, "networks": {"default": {}, "edge": {"ipam": {"config": [
+        {"subnet": "172.30.77.0/29", "ip_range": "172.30.77.4/30"}
+    ]}}}, "volumes": {v: {} for v in ["postgres", "redis", "uploads", "caddy_data", "caddy_config"]}})
 
 
 def sql(query, credentials, owner=False):

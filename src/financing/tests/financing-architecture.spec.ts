@@ -61,7 +61,7 @@ describe('Financing domain boundaries', () => {
   it('keeps the composition root free of controllers and business providers', () => {
     expect(providers(FinancingModule)).toEqual([]);
     expect(controllers(FinancingModule)).toEqual([]);
-    expect(imports(FinancingModule)).toHaveLength(14);
+    expect(imports(FinancingModule)).toHaveLength(15);
   });
 
   it('contains no circular Nest module dependency or forwardRef escape hatch', () => {
@@ -132,6 +132,13 @@ describe('Financing domain boundaries', () => {
         'GET admin/access',
         'GET admin/configuration',
         'GET admin/overview',
+        'GET admin/refund-reviews',
+        'GET admin/refund-review-backlog',
+        'POST admin/contracts/:id/refund-review',
+        'GET admin/refund-reviews/:id',
+        'GET admin/refund-reviews/:id/proposals',
+        'POST admin/refund-reviews/:id/proposals',
+        'POST admin/refund-reviews/:id/decisions',
         'GET admin/collections/debtors',
         'GET admin/credits/:id/recovery-actions',
         'POST admin/credits/:id/recovery-actions',

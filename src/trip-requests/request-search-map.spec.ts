@@ -10,7 +10,10 @@ describe('passenger request search map', () => {
   it('checks ownership before reading any location', async () => {
     const { manager, findOne, query } = setup(null);
     await expect(requestSearchMap(manager, 'other', 'request')).rejects.toThrow('Commande introuvable');
-    expect(findOne).toHaveBeenCalledWith({ where: { id: 'request', passengerId: 'other' } });
+    expect(findOne).toHaveBeenCalledWith({
+      where: { id: 'request', passengerId: 'other' },
+      select: { id: true, status: true, selectedDriverId: true, tripId: true, departureDateMax: true, departurePoint: true },
+    });
     expect(query).not.toHaveBeenCalled();
   });
   it.each([{ status: 'cancelled' }, { status: 'expired' }, { selectedDriverId: 'driver' }, { tripId: 'trip' },
@@ -35,7 +38,7 @@ describe('passenger request search map', () => {
       expect(query.mock.calls[0][0]).not.toContain("interval '3 hours'");
     } finally { jest.useRealTimers(); }
   });
-  it('returns one exact last-known position per vehicle without account or contact fields', async () => {
+  it('returns one approximate position per vehicle without account or contact fields', async () => {
     const positionUpdatedAt = new Date();
     const { manager, query } = setup(open, [
       { latitude: '-4.3011', longitude: '15.3011', markerSeed: 'one', vehicleType: 'car', positionUpdatedAt, phone: 'never returned' },
@@ -45,8 +48,10 @@ describe('passenger request search map', () => {
     expect(map).toMatchObject({ requestId: 'request', radiusKm: 5, total: 2, truncated: false,
       groups: [{ id: '-4.3:15.3', latitude: -4.3, longitude: 15.3, count: 2 }] });
     expect(map.vehicles).toHaveLength(2);
-    expect(map.vehicles[0]).toEqual({ id: expect.stringMatching(/^[a-f0-9]{64}$/), latitude: -4.3011,
-      longitude: 15.3011, vehicleType: 'car', positionUpdatedAt: positionUpdatedAt.toISOString() });
+    expect(map.vehicles[0]).toEqual({ id: expect.stringMatching(/^[a-f0-9]{64}$/), latitude: -4.3,
+      longitude: 15.3, vehicleType: 'car', positionUpdatedAt: positionUpdatedAt.toISOString() });
+    expect(map.vehicles[1]).toMatchObject({ latitude: -4.3, longitude: 15.3 });
+    expect(JSON.stringify(map)).not.toMatch(/4\.301[12]|15\.301[12]|never returned/);
     expect(map.vehicles[1].id).not.toBe(map.vehicles[0].id);
     expect((await requestSearchMap(manager, 'owner', 'request')).vehicles[0].id).toBe(map.vehicles[0].id);
     expect((await requestSearchMap(manager, 'owner', 'another')).vehicles[0].id).not.toBe(map.vehicles[0].id);

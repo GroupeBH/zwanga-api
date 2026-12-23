@@ -17,6 +17,7 @@ const session = randomUUID(),
   adminId = randomUUID();
 const payload = (status = 'In Review') => ({
   session_id: session,
+  workflow_id: 'workflow-1',
   vendor_data: userId,
   status,
   id_verifications: [
@@ -180,7 +181,7 @@ describe('Didit arbitration coordination', () => {
       didit as any,
       evidence as any,
       media as any,
-      { get: (key: string) => key === 'DIDIT_ADMIN_REVIEW_ENABLED' ? enabled : '' } as any,
+      { get: (key: string) => key === 'DIDIT_ADMIN_REVIEW_ENABLED' ? enabled : key === 'DIDIT_WORKFLOW_ID' ? 'workflow-1' : '' } as any,
     );
     return { service, repository, didit, evidence, media, kyc, op, input };
   };
@@ -204,6 +205,15 @@ describe('Didit arbitration coordination', () => {
       expect(f.op.state).toBe('pending');
     },
   );
+  it('refuses a workflow change before a queued approval touches the provider', async () => {
+    const f = fixture();
+    f.didit.decision.mockResolvedValue({ ...payload(), workflow_id: 'other' });
+    expect((await f.service.dossier(f.kyc.id, adminId)).canDecide).toBe(false);
+    await f.service.process(f.op.id);
+    expect(f.didit.update).not.toHaveBeenCalled();
+    expect(f.repository.finish).not.toHaveBeenCalled();
+    expect(f.repository.defer).toHaveBeenCalledWith(f.op, 'DIDIT_WORKFLOW_MISMATCH', false);
+  });
   it('keeps the dossier readable while manual arbitration is paused', async () => {
     const f = fixture('false');
     await f.service.dossier(f.kyc.id, adminId);

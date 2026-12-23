@@ -3,6 +3,9 @@ import { randomUUID } from 'crypto';
 import { DataSource, EntityTarget } from 'typeorm';
 import { IsolatedPostgres } from '../../test/isolated-postgres';
 import { typeOrmEntities } from '../database/entities';
+import { ReconcileFlexPayDeposits1780000067000 } from '../database/migrations/1780000067000-ReconcileFlexPayDeposits';
+import { FinancialRecovery1780000083000 } from '../database/migrations/1780000083000-FinancialRecovery';
+import { PaymentReconciliationReview1780000167000 } from '../database/migrations/1780000167000-PaymentReconciliationReview';
 import { MixedTokensCash1780000089000 } from '../database/migrations/1780000089000-MixedTokensCash';
 import { TokenCashFallback1780000091000 } from '../database/migrations/1780000091000-TokenCashFallback';
 import { BookingPriceProposal1780000113000 } from '../database/migrations/1780000113000-BookingPriceProposal';
@@ -25,6 +28,8 @@ import { TypeOrmBookingCancellationRepository } from './repositories/typeorm-boo
 import { Trip, TripStatus } from '../trips/entities/trip.entity';
 import { User } from '../users/entities/user.entity';
 import { PaymentsService } from '../payments/payments.service';
+import { PaymentGatewayUnavailableError } from '../payments/payment-provider.policy';
+import { PaymentSettlementRegistry } from '../payments/payment-settlement.registry';
 import {
   PaymentTransaction,
   PaymentStatus,
@@ -78,6 +83,15 @@ const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
       ).buildMetadatas();
       await db.query('CREATE EXTENSION postgis; CREATE EXTENSION "uuid-ossp"');
       await db.synchronize();
+      // Rewind the isolated, empty entity schema to the recovery migration's prerequisites.
+      await db.query('ALTER TABLE referral_withdrawals DROP COLUMN "recoveryCheckedAt"');
+      for (const migration of [
+        new ReconcileFlexPayDeposits1780000067000(),
+        new FinancialRecovery1780000083000(),
+        new PaymentReconciliationReview1780000167000(),
+      ]) {
+        await db.transaction(manager => migration.up(manager.queryRunner!));
+      }
       await db.query('ALTER TABLE bookings DROP COLUMN "proposedPricePerSeat"');
       await db.transaction(async manager => {
         await new BookingPriceProposal1780000113000().up(manager.queryRunner!);
@@ -132,12 +146,12 @@ const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
         cashCommissionTokenValue: tokenValue,
       });
       const payments: any = Object.assign(
-        Object.create(PaymentsService.prototype),
+        new PaymentsService(
+          repo(PaymentTransaction), { get: () => undefined } as never,
+          {} as never, {} as never, new PaymentSettlementRegistry(),
+        ),
         {
           logger,
-          paymentTransactionRepository: repo(PaymentTransaction),
-          MAX_FLEXPAY_REFERENCE_LENGTH: 25,
-          resolveProviders: () => [PaymentProvider.FLEXPAY],
           getProviderCallbackUrl: () => 'https://example.invalid/callback',
           initiateFlexPayDeposit: jest.fn(
             async (payment: PaymentTransaction) => {
@@ -456,6 +470,23 @@ const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
       ).toBe(1);
       expect(f.payments.initiateFlexPayDeposit).toHaveBeenCalledTimes(1);
     });
+    it('keeps one booking payment when a second request races with failover', async () => {
+      const f = await fixture();
+      f.payments.configService.get = key => key === 'PAWAPAY_DEPOSITS_ENABLED' ? 'true' : undefined;
+      f.payments.initiateFlexPayDeposit.mockRejectedValue(
+        new PaymentGatewayUnavailableError(PaymentProvider.FLEXPAY, 'offline', { retryable: true }),
+      );
+      const initiateDeposit = jest.fn(async () => ({ accepted: true, status: 'ACCEPTED', raw: {} }));
+      f.payments.pawaPayService = { isConfigured: () => true, initiateDeposit };
+      const results = await Promise.all([f.pay(), f.pay()]);
+      expect(results[0].payment.id).toBe(results[1].payment.id);
+      const payment = await repo(PaymentTransaction).findOneByOrFail({ id: results[0].payment.id });
+      expect(payment.provider).toBe(PaymentProvider.PAWAPAY);
+      expect(payment.status).toBe(PaymentStatus.INITIATED);
+      expect(f.payments.initiateFlexPayDeposit).toHaveBeenCalledTimes(1);
+      expect(initiateDeposit).toHaveBeenCalledTimes(1);
+    });
+
     it('changing payment method or losing the provider reference cannot send again', async () => {
       const f = await fixture();
       const first = await f.pay();
@@ -534,12 +565,18 @@ const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
     it('does not relink a paid booking to a different successful historical attempt', async () => {
       const f = await fixture();
       const first = await f.pay();
-      await f.apply({ ...first.payment, status: PaymentStatus.SUCCEEDED });
-      await f.apply({
-        ...first.payment,
-        id: randomUUID(),
-        status: PaymentStatus.SUCCEEDED,
+      const paid = await repo(PaymentTransaction).save({
+        ...first.payment, status: PaymentStatus.SUCCEEDED, paidAt: new Date(),
       });
+      await f.apply(paid);
+      const other = await repo(PaymentTransaction).save({
+        ...paid, id: randomUUID(), reference: randomUUID(), orderNumber: randomUUID(),
+      });
+      await f.apply(other);
+      const [review] = await db.query(
+        'SELECT "reviewReason" FROM payment_settlement_jobs WHERE "paymentId" = $1', [other.id],
+      );
+      expect(review.reviewReason).toBe('BOOKING_PAYMENT_CONFLICT');
       expect((await f.load()).paymentTransactionId).toBe(first.payment.id);
     });
 
@@ -662,6 +699,25 @@ const bin = process.env.PAYOUT_TEST_POSTGRES_BIN;
         );
       return { ...f, account, debit, recover };
     }
+    it('never captures tokens from driver-only completion; concurrent passenger payments capture once', async () => {
+      const f = await fixture();
+      await repo(Booking).update(f.booking.id, {
+        paymentMode: TripPaymentMode.POINTS,
+        dropoffDetectionMethod: 'manual_driver_confirmation',
+        droppedOffConfirmedByPassenger: true, // Legacy driver-written flag is not consent.
+      });
+      const completed = await repo(Booking).findOneByOrFail({ id: f.booking.id });
+      await expect(f.service.capturePointsPaymentForBooking(completed, f.trip)).rejects.toMatchObject({ response: { code: 'PASSENGER_PAYMENT_CONFIRMATION_REQUIRED' } });
+      expect(f.service.walletService.payForBookingWithManager).not.toHaveBeenCalled();
+      expect((await repo(Booking).findOneByOrFail({ id: f.booking.id })).paymentStatus).toBe(BookingPaymentStatus.PENDING);
+      // Only the wallet adapter is simulated. Booking locks, receipt reread,
+      // committed status and the unique driver earning use real PostgreSQL.
+      f.service.walletService.payForBookingWithManager.mockImplementation(async () => undefined);
+      await Promise.all([1, 2].map(() => f.service.capturePointsPaymentForBooking(completed, f.trip, false, f.passenger.id)));
+      expect(f.service.walletService.payForBookingWithManager).toHaveBeenCalledTimes(1);
+      expect((await repo(Booking).findOneByOrFail({ id: f.booking.id })).paymentStatus).toBe(BookingPaymentStatus.SUCCEEDED);
+      expect(await repo(DriverEarning).count({ where: { bookingId: f.booking.id } })).toBe(1);
+    });
     it.each([false, true])(
       'repairs a missing earning (already paid=%s) exactly once with no new debit',
       async (paid) => {

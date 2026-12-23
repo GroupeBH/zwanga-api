@@ -1,9 +1,11 @@
+import type { GuestRecord } from '../guest-passenger';
 import type { Point } from 'typeorm';
 import {
   Entity,
   PrimaryGeneratedColumn,
   Column,
   CreateDateColumn,
+  DeleteDateColumn,
   UpdateDateColumn,
   ManyToOne,
   OneToMany,
@@ -29,7 +31,14 @@ export enum TripRequestStatus {
 @Index(['departureDateMin'])
 @Index(['departureDateMax'])
 @Index('IDX_trip_requests_vehicle_type', ['vehicleType'])
+@Index('IDX_guest_request_trip', ['tripId', 'passengerId'], { where: '"isGuestRide" AND "deletedAt" IS NULL' })
 export class TripRequest {
+  @Column({ type: 'boolean', default: false })
+  isGuestRide: boolean;
+
+  @Column({ type: 'jsonb', nullable: true, select: false })
+  guestPassenger: GuestRecord | null;
+
   @Index('IDX_request_target_driver', { where: '"targetDriverId" IS NOT NULL' })
   @Column({ type: 'uuid', nullable: true })
   targetDriverId: string | null;
@@ -47,6 +56,10 @@ export class TripRequest {
 
   @Column({ type: 'timestamptz', nullable: true })
   dispatchCheckedAt: Date | null;
+
+  // Internal edit boundary. Routine status changes and delivery receipts must not renew alerts.
+  @Column({ type: 'timestamptz', nullable: true, select: false })
+  dispatchRenewedAt?: Date | null;
 
   @Column({ default: false })
   immediateDispatch: boolean;
@@ -168,6 +181,9 @@ export class TripRequest {
 
   @UpdateDateColumn()
   updatedAt: Date;
+
+  @DeleteDateColumn({ type: 'timestamptz', nullable: true, select: false })
+  deletedAt: Date | null;
 
   @OneToMany(() => DriverOffer, (offer) => offer.tripRequest)
   driverOffers: DriverOffer[];

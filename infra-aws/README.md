@@ -5,6 +5,11 @@ BullMQ (SMS, KYC, revue des noms et annonces de mise à jour) : infrastructure s
 Aucun changement des tailles API/RDS/cache existantes ; l'activation AWS nécessite
 un plan revu et un accord de coût.
 
+Revue des paiements N5/N17 : filtre et alarme préparés dans
+`payment-reconciliation-monitoring.tf`, sur les journaux API, avec le topic SNS
+existant. [Procédure opérateur et limites du signal](../docs/finance/payment-reconciliation-review.md).
+L'absence d'alarme ne prouve pas que la file de revue est vide.
+
 Ce dossier provisionne l'infrastructure AWS du backend NestJS en Terraform. La variante appliquee ici est la version propre economique : ECS Fargate au lieu d'App Runner, taches ECS en subnets publics sans NAT Gateway, RDS et Redis prives, monitoring AWS natif.
 
 ## Documentation obligatoire des modifications

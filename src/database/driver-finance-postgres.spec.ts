@@ -21,6 +21,7 @@ import { arrivalCashCommissionCases } from '../../test/arrival-cash-commission-p
 import { driverCashCreditCases } from '../../test/driver-cash-credit-postgres';
 import { assetCashCompatibility } from '../../test/asset-cash-compatibility';
 import { driverCashExceptionCases } from '../../test/driver-cash-exceptions-postgres';
+import { ongoingExpiryFinanceCases } from '../../test/ongoing-expiry-finance-postgres';
 import { WalletLedgerEntry } from '../wallet/entities/wallet-ledger-entry.entity';
 import { ModuleKind, ScriptTarget, transpileModule } from 'typescript';
 
@@ -1148,5 +1149,6 @@ const pgBin = process.env.DRIVER_FINANCE_TEST_POSTGRES_BIN;
     driverCashCreditCases(() => db, driver, trip);
     assetCashCompatibility(() => db, driver, trip);
     driverCashExceptionCases(() => db, driver, trip);
+    ongoingExpiryFinanceCases(() => db, driver, trip);
   },
 );

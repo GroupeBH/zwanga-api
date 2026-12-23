@@ -14,6 +14,7 @@ import type {
   ServiceQuote,
   ServiceTerms,
 } from './pro-service.types';
+import type { DocumentPackConfig } from './document-pack.types';
 
 @Entity('pro_service_offerings')
 export class ProServiceOffering {
@@ -23,6 +24,7 @@ export class ProServiceOffering {
   @Column('text', { default: 'coming_soon' }) availability:
     'open' | 'coming_soon' | 'paused';
   @Column('jsonb', { nullable: true }) terms: ServiceTerms | null;
+  @Column('jsonb', { nullable: true, select: false }) documentPackConfig: DocumentPackConfig | null;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt: Date;
 }
 @Entity('pro_service_cases')

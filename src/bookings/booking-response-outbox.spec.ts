@@ -20,6 +20,7 @@ describe('all driver reply entry points share a transactional outbox', () => {
     }) };
     const orm: any = { findOne: async () => booking, manager: { transaction: async work => work(manager) } };
     const service: any = Object.assign(Object.create(BookingsService.prototype), {
+      cacheService: { del: jest.fn() },
       decisions: new ChangeBookingStatusService(new TypeOrmBookingDecisionRepository(orm), { get: () => undefined } as any),
       invalidateBookingCaches: jest.fn(), refundPointsPaymentIfNeeded: jest.fn(),
       notificationService: { sendNotification: jest.fn() }, logger: { log() {}, warn() {} },

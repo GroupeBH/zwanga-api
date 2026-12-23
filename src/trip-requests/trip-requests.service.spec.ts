@@ -2,8 +2,8 @@ import { BadRequestException } from '@nestjs/common';
 import { Vehicle, VehicleType } from '../vehicles/entities/vehicle.entity';
 import { DriverOfferStatus } from './entities/driver-offer.entity';
 import { TripRequest, TripRequestStatus } from './entities/trip-request.entity';
-import { BookingStatus } from '../bookings/entities/booking.entity';
-import { TripStatus } from '../trips/entities/trip.entity';
+import { Booking, BookingStatus } from '../bookings/entities/booking.entity';
+import { Trip, TripStatus } from '../trips/entities/trip.entity';
 import { TripRequestsService } from './trip-requests.service';
 import { KycDocument, KycStatus } from '../users/entities/kyc-document.entity';
 import { UserRole, UserStatus } from '../users/entities/user.entity';
@@ -1070,8 +1070,15 @@ describe('TripRequestsService passenger KYC requirements', () => {
 describe('TripRequestsService cancellation after driver acceptance', () => {
   const buildService = (tripRequest: Record<string, unknown>, trip?: any) => {
     tripRequest.updatedAt = new Date();
+    const linkedBookings = {
+      find: jest.fn().mockResolvedValue(trip?.bookings ?? []),
+      exists: jest.fn().mockResolvedValue(false),
+    };
     const tripRequestRepository = {
-      manager: { getRepository: () => ({ exists: jest.fn().mockResolvedValue(false) }), transaction: jest.fn() },
+      manager: {
+        getRepository: entity => entity === Trip ? { findOne: jest.fn().mockResolvedValue(trip) } : linkedBookings,
+        transaction: jest.fn(),
+      },
       findOne: jest.fn().mockResolvedValue(tripRequest),
       save: jest.fn((payload: unknown) => Promise.resolve(payload)),
     };
@@ -1080,7 +1087,7 @@ describe('TripRequestsService cancellation after driver acceptance', () => {
       update: jest.fn().mockResolvedValue({ affected: 1 }),
     };
     tripRequestRepository.manager.transaction.mockImplementation(work => work({
-      getRepository: entity => entity === TripRequest ? tripRequestRepository : driverOfferRepository,
+      getRepository: entity => entity === TripRequest ? tripRequestRepository : entity === Booking ? linkedBookings : driverOfferRepository,
     }));
     const tripsService = {
       findOne: jest.fn().mockResolvedValue(trip),
@@ -1105,6 +1112,7 @@ describe('TripRequestsService cancellation after driver acceptance', () => {
 
     return {
       service,
+      linkedBookings,
       tripRequestRepository,
       driverOfferRepository,
       tripsService,
@@ -1176,6 +1184,28 @@ describe('TripRequestsService cancellation after driver acceptance', () => {
       'passenger-1',
     );
     expect(tripRequest.status).toBe(TripRequestStatus.CANCELLED);
+  });
+
+  it.each([BookingStatus.BOARDING_UNCERTAIN, BookingStatus.COMPLETED])(
+    'keeps the selection when storage shows %s despite an empty trip cache', async status => {
+      const request = { id: 'request', tripId: 'trip', status: TripRequestStatus.DRIVER_SELECTED };
+      const f = buildService(request, { id: 'trip', status: TripStatus.PENDING, bookings: [{ id: 'b', status }] });
+      f.tripsService.findOne.mockResolvedValue({ id: 'trip', status: TripStatus.PENDING, bookings: [] });
+      await expect(f.service.cancel('passenger', request.id)).rejects.toMatchObject({ status: 409 });
+      expect(f.tripsService.findOne).not.toHaveBeenCalled();
+      expect(f.bookingsService.cancel).not.toHaveBeenCalled();
+      expect(f.tripRequestRepository.save).not.toHaveBeenCalled();
+      expect(f.driverOfferRepository.update).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not close the request if another active booking is found under the request lock', async () => {
+    const request = { id: 'request', tripId: 'trip', status: TripRequestStatus.DRIVER_SELECTED };
+    const f = buildService(request, { id: 'trip', status: TripStatus.PENDING, bookings: [] });
+    f.linkedBookings.exists.mockResolvedValue(true);
+    await expect(f.service.cancel('passenger', request.id)).rejects.toMatchObject({ status: 409 });
+    expect(f.tripRequestRepository.save).not.toHaveBeenCalled();
+    expect(f.driverOfferRepository.update).not.toHaveBeenCalled();
   });
 
   it('rejects cancellation once the generated trip has started', async () => {

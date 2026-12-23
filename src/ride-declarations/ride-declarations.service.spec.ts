@@ -11,8 +11,8 @@ import { KycStatus } from '../users/entities/kyc-document.entity';
 import { RideDeclarationDto } from './ride-declaration.dto';
 
 function harness() {
-  const booking = { id: 'booking', tripId: 'trip', passengerId: 'passenger', status: BookingStatus.ACCEPTED, rideDeclarations: {}, pickedUp: false, droppedOff: false } as unknown as Booking;
-  const trip = { id: 'trip', driverId: 'driver', status: TripStatus.ACTIVE, startedAt: new Date(Date.now() - 60_000) } as Trip;
+  const booking = { id: 'booking', tripId: 'trip', passengerId: 'passenger', numberOfSeats: 2, status: BookingStatus.ACCEPTED, rideDeclarations: {}, pickedUp: false, droppedOff: false } as unknown as Booking;
+  const trip = { id: 'trip', driverId: 'driver', availableSeats: 0, totalSeats: 3, status: TripStatus.ACTIVE, startedAt: new Date(Date.now() - 60_000) } as Trip;
   const locks: string[] = [];
   const builder = {
     addSelect: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(),
@@ -27,7 +27,12 @@ function harness() {
     }),
     findOne: jest.fn().mockImplementation(async () => { locks.push('trip'); return { ...trip }; }),
     getRepository: jest.fn(entity => entity === User ? users : repository),
+    sum: jest.fn().mockResolvedValue(1), // One other accepted seat.
     update: jest.fn().mockImplementation(async (_entity, _id, patch) => {
+      if (_entity === Trip) {
+        Object.assign(trip, patch);
+        return { affected: 1 };
+      }
       for (const [key, value] of Object.entries(patch)) {
         if (typeof value !== 'function') booking[key] = value;
       }
@@ -67,7 +72,8 @@ describe('manual ride transaction', () => {
         expect(h.booking[stage === 'pickup' ? 'pickupDetectionMethod' : 'dropoffDetectionMethod'])
           .toBe(passengerArrival ? 'manual_passenger_confirmation' : 'manual_dual_confirmation');
         if (passengerArrival) {
-          expect(h.manager.update).toHaveBeenCalledTimes(1);
+          expect(h.manager.update).toHaveBeenCalledTimes(2);
+          expect(h.trip.availableSeats).toBe(2);
           expect(h.booking.rideDeclarations.dropoff?.driver).toBeUndefined();
         }
         expect(h.booking[stage === 'pickup' ? 'pickedUpConfirmedByPassenger' : 'droppedOffConfirmedByPassenger']).toBe(true);
@@ -103,7 +109,8 @@ describe('manual ride transaction', () => {
       expect((await h.service.declare('booking', 'passenger', event))[stage].status).toBe('confirmed');
       expect(h.booking.rideDeclarations[stage]!.passenger).toEqual(passenger);
       await h.service.declare('booking', 'driver', driverEvent);
-      expect(h.manager.update).toHaveBeenCalledTimes(1);
+      expect(h.manager.update).toHaveBeenCalledTimes(stage === 'dropoff' ? 2 : 1);
+      expect(h.trip.availableSeats).toBe(stage === 'dropoff' ? 2 : 0);
       if (stage === 'dropoff') expect(h.booking.rideDeclarations.dropoff?.driver).toBeUndefined();
     });
     it(`${stage}: a fresh ID cannot redate an expired ready receipt`, async () => {
@@ -246,7 +253,8 @@ describe('request-origin manual confirmations', () => {
     expect(h.bookings.finishManualRideEffects).not.toHaveBeenCalled();
     await h.service.declare('booking', 'driver', dto);
     await h.service.declare('booking', 'driver', h.dto(stage, 'confirm', 'driver'));
-    expect(h.manager.update).toHaveBeenCalledTimes(1);
+    expect(h.manager.update).toHaveBeenCalledTimes(stage === 'dropoff' ? 2 : 1);
+    expect(h.trip.availableSeats).toBe(stage === 'dropoff' ? 2 : 0);
     expect(h.locks.slice(0, 2)).toEqual(['trip', 'booking']);
   });
   it.each(['pickup', 'dropoff'] as const)('%s: passenger old-client taps and replays are forbidden', async stage => {
@@ -331,7 +339,8 @@ describe('passenger consent to a server-proposed near-destination dropoff', () =
     expect(h.bookings.finishManualRideEffects).not.toHaveBeenCalled();
     h.trip.lastLocationUpdateAt = new Date(0); // Retry is still idempotent after moving away.
     await h.service.declare('booking', 'passenger', h.consent);
-    expect(h.manager.update).toHaveBeenCalledTimes(1); expect(h.manager.query).toHaveBeenCalledTimes(1);
+    expect(h.manager.update).toHaveBeenCalledTimes(2); expect(h.manager.query).toHaveBeenCalledTimes(1);
+    expect(h.trip.availableSeats).toBe(2);
   });
   it.each(['missing', 'forged', 'expired', 'far', 'stale', 'inaccurate', 'dispute', 'driver', 'stranger', 'pickup', 'historical'])('rejects %s consent without any write or payment', async reason => {
     const h = proposed(); let actor = 'passenger';

@@ -8,7 +8,8 @@ export class SmsOptOutsService {
   constructor(readonly repository: SmsRepository) {}
   list(actor: string, page: SmsPageDto) {
     return this.repository.transaction(async (m) => {
-      await this.repository.actor(m, actor, 'sms.read');
+      const user = await this.repository.actor(m, actor, 'sms.read');
+      if (user.role === 'marketing_manager') smsError('SMS_FORBIDDEN', 'Liste nominative réservée.', 403);
       const search = page.search
         ? `%${page.search.replace(/[\\%_]/g, '\\$&')}%`
         : null;

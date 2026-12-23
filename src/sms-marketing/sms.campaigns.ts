@@ -1,3 +1,4 @@
+import { assertManagerAudience, assertManagerBudget, assertManagerCampaign, managerCampaignFilter } from './sms.manager';
 import { Injectable } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { SmsRepository } from './sms.repository';
@@ -68,7 +69,8 @@ export class SmsCampaignsService {
     this.config.assertEnabled();
     this.validate(dto);
     return this.repository.transaction(async (m) => {
-      await this.repository.actor(m, actor, 'sms.write');
+      const user = await this.repository.actor(m, actor, 'sms.write');
+      assertManagerAudience(user.role, dto.audience);
       await m.query("SET LOCAL statement_timeout='3s'");
       return this.audience.estimate(m, dto.audience, dto.message);
     });
@@ -77,11 +79,12 @@ export class SmsCampaignsService {
     this.config.assertEnabled();
     this.validate(dto);
     return this.repository.transaction(async (m) => {
-      await this.repository.actor(m, actor, 'sms.write');
-      return this.createIn(m, actor, dto);
+      const user = await this.repository.actor(m, actor, 'sms.write');
+      assertManagerAudience(user.role, dto.audience);
+      return this.createIn(m, actor, user.role, dto);
     });
   }
-  private async createIn(m: EntityManager, actor: string, dto: SmsCreateDto) {
+  private async createIn(m: EntityManager, actor: string, role: string, dto: SmsCreateDto) {
     const key = `create:${actor}:${dto.requestId}`;
     const body = {
       name: dto.name.trim(),
@@ -109,14 +112,18 @@ export class SmsCampaignsService {
       ]);
       await this.repository.audit(m, actor, 'create', c.id);
     }
-    return this.repository.view(m, c.id);
+    const row = await this.repository.view(m, c.id);
+    assertManagerCampaign(role, row);
+    return row;
   }
   update(actor: string, id: string, dto: SmsUpdateDto) {
     this.config.assertEnabled();
     this.validate(dto);
     return this.repository.transaction(async (m) => {
-      await this.repository.actor(m, actor, 'sms.write');
+      const user = await this.repository.actor(m, actor, 'sms.write');
       const c = await this.repository.lock(m, id, dto.revision);
+      assertManagerCampaign(user.role, c);
+      assertManagerAudience(user.role, dto.audience);
       if (c.status !== 'draft')
         smsError(
           'SMS_INVALID_STATE',
@@ -147,39 +154,45 @@ export class SmsCampaignsService {
   }
   get(actor: string, id: string) {
     return this.repository.transaction(async (m) => {
-      await this.repository.actor(m, actor, 'sms.read');
-      return this.repository.view(m, id);
+      const user = await this.repository.actor(m, actor, 'sms.read');
+      const row = await this.repository.view(m, id);
+      assertManagerCampaign(user.role, row);
+      return row;
     });
   }
   list(actor: string, page: SmsPageDto) {
     return this.repository.transaction(async (m) => {
-      await this.repository.actor(m, actor, 'sms.read');
+      const user = await this.repository.actor(m, actor, 'sms.read');
+      const filter = managerCampaignFilter(user.role);
       const [count] = await m.query(
-        'SELECT count(*)::int total FROM sms_campaigns WHERE ($1::text IS NULL OR status=$1)',
+        `SELECT count(*)::int total FROM sms_campaigns WHERE ($1::text IS NULL OR status=$1) ${filter}`,
         [page.status ?? null],
       );
       const ids = await m.query(
-        'SELECT id FROM sms_campaigns WHERE ($1::text IS NULL OR status=$1) ORDER BY "createdAt" DESC,id DESC LIMIT $2 OFFSET $3',
+        `SELECT id FROM sms_campaigns WHERE ($1::text IS NULL OR status=$1) ${filter} ORDER BY "createdAt" DESC,id DESC LIMIT $2 OFFSET $3`,
         [page.status ?? null, page.limit, (page.page - 1) * page.limit],
       );
       const items = await this.repository.views(
         m,
         ids.map((r) => r.id),
       );
+      for (const item of items) assertManagerCampaign(user.role, item);
       return { items, total: count.total, page: page.page, limit: page.limit };
     });
   }
   recipients(actor: string, id: string, page: SmsPageDto) {
     return this.repository.transaction(async (m) => {
-      await this.repository.actor(m, actor, 'sms.read');
+      const user = await this.repository.actor(m, actor, 'sms.read');
+      if (user.role === 'marketing_manager') smsError('SMS_FORBIDDEN', 'Liste nominative réservée.', 403);
       return this.repository.recipients(m, id, page);
     });
   }
   duplicate(actor: string, id: string, requestId: string) {
     this.config.assertEnabled();
     return this.repository.transaction(async (m) => {
-      await this.repository.actor(m, actor, 'sms.write');
+      const user = await this.repository.actor(m, actor, 'sms.write');
       const c = await this.repository.lock(m, id);
+      assertManagerCampaign(user.role, c);
       // Le SMS d'un agent à ses filleuls ne devient jamais une campagne d'administration.
       if (c.kind === 'field')
         smsError(
@@ -187,7 +200,7 @@ export class SmsCampaignsService {
           'Le SMS d’un agent terrain ne peut pas être dupliqué.',
           409,
         );
-      return this.createIn(m, actor, {
+      return this.createIn(m, actor, user.role, {
         name: c.name.slice(0, 72) + ' (copie)',
         message: c.message,
         audience: c.audience,
@@ -198,8 +211,9 @@ export class SmsCampaignsService {
   launch(actor: string, id: string, dto: SmsLaunchDto) {
     this.assertConfigured();
     return this.repository.transaction(async (m) => {
-      await this.repository.actor(m, actor, 'sms.send');
+      const user = await this.repository.actor(m, actor, 'sms.send');
       const c = await this.repository.lock(m, id);
+      assertManagerCampaign(user.role, c);
       if (
         await this.repository.intent(
           m,
@@ -236,6 +250,7 @@ export class SmsCampaignsService {
         );
       const estimate = await this.audience.estimate(m, c.audience, c.message);
       this.checkSize(estimate.recipients);
+      await assertManagerBudget(m, user.role, estimate.credits);
       if (
         Math.abs(estimate.recipients - dto.expectedRecipients) >
         Math.max(10, dto.expectedRecipients * 0.1)
@@ -275,8 +290,9 @@ export class SmsCampaignsService {
   cancel(actor: string, id: string, revision: number) {
     this.config.assertEnabled();
     return this.repository.transaction(async (m) => {
-      await this.repository.actor(m, actor, 'sms.send');
+      const user = await this.repository.actor(m, actor, 'sms.send');
       const c = await this.repository.lock(m, id, revision);
+      assertManagerCampaign(user.role, c);
       if (!['scheduled', 'sending', 'paused'].includes(c.status))
         smsError(
           'SMS_INVALID_STATE',
@@ -298,8 +314,10 @@ export class SmsCampaignsService {
   resume(actor: string, id: string, revision: number) {
     this.assertConfigured();
     return this.repository.transaction(async (m) => {
-      await this.repository.actor(m, actor, 'sms.send');
+      const user = await this.repository.actor(m, actor, 'sms.send');
       const c = await this.repository.lock(m, id, revision);
+      assertManagerCampaign(user.role, c);
+      await assertManagerBudget(m, user.role, 1);
       if (c.status !== 'paused')
         smsError(
           'SMS_INVALID_STATE',
@@ -320,10 +338,16 @@ export class SmsCampaignsService {
       if (!c.startedAt) {
         const estimate = await this.audience.estimate(m, c.audience, c.message);
         this.checkSize(estimate.recipients);
+        await assertManagerBudget(m, user.role, estimate.credits);
+        if (user.role === 'marketing_manager' && c.pauseReason === 'SMS_AUDIENCE_CHANGED')
+          smsError('SMS_AUDIENCE_CHANGED', 'Dupliquez la campagne pour confirmer sa nouvelle audience.', 409);
       }
-      await m.query(
-        'UPDATE sms_runtime SET "pauseReason"=NULL,failures=0 WHERE id=1',
-      );
+      if (user.role === 'marketing_manager') {
+        const [runtime] = await m.query('SELECT "pauseReason" FROM sms_runtime WHERE id=1 FOR UPDATE');
+        if (runtime.pauseReason) smsError('SMS_FORBIDDEN', 'Un administrateur doit réactiver le service SMS.', 403);
+      } else {
+        await m.query('UPDATE sms_runtime SET "pauseReason"=NULL,failures=0 WHERE id=1');
+      }
       await m.query(
         `UPDATE sms_campaigns SET status=CASE WHEN "startedAt" IS NULL THEN 'scheduled' ELSE 'sending' END,
         "pauseReason"=NULL,"launchedById"=$2,revision=revision+1,"updatedAt"=now() WHERE id=$1`,

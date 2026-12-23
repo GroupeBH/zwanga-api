@@ -35,7 +35,6 @@ const createService = (user: User) => {
     {} as any,
     {} as any,
     {} as any,
-    {} as any,
   );
 
   return { service, userRepository };
@@ -63,7 +62,8 @@ describe('UsersService legal identity', () => {
     user.isPhoneVerified = true;
     const { service, userRepository } = createService(user);
     await service.updateProfile(user.id, { phone: '+243900000000' });
-    expect(userRepository.update).toHaveBeenCalledWith(user.id, expect.objectContaining({ phone: '0900000000' }));
+    expect(user.phone).toBe('0900000000');
+    expect(userRepository.update.mock.calls[0][1]).not.toHaveProperty('phone');
     expect(userRepository.update.mock.calls[0][1]).not.toHaveProperty('isPhoneVerified');
   });
   it('does not allow a stolen admin session to redirect the financial OTP through profile editing', async () => {

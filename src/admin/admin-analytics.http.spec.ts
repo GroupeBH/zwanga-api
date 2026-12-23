@@ -9,6 +9,7 @@ import request from 'supertest';
 import { AdminAnalyticsController } from './admin-analytics.controller';
 import { AdminAnalyticsService } from './admin-analytics.service';
 import { AdminController } from './admin.controller';
+import { RedisService } from '../common/services/redis.service';
 import { AdminService } from './admin.service';
 import { AdminReferralsService } from './admin-referrals.service';
 import { TripStatementService } from './trip-statement.service';
@@ -22,6 +23,7 @@ import { FinanceOtpGuard } from '../otp/finance-otp.guard';
 describe('admin analytics HTTP contracts (isolated synthetic authentication)', () => {
   let app: INestApplication;
   const id = '00000000-0000-4000-8000-000000000001';
+  const redis = { set: jest.fn().mockResolvedValue('OK'), eval: jest.fn().mockResolvedValue(1) };
   const analytics = {
     overview: jest.fn(),
     paymentStats: jest.fn(),
@@ -53,6 +55,7 @@ describe('admin analytics HTTP contracts (isolated synthetic authentication)', (
         SafetyController,
       ],
       providers: [
+        { provide: RedisService, useValue: { getClient: () => redis } },
         { provide: AdminService, useValue: admin },
         { provide: AdminAnalyticsService, useValue: analytics },
         { provide: AdminReferralsService, useValue: {} },
@@ -129,7 +132,7 @@ describe('admin analytics HTTP contracts (isolated synthetic authentication)', (
       for (const role of [
         UserRole.DRIVER,
         UserRole.PASSENGER,
-        UserRole.MARKETER,
+        UserRole.MARKETER, UserRole.MARKETING_MANAGER,
       ]) {
         await request(app.getHttpServer())
           .get(`/api/v1/${route}`)
@@ -193,6 +196,13 @@ describe('admin analytics HTTP contracts (isolated synthetic authentication)', (
         .expect(200);
       expect(result.body.total).toBe(2500);
     }
+  });
+  it('rejects an export before any SQL when both shared slots are occupied', async () => {
+    redis.set.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+    const result = await request(app.getHttpServer()).get('/api/v1/admin/bookings/export')
+      .set('x-test-role', 'admin').expect(503);
+    expect(result.body.code).toBe('EXPORT_BUSY');
+    expect(admin.exportBookingsXls).not.toHaveBeenCalled();
   });
   it('binds the booking search on HTTP list and spreadsheet routes without paginating the export', async () => {
     admin.getAllBookings.mockResolvedValue({ bookings: [], total: 55, page: 2, limit: 50 });

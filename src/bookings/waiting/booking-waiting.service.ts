@@ -7,6 +7,10 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { DataSource, EntityManager, In } from 'typeorm';
+import {
+  BookingDestinationChange,
+  BookingDestinationChangeStatus as ChangeStatus,
+} from '../destination-changes/booking-destination-change.entity';
 import { Booking, BookingStatus } from '../entities/booking.entity';
 import { Trip, TripStatus } from '../../trips/entities/trip.entity';
 import { CacheService } from '../../common/services/cache.service';
@@ -67,6 +71,59 @@ export class BookingWaitingService {
     private readonly dataSource: DataSource,
     private readonly cache: CacheService,
   ) {}
+
+  /** Driver navigation only. No history or side effects, four reads regardless of occupancy. */
+  async readDriverActions(tripId: string, driverId: string) {
+    const manager = this.dataSource.manager;
+    const trip = await manager.findOne(Trip, {
+      where: { id: tripId, driverId, status: TripStatus.ACTIVE },
+      select: ['id', 'departureDate'],
+    });
+    if (!trip) throw new NotFoundException('Trajet en cours introuvable.');
+    const bookings = (await manager.find(Booking, {
+      where: { tripId, status: BookingStatus.ACCEPTED },
+      select: ['id', 'tripId', 'status', 'pickedUp', 'pickedUpAt', 'pickedUpConfirmedAt',
+        'pickedUpConfirmedByPassenger', 'droppedOff', 'droppedOffAt', 'droppedOffConfirmedAt',
+        'droppedOffConfirmedByPassenger', 'driverPickupArrivedAt', 'pickupWaitSettledAt', 'waitingFeeAmount'],
+    })).filter(booking => !isDroppedOff(booking));
+    if (!bookings.length) return { tripId, actions: [] };
+    const bookingId = In(bookings.map(booking => booking.id));
+    const [stops, changes] = await Promise.all([
+      manager.find(BookingWait, {
+        where: { tripId, driverId, bookingId, kind: Kind.STOP, status: In(OPEN_STOP) },
+      }),
+      manager.find(BookingDestinationChange, {
+        where: { tripId, driverId, bookingId, status: ChangeStatus.PENDING_DRIVER },
+        select: ['id', 'bookingId', 'tripId', 'status', 'expiresAt', 'proposedDestination',
+          'proposedDestinationReference', 'previousDestination', 'previousPassengerAmount',
+          'proposedPassengerAmount', 'currency'],
+      }),
+    ]);
+    const now = new Date();
+    const openStops = new Map(stops
+      .filter(stop => stop.status === Status.ACTIVE || (stop.expiresAt && stop.expiresAt > now))
+      .map(stop => [stop.bookingId, stop]));
+    const pending = new Map(changes.filter(change => change.expiresAt > now)
+      .map(change => [change.bookingId, change]));
+    return {
+      tripId,
+      actions: bookings.map(booking => {
+        booking.trip = trip;
+        const stop = openStops.get(booking.id);
+        return {
+          bookingId: booking.id,
+          waiting: {
+            serverTime: now.toISOString(),
+            terms: WAIT_TERMS,
+            totalFeeAmount: Number(booking.waitingFeeAmount ?? 0),
+            pickup: this.pickupView(booking, null, now),
+            stop: stop ? this.view(stop, now) : null,
+          },
+          destinationChange: isBoarded(booking) ? pending.get(booking.id) ?? null : null,
+        };
+      }),
+    };
+  }
 
   async read(bookingId: string, viewerId: string) {
     const booking = await this.dataSource.manager.findOne(Booking, { where: { id: bookingId }, relations: ['trip'] });
@@ -503,6 +560,7 @@ export class BookingWaitingService {
 
   /** Message explaining why no stop can be requested or started now, or null. */
   private stopBlockReason(booking: Booking): string | null {
+    if (booking.isGuestRide) return 'Le suivi à distance ne permet pas de demander un arrêt.';
     const trip = booking.trip;
     if (!trip || trip.status !== TripStatus.ACTIVE || booking.status !== BookingStatus.ACCEPTED || !isBoarded(booking) || isDroppedOff(booking)) {
       return 'Un arrêt ne peut être demandé que pendant un trajet en cours, une fois le passager à bord.';

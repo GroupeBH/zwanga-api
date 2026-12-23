@@ -4,6 +4,9 @@ import { ReferralsService } from '../referrals/referrals.service';
 import { PartnersService } from './partners.service';
 import { AwardFieldBonusDto, FieldPerformanceQuery } from './field-performance.dto';
 import { FIELD_TIMEZONE, fieldPeriod, shiftFieldMonth } from './field-performance-period';
+import { User } from '../users/entities/user.entity';
+import { assertActiveSuperAdmin } from '../users/privileged-admin.policy';
+import { assertFieldBonusAmount, fieldBonusPeriod } from './field-bonus.policy';
 
 const PAGE_SIZE = 20;
 // Source timestamps in the existing tables are UTC stored without a timezone.
@@ -112,23 +115,35 @@ export class FieldPerformanceService {
     });
   }
 
-  async adminRanking(query: FieldPerformanceQuery) {
+  /** `money=false` (responsable marketing) : la prime se résume au lauréat et à sa date, sans montant ni note. */
+  async adminRanking(query: FieldPerformanceQuery, money = true) {
     const window = fieldPeriod(query.period), page = query.page ?? 1;
     return this.db.transaction('REPEATABLE READ', async manager => {
       await manager.query("SELECT set_config('statement_timeout','8000ms',true)");
       const ranked = await this.ranking(manager, window.start, window.cutoff, null, page);
       return { period: window.period, currentPeriod: window.currentPeriod, generatedAt: new Date().toISOString(), total: ranked.total, page, hasMore: page * PAGE_SIZE < ranked.total,
-        winner: this.rankView(ranked.winner, undefined, true), items: ranked.items.map(row => this.rankView(row, undefined, true)), bonus: await this.bonus(manager, window.period) };
+        winner: this.rankView(ranked.winner, undefined, true), items: ranked.items.map(row => this.rankView(row, undefined, true)), bonus: this.bonusView(await this.bonus(manager, window.period), money) };
     });
   }
 
+  private bonusView(bonus: Record<string, unknown> | null, money: boolean) {
+    if (!bonus || money) return bonus;
+    return { period: bonus.period, userId: bonus.userId, winnerName: bonus.winnerName, createdAt: bonus.createdAt };
+  }
+
   async award(adminId: string, dto: AwardFieldBonusDto) {
-    const window = fieldPeriod(dto.period);
-    if (window.period === window.currentPeriod) throw new BadRequestException('Le bonus est attribué après la clôture du mois.');
+    if (!adminId) assertActiveSuperAdmin(null);
+    assertFieldBonusAmount(dto.amountTokens);
+    fieldBonusPeriod(dto.period);
     if (dto.note.trim().length < 10) throw new BadRequestException('Précisez le motif du bonus.');
     return this.db.transaction(async manager => {
       await manager.query("SELECT set_config('statement_timeout','10000ms',true)");
+      assertActiveSuperAdmin(await manager.findOne(User, {
+        where: { id: adminId }, select: ['role', 'status', 'isActive', 'passwordChangeRequired'],
+      }));
       await manager.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`zwanga:field-bonus:${dto.period}`]);
+      // The month may have changed while waiting for the lock.
+      const window = fieldBonusPeriod(dto.period);
       const previous = await this.bonus(manager, dto.period);
       if (previous) {
         if (previous.userId === dto.userId && Number(previous.amountTokens) === dto.amountTokens && previous.note === dto.note.trim()) return previous;

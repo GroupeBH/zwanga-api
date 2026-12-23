@@ -157,6 +157,12 @@ describe('booking destination changes', () => {
     expect(steps.completePaidRequest).not.toHaveBeenCalled();
 
     h.trip.currentLocation = point(15.34, -4.35);
+    expect(await dropoff.tryConfirmAutomaticDropoff(h.booking, dropoffEffects)).toBeNull();
+    h.booking.passengerCurrentLocation = point(15.34, -4.35);
+    h.booking.passengerLastLocationUpdateAt = new Date(0);
+    expect(await dropoff.tryConfirmAutomaticDropoff(h.booking, dropoffEffects)).toBeNull();
+    expect(dropoffRepository.confirmDropoff).not.toHaveBeenCalled();
+    h.booking.passengerLastLocationUpdateAt = new Date();
     expect(await dropoff.tryConfirmAutomaticDropoff(h.booking, dropoffEffects)).toMatchObject({ type: 'dropoff_confirmed' });
     await completion.tryCompleteTripAtDestination('trip', [h.booking], steps);
     expect(dropoffRepository.confirmDropoff).toHaveBeenCalledTimes(1);

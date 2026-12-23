@@ -13,7 +13,7 @@ import { DriverSettlementsService } from './driver-settlements.service';
 import { DriverPayout } from './entities/driver-payout.entity';
 import { DriverPayoutEvent } from './entities/driver-payout-event.entity';
 import { PaymentTransaction } from '../payments/entities/payment-transaction.entity';
-import { User, UserRole } from '../users/entities/user.entity';
+import { User, UserRole, UserStatus } from '../users/entities/user.entity';
 import {
   payoutRecoveryState,
   payoutReviewDelay,
@@ -74,9 +74,10 @@ describe('Driver payout support resolution', () => {
       ),
     };
     manager = {
-      findOne: jest.fn(async (entity) =>
+      findOne: jest.fn(async (entity, options) =>
         entity === User
-          ? { id: 'driver' }
+          ? { id: options.where.id, role: options.where.id === 'admin' ? UserRole.SUPER_ADMIN : UserRole.DRIVER,
+            isActive: true, status: UserStatus.ACTIVE, passwordChangeRequired: false }
           : entity === DriverPayout
             ? { ...payout }
             : payment
@@ -92,6 +93,7 @@ describe('Driver payout support resolution', () => {
       create: jest.fn((_entity, data) => ({ ...data })),
     };
     source = {
+      manager,
       getRepository: () => repository,
       transaction: async (work) => work(manager),
     };
@@ -162,7 +164,7 @@ describe('Driver payout support resolution', () => {
     expect(manager.save).not.toHaveBeenCalled();
   });
 
-  it('only the admin role can reach support resolution', () => {
+  it('only the super-admin role can reach support resolution', () => {
     const guard = new RolesGuard(new Reflector());
     const context = (role: UserRole) =>
       ({
@@ -171,7 +173,16 @@ describe('Driver payout support resolution', () => {
         switchToHttp: () => ({ getRequest: () => ({ user: { role } }) }),
       }) as any;
     expect(() => guard.canActivate(context(UserRole.DRIVER))).toThrow();
-    expect(guard.canActivate(context(UserRole.ADMIN))).toBe(true);
+    expect(() => guard.canActivate(context(UserRole.ADMIN))).toThrow();
+    expect(guard.canActivate(context(UserRole.SUPER_ADMIN))).toBe(true);
+  });
+  it.each(['resolve', 'close'])('rechecks database authority before %s', async (action) => {
+    manager.findOne.mockResolvedValueOnce({ role: UserRole.ADMIN, status: UserStatus.ACTIVE, isActive: true, passwordChangeRequired: false });
+    const attempt = action === 'resolve' ? service.resolveNotPaid('admin', 'payout', dto)
+      : service.closeLateSuccessIncident('admin', 'payout', dto);
+    await expect(attempt).rejects.toThrow('super administrateur');
+    expect(manager.save).not.toHaveBeenCalled();
+    expect(payments.reconcileFlexPayDriverPayout).not.toHaveBeenCalled();
   });
 
   it('rejects absent proof and string booleans at the HTTP boundary', async () => {
@@ -250,9 +261,10 @@ describe('Driver payout support resolution', () => {
   });
 
   it('re-reads success under the lock, not the stale pre-check result', async () => {
-    manager.findOne.mockImplementation(async (entity) =>
+    const originalFindOne = manager.findOne.getMockImplementation();
+    manager.findOne.mockImplementation(async (entity, options) =>
       entity === User
-        ? { id: 'driver' }
+        ? originalFindOne(entity, options)
         : entity === DriverPayout
           ? { ...payout }
           : { ...payment, status: 'succeeded' },

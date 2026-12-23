@@ -187,6 +187,9 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
 
     it('lists only own referrals with their driver status, earnings and no phone or full name', async () => {
       const confirmed = await driver('Grâce');
+      const promoted = await referral('Backoffice', { role: 'admin' });
+      await get(`/${promoted}/contact`).expect(404);
+      await get(`/${promoted}`).expect(404);
       await referral('Papy', {
         requested: true,
         kyc: 'pending',
@@ -306,11 +309,11 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       expect(body).toMatchObject({
         averageRating: 4.5,
         totalRatings: 2,
-        vehicles: [{ brand: 'Toyota', licensePlate: '1234AB01' }],
+        vehicles: [{ brand: 'Toyota', licensePlate: '•••01' }],
         earnings: { earnedTokens: 12.5 },
         rewards: [{ sourceType: 'booking_payment', rewardTokens: 7.25 }],
       });
-      expect(text).not.toMatch(/99999|Kasongo|812345678/);
+      expect(text).not.toMatch(/99999|Kasongo|812345678|1234AB01/);
     });
 
     it('lists completed driver trips only and masks private routes', async () => {

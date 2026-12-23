@@ -2,8 +2,10 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import type { ProServiceCase, ProServiceLedger } from './pro-service.entities';
 import type { CaseState, ServiceQuote } from './pro-service.types';
 import type { QuoteServiceDto, ServiceLedgerDto } from './pro-service.dto';
+import { validateDocumentQuoteDetails } from './document-quote.details';
 
 export function validateQuote(dto: QuoteServiceDto, now = Date.now()) {
+  validateDocumentQuoteDetails(dto);
   const principal = dto.totalMinor - dto.depositMinor;
   const dates = dto.installments.map((item) => Date.parse(item.dueDate));
   if (

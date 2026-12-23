@@ -10,12 +10,12 @@ import { smsError } from './sms.policy';
 // particular, repeated historical sends must not multiply recipients or credits.
 // Render only after exclusion/deduplication, once per distinct name (one empty
 // group for non-personalized messages), not once per candidate or excluded user.
-const AUDIENCE = `WITH p AS NOT MATERIALIZED (SELECT $1::jsonb a, $2::text message, $3::text suffix, $4::int days),
+const audienceSql = (audience: SmsAudienceDto) => `WITH p AS NOT MATERIALIZED (SELECT $1::jsonb a, $2::text message, $3::text suffix, $4::int days),
  input AS (SELECT value phone, row_number() OVER(PARTITION BY value) n FROM p,
    jsonb_array_elements_text(COALESCE(NULLIF(a->'phones','null'::jsonb),'[]'::jsonb))),
  candidates AS MATERIALIZED (SELECT u.id,u.phone,u."firstName",u."deletedAt",u."isActive",u.status,u."isPhoneVerified",
    zwanga_canonical_phone(u.phone) canonical FROM users u CROSS JOIN p
-  WHERE u.role IN ('driver','passenger') AND (
+  WHERE u.role IN ('driver','passenger') ${audience.segment || audience.zoneId ? "AND public.marketing_matches(u.id,p.a)" : ""} AND (
     (a->'phones' IS NOT NULL AND a->'phones'<>'null'::jsonb AND EXISTS(SELECT 1 FROM input i WHERE i.phone=zwanga_canonical_phone(u.phone))) OR
     ((a->'phones' IS NULL OR a->'phones'='null'::jsonb)
       AND (jsonb_array_length(a->'roles')=0 OR a->'roles' ? u.role::text)
@@ -45,12 +45,16 @@ const AUDIENCE = `WITH p AS NOT MATERIALIZED (SELECT $1::jsonb a, $2::text messa
     LEFT JOIN sms_opt_outs o ON o.phone=u.canonical AND o."removedAt" IS NULL
     LEFT JOIN recent_sends recent ON recent.phone=u.canonical), ranked AS (
       SELECT *,row_number() OVER(PARTITION BY phone ORDER BY id) rank FROM classified WHERE reason IS NULL
-    ), eligible AS (SELECT * FROM ranked WHERE rank=1)`;
+    ), assigned AS (SELECT r.*, CASE WHEN p.a->>'controlPercent' IS NULL THEN false ELSE
+        (('x'||substr(md5((p.a->>'experimentId')||r.id::text),1,8))::bit(32)::bigint % 100)<(p.a->>'controlPercent')::int END held
+        FROM ranked r CROSS JOIN p WHERE r.rank=1), eligible AS (SELECT * FROM assigned WHERE NOT held)`;
 
 @Injectable()
 export class SmsAudienceService {
   constructor(private readonly config: SmsMarketingConfig) {}
   args(audience: SmsAudienceDto, message: string) {
+    if (!!audience.controlPercent !== !!audience.experimentId)
+      smsError('SMS_INVALID_EXPERIMENT', 'Le pourcentage témoin et un identifiant d’expérience sont requis ensemble.');
     if (
       audience.signedUpFrom &&
       audience.signedUpTo &&
@@ -69,8 +73,8 @@ export class SmsAudienceService {
   }
   async estimate(m: EntityManager, audience: SmsAudienceDto, message: string) {
     const [row] = await m.query(
-      `${AUDIENCE}
-      SELECT (SELECT count(*)::int FROM eligible) recipients,
+      `${audienceSql(audience)}
+      SELECT (SELECT count(*)::int FROM eligible) recipients, (SELECT count(*)::int FROM assigned WHERE held) controls,
       COALESCE((SELECT sum(n*sms_segments(sms_render(p.message,texts.name,p.suffix)))::int
         FROM (SELECT name,count(*) n FROM eligible GROUP BY name) texts CROSS JOIN p),0) segments,
       (SELECT coalesce(jsonb_object_agg(reason,n),'{}') FROM
@@ -83,6 +87,7 @@ export class SmsAudienceService {
     );
     return {
       recipients: row.recipients,
+      ...(audience.controlPercent ? { controlRecipients: row.controls } : {}),
       segments: row.segments,
       credits: row.segments * this.config.credits,
       excluded: {
@@ -106,7 +111,7 @@ export class SmsAudienceService {
     message: string,
   ) {
     await m.query(
-      `${AUDIENCE}, texts AS MATERIALIZED (SELECT names.name,sms_render(p.message,names.name,p.suffix) rendered
+      `${audienceSql(audience)}, ${audience.controlPercent ? 'controls AS (INSERT INTO marketing_sms_control ("campaignId","userId") SELECT $5::uuid,id FROM assigned WHERE held),' : ''} texts AS MATERIALIZED (SELECT names.name,sms_render(p.message,names.name,p.suffix) rendered
         FROM (SELECT DISTINCT name FROM eligible) names CROSS JOIN p),
       costs AS MATERIALIZED (SELECT rendered,sms_segments(rendered) segments FROM (SELECT DISTINCT rendered FROM texts) rendered_texts),
       frozen AS MATERIALIZED (SELECT e.id,e.phone,t.rendered,c.segments,sms_new_code() code FROM eligible e

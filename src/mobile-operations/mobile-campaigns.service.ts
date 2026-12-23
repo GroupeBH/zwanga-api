@@ -20,6 +20,7 @@ import { campaignCategory, nativeBuild } from './mobile-policy';
 import { mobileAudit, requestHash } from './mobile-audit';
 import { installationProof } from './mobile-installations.service';
 import { MOBILE_AUDIENCE_SQL, mobileTick } from './mobile-campaign-delivery';
+import { UserRole } from '../users/entities/user.entity';
 import { StoreAccess } from '../store-management/store.permissions';
 
 @Injectable()
@@ -30,7 +31,12 @@ export class MobileCampaignsService {
     private readonly config: MobileConfig,
     private readonly access: StoreAccess,
   ) {}
-  async save(actor: string, dto: MobileCampaignDto, revision?: number) {
+  private checkCategory(role: UserRole | undefined, category: string) {
+    if (role === UserRole.MARKETING_MANAGER && category !== 'marketing')
+      throw new ForbiddenException('Campagne hors du périmètre marketing.');
+  }
+  async save(actor: string, dto: MobileCampaignDto, revision?: number, role?: UserRole) {
+    this.checkCategory(role, campaignCategory(dto.kind));
     this.config.assertEnabled();
     if (
       Date.parse(dto.expiresAt) <= Date.now() ||
@@ -47,6 +53,10 @@ export class MobileCampaignsService {
         ? { belowBuild: nativeBuild(dto.audience.belowBuild) }
         : {}),
     };
+    if ((audience.segment || audience.zoneId) &&
+      (audience.population === 'anonymous' || campaignCategory(dto.kind) !== 'marketing')) {
+      throw new BadRequestException('Un segment de comptes exige une campagne marketing liée à un compte.');
+    }
     if (audience.belowBuild && !audience.platform)
       throw new BadRequestException(
         'Un seuil de build exige une plateforme précise.',
@@ -66,6 +76,7 @@ export class MobileCampaignsService {
         `SELECT * FROM mobile_campaigns WHERE id=$1 FOR UPDATE`,
         [dto.id],
       );
+      if (old) this.checkCategory(role, old.category);
       if (revision === undefined && old) {
         if (old.requestHash !== hash || old.createdBy !== actor)
           throw new ConflictException('Identifiant déjà utilisé.');
@@ -102,7 +113,7 @@ export class MobileCampaignsService {
       return row;
     });
   }
-  async preview(id: string) {
+  async preview(id: string, role?: UserRole) {
     this.config.assertEnabled();
     return this.db.transaction(async (m) => {
       await m.query(`SET LOCAL statement_timeout='5s'`);
@@ -111,6 +122,7 @@ export class MobileCampaignsService {
         [id],
       );
       if (!campaign) throw new NotFoundException();
+      this.checkCategory(role, campaign.category);
       const [row] = await m.query(
         `SELECT count(*)::int AS eligible FROM app_update_installations c
         CROSS JOIN mobile_campaigns m WHERE m.id=$1 AND ${MOBILE_AUDIENCE_SQL}`,
@@ -129,6 +141,7 @@ export class MobileCampaignsService {
     id: string,
     action: 'approve' | 'launch' | 'cancel',
     dto: MobileLaunchDto | MobileRevisionDto,
+    role?: UserRole,
   ) {
     this.config.assertEnabled();
     if (action === 'launch' && !this.config.campaignsEnabled)
@@ -139,6 +152,7 @@ export class MobileCampaignsService {
         [id],
       );
       if (!row) throw new NotFoundException();
+      this.checkCategory(role, row.category);
       if (row.revision !== dto.revision)
         throw new ConflictException(
           'Rechargez la campagne avant de confirmer.',
@@ -200,11 +214,13 @@ export class MobileCampaignsService {
           [campaign.launchedBy, 'mobile.campaigns.launch'],
         ] as const) {
           const [user] = await m.query(
-            'SELECT id,role FROM users WHERE id=$1 AND "isActive"',
+            `SELECT id,role FROM users WHERE id=$1 AND "isActive"
+              AND (role::text<>'marketing_manager' OR (status='active' AND "deletedAt" IS NULL AND "passwordChangeRequired"=false))`,
             [actor],
           );
           if (
             !user ||
+            (user.role === UserRole.MARKETING_MANAGER && campaign.category !== 'marketing') ||
             !(await this.access.permissions(user.id, user.role)).includes(
               permission,
             )
@@ -285,16 +301,21 @@ export class MobileCampaignsService {
       );
     }
   }
-  async list(q: MobilePageDto) {
+  async list(q: MobilePageDto, role?: UserRole) {
     this.config.assertEnabled();
     const items = await this.db.query(
-      `SELECT * FROM mobile_campaigns ORDER BY "createdAt" DESC,id LIMIT $1 OFFSET $2`,
-      [q.limit, (q.page - 1) * q.limit],
+      `SELECT * FROM mobile_campaigns WHERE (NOT $3::boolean OR category='marketing') ORDER BY "createdAt" DESC,id LIMIT $1 OFFSET $2`,
+      [q.limit, (q.page - 1) * q.limit, role === UserRole.MARKETING_MANAGER],
     );
     return { items, page: q.page, limit: q.limit };
   }
-  async stats(id: string) {
+  async stats(id: string, role?: UserRole) {
     this.config.assertEnabled();
+    if (role === UserRole.MARKETING_MANAGER) {
+      const [campaign] = await this.db.query('SELECT category FROM mobile_campaigns WHERE id=$1', [id]);
+      if (!campaign) throw new NotFoundException();
+      this.checkCategory(role, campaign.category);
+    }
     const [stats] = await this.db.query(
       `SELECT count(*)::int AS queued,
       count(*) FILTER (WHERE n.status='sent')::int AS "providerAccepted",

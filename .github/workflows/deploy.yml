@@ -7,7 +7,6 @@ on:
   workflow_dispatch:
 
 permissions:
-  id-token: write
   contents: read
 
 concurrency:
@@ -25,8 +24,8 @@ env:
   DEPLOY_BRANCH: release
 
 jobs:
-  test-build-deploy:
-    name: Test, publish and deploy
+  verify:
+    name: Verify the release without AWS access
     # Native ARM64 runner: avoids QEMU emulation crashes while building
     # the linux/arm64 image used by the ECS Fargate Graviton task.
     runs-on: ubuntu-24.04-arm
@@ -34,9 +33,10 @@ jobs:
 
     steps:
       - name: Checkout source code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Block deployment on exposed secrets or Terraform artifacts
         uses: ./.github/actions/secret-scan
@@ -48,7 +48,7 @@ jobs:
         run: bash infra-aws/scripts/check-infra-documentation.sh "${BASE_SHA}" "${HEAD_SHA}"
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: ".nvmrc"
           cache: npm
@@ -82,6 +82,7 @@ jobs:
           npm run test:dependencies
           npm run test:load:journeys:unit
           node --test test/background-jobs-infra.test.cjs test/ssm-env-import.test.cjs test/terraform-database-import.test.cjs
+          node --test test/http-deploy-preflight.test.cjs test/audit-priority-infra.test.cjs
           node --test test/secret-scan.test.cjs test/ci-integration-policy.test.cjs test/observability-kms.test.cjs test/capacity-budget.test.cjs test/terraform-backend.test.cjs test/load/production-readonly.test.cjs test/load/production-monitoring.test.cjs
 
       - name: Check known runtime vulnerabilities
@@ -107,6 +108,21 @@ jobs:
       - name: Compile NestJS
         run: npm run build
 
+  deploy:
+    needs: verify
+    if: github.ref == 'refs/heads/release'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: ".nvmrc"
       - name: Validate deployment variables
         shell: bash
         run: |
@@ -123,7 +139,7 @@ jobs:
           : "${ECS_SERVICE:?Configure the ECS_SERVICE repository variable}"
 
       - name: Configure temporary AWS credentials through OIDC
-        uses: aws-actions/configure-aws-credentials@v6.2.3
+        uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
         with:
           role-to-assume: ${{ env.AWS_ROLE_ARN }}
           role-session-name: GitHubActions-${{ github.run_id }}
@@ -133,14 +149,14 @@ jobs:
 
       - name: Log in to Amazon ECR
         id: ecr-login
-        uses: aws-actions/amazon-ecr-login@v2
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Build and push immutable and deployment tags
         id: docker-build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: ./Dockerfile
@@ -171,7 +187,7 @@ jobs:
           definition_file="$(mktemp "${RUNNER_TEMP}/zwanga-task.XXXXXX.json")"
           trap 'rm -f -- "${definition_file}"' EXIT
           aws ecs describe-task-definition --task-definition "${family}" --output json |
-            node infra-aws/scripts/pin-task-definition.cjs "${ECS_APP_CONTAINER}" "${PINNED_IMAGE}" > "${definition_file}"
+            node infra-aws/scripts/pin-task-definition.cjs "${ECS_APP_CONTAINER}" "${PINNED_IMAGE}" --require-trusted-proxy > "${definition_file}"
           revision="$(aws ecs register-task-definition --cli-input-json "file://${definition_file}" --query 'taskDefinition.taskDefinitionArn' --output text)"
           [[ -n "${revision}" && "${revision}" != "None" ]]
           echo "task_definition=${revision}" >> "${GITHUB_OUTPUT}"
@@ -216,48 +232,14 @@ jobs:
 
           migration_task_arn="$(jq -r '.tasks[0].taskArn // empty' <<< "${run_task_output}")"
           if [[ -z "${migration_task_arn}" ]]; then
-            echo "Failed to start migration task:"
-            echo "${run_task_output}"
+            echo "Failed to start migration task. Inspect ECS events privately."
             exit 1
           fi
 
           echo "migration_task_arn=${migration_task_arn}" >> "${GITHUB_OUTPUT}"
           echo "Started migration task: ${migration_task_arn}"
 
-          print_migration_logs() {
-            local task_id="${migration_task_arn##*/}"
-            local name_prefix="${ECS_CLUSTER%-cluster}"
-            local log_group="/ecs/${name_prefix}/${ECS_APP_CONTAINER}"
-            local log_stream_prefix="${ECS_APP_CONTAINER}/${ECS_APP_CONTAINER}/${task_id}"
-
-            echo "::group::CloudWatch logs for migration task"
-            echo "Log group: ${log_group}"
-            echo "Log stream prefix: ${log_stream_prefix}"
-
-            if ! log_events="$(aws logs get-log-events \
-              --log-group-name "${log_group}" \
-              --log-stream-name "${log_stream_prefix}" \
-              --limit 100 \
-              --output json 2>&1)"; then
-              echo "Unable to fetch CloudWatch logs:"
-              echo "${log_events}"
-              echo "::endgroup::"
-              return 0
-            fi
-
-            if ! jq -e '.events | length > 0' <<< "${log_events}" >/dev/null; then
-              echo "No CloudWatch log event found for this migration task yet."
-              echo "::endgroup::"
-              return 0
-            fi
-
-            jq -r '.events[] | .message' <<< "${log_events}"
-            echo "::endgroup::"
-          }
-
-          aws ecs wait tasks-stopped \
-            --cluster "${ECS_CLUSTER}" \
-            --tasks "${migration_task_arn}"
+          aws ecs wait tasks-stopped --cluster "${ECS_CLUSTER}" --tasks "${migration_task_arn}"
 
           task_result="$(aws ecs describe-tasks \
             --cluster "${ECS_CLUSTER}" \
@@ -268,13 +250,10 @@ jobs:
             --arg container "${ECS_APP_CONTAINER}" \
             '.tasks[0].containers[] | select(.name == $container) | .exitCode // empty' \
             <<< "${task_result}")"
-          stopped_reason="$(jq -r '.tasks[0].stoppedReason // ""' <<< "${task_result}")"
 
           if [[ "${exit_code}" != "0" ]]; then
             echo "Migration task failed with exit code: ${exit_code:-unknown}"
-            echo "Stopped reason: ${stopped_reason}"
-            print_migration_logs
-            echo "${task_result}"
+            echo "Inspect ECS events and migration logs privately in CloudWatch."
             exit 1
           fi
 

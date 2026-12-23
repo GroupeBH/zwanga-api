@@ -9,6 +9,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { runScheduledTask } from '../common/scheduled-task';
 import { In, LessThan, Repository } from 'typeorm';
 import {
   PawaPayRefund,
@@ -21,6 +22,7 @@ import {
   PaymentTransaction,
 } from './entities/payment-transaction.entity';
 import { PawaPayService } from './pawapay.service';
+import { pawaPayOperations } from './pawapay-configuration';
 import { PaymentsService } from './payments.service';
 import { assertPawaPayId } from './pawapay-snapshot';
 import type { PawaPayPaymentSnapshot } from './pawapay.types';
@@ -58,32 +60,7 @@ export class PawaPayOperationsService {
         : []
       ).map((currency) => ({
         currency: currency.currency,
-        operationTypes: (Array.isArray(currency.operationTypes)
-          ? (currency.operationTypes as Array<Record<string, unknown>>)
-          : []
-        )
-          .map((operation) => {
-            const type =
-              typeof operation.operationType === 'string'
-                ? operation.operationType
-                : ['DEPOSIT', 'PAYOUT'].find((name) => name in operation);
-            if (!type || !['DEPOSIT', 'PAYOUT'].includes(type)) return null;
-            const detail =
-              typeof operation[type] === 'object' && operation[type]
-                ? (operation[type] as Record<string, unknown>)
-                : operation;
-            return {
-              type,
-              status: detail.status,
-              minAmount: detail.minTransactionLimit,
-              maxAmount: detail.maxTransactionLimit,
-              decimalsInAmount: detail.decimalsInAmount,
-              authType: detail.authType,
-              pinPrompt: detail.pinPrompt,
-              pinPromptInstructions: detail.pinPromptInstructions,
-            };
-          })
-          .filter(Boolean),
+        operationTypes: pawaPayOperations(currency.operationTypes),
       })),
     }));
   }
@@ -146,7 +123,9 @@ export class PawaPayOperationsService {
         if (existing) {
           if (
             existing.paymentTransactionId !== payment.id ||
-            Number(existing.amount) !== amount
+            Number(existing.amount) !== amount ||
+            existing.reason !== dto.reason.trim() ||
+            (existing.businessReversalReference ?? null) !== (dto.businessReversalReference?.trim() ?? null)
           ) {
             throw new BadRequestException(
               'Identifiant de remboursement déjà utilisé',
@@ -199,13 +178,19 @@ export class PawaPayOperationsService {
     return this.submitRefund(refund);
   }
 
-  async retryRefund(refundId: string): Promise<PawaPayRefund> {
+  async retryRefund(refundId: string, dto: PawaPayCreateRefundDto): Promise<PawaPayRefund> {
     if (this.configService.get<string>('PAWAPAY_REFUNDS_ENABLED') !== 'true') {
       throw new BadRequestException(
         'Les remboursements PawaPay ne sont pas activés',
       );
     }
     const refund = await this.getRefund(refundId);
+    if (
+      dto.refundId.toLowerCase() !== refund.id.toLowerCase() ||
+      dto.paymentTransactionId.toLowerCase() !== refund.paymentTransactionId.toLowerCase() ||
+      dto.amount !== Number(refund.amount) || dto.reason.trim() !== refund.reason ||
+      (dto.businessReversalReference?.trim() ?? null) !== (refund.businessReversalReference ?? null)
+    ) throw new BadRequestException('Le remboursement diffère de la demande initiale');
     if (
       [PawaPayRefundStatus.COMPLETED, PawaPayRefundStatus.FAILED].includes(
         refund.status,
@@ -373,7 +358,11 @@ export class PawaPayOperationsService {
     return this.checkRefund(refund.id);
   }
 
-  @Cron(CronExpression.EVERY_MINUTE)
+  @Cron(CronExpression.EVERY_MINUTE, { waitForCompletion: true })
+  async scheduleReconcilePending() {
+    await runScheduledTask(this.refundRepository.manager, 'pawapay-refunds', 60, () => this.reconcilePending());
+  }
+
   async reconcilePending(): Promise<void> {
     if (
       this.reconciling ||

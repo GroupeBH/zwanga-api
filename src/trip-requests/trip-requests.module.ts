@@ -1,3 +1,4 @@
+import { RequestMapGateway } from './request-map.gateway';
 import { RequestDriverQueue } from './dispatch/request-driver-queue';
 import { DriverAvailabilityWakeups } from './dispatch/driver-availability-wakeups';
 import { DriverAvailabilityChanges } from './dispatch/driver-availability-changes';
@@ -6,6 +7,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TripRequestsService } from './trip-requests.service';
+import { RideRescuesController } from './ride-rescues.controller';
 import { TripRequestsController } from './trip-requests.controller';
 import { TripRequest } from './entities/trip-request.entity';
 import { DriverOffer } from './entities/driver-offer.entity';
@@ -37,8 +39,8 @@ import { DriverDispatchController } from './dispatch/dispatch.controller';
     WeatherModule,
     TripRequestRecoveryModule,
   ],
-  controllers: [DriverDispatchController, TripRequestsController, SharedTripOffersController],
-  providers: [RequestDriverQueue, DriverAvailabilityWakeups, DriverAvailabilityChanges, SequentialDispatchService, TripRequestsService, DriverDispatchService, SharedTripOffersService],
+  controllers: [RideRescuesController, DriverDispatchController, TripRequestsController, SharedTripOffersController],
+  providers: [RequestMapGateway, RequestDriverQueue, DriverAvailabilityWakeups, DriverAvailabilityChanges, SequentialDispatchService, TripRequestsService, DriverDispatchService, SharedTripOffersService],
   exports: [TripRequestsService],
 })
 export class TripRequestsModule {}

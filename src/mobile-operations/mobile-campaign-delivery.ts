@@ -33,6 +33,7 @@ export const MOBILE_AUDIENCE_SQL = `NOT (c."mobileMetadata" ? 'deletedAt')
     WHEN 'all' THEN true WHEN 'anonymous' THEN c."userId" IS NULL WHEN 'linked' THEN c."userId" IS NOT NULL
     ELSE EXISTS (SELECT 1 FROM users u WHERE u.id=c."userId" AND u."isActive" AND u.role::text=m.audience->>'population') END)
   AND (c."userId" IS NULL OR EXISTS (SELECT 1 FROM users u WHERE u.id=c."userId" AND u."isActive"))
+  AND ((m.audience->>'segment' IS NULL AND m.audience->>'zoneId' IS NULL) OR public.marketing_matches(c."userId",m.audience))
   AND c."mobileMetadata"->'preferences'->>m.category='true'
   AND c.enabled AND c."pushToken" IS NOT NULL AND c."mobileMetadata"->>'pushProvider'='fcm'
   AND c."mobileMetadata"->>'notificationPermission' IN ('granted','provisional')
@@ -56,8 +57,9 @@ export async function mobileCampaignToken(
     AND m.state IN ('running','completed') AND m."expiresAt">now() AND ${MOBILE_AUDIENCE_SQL}
     AND NOT EXISTS (SELECT 1 FROM (VALUES (m."approvedBy",'mobile.campaigns.approve'),(m."launchedBy",'mobile.campaigns.launch')) a(id,permission)
       LEFT JOIN users u ON u.id=a.id LEFT JOIN store_access_grants g ON g."userId"=u.id
-      WHERE u.id IS NULL OR NOT u."isActive" OR u.role NOT IN ('super_admin','admin','marketer')
-        OR (u.role<>'super_admin' AND NOT COALESCE(g.permissions ? a.permission,false)))`,
+      WHERE u.id IS NULL OR NOT u."isActive" OR u.role NOT IN ('super_admin','admin','marketer','marketing_manager')
+        OR (u.role::text='marketing_manager' AND (m.category<>'marketing' OR u.status IS DISTINCT FROM 'active' OR u."deletedAt" IS NOT NULL OR u."passwordChangeRequired" IS DISTINCT FROM false))
+        OR (u.role<>'super_admin' AND NOT COALESCE(g.permissions ? a.permission, g."userId" IS NULL AND u.role::text='marketing_manager')))`,
     [data.installationId, data.campaignId],
   );
   return row?.pushToken ?? null;

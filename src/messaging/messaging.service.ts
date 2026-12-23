@@ -2,6 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { HttpService } from '@nestjs/axios';
 import { firstValueFrom, timeout } from 'rxjs';
+import { MobishastraSmsService } from '../otp/mobishastra-sms.service';
+import { assertPublicDestination } from '../otp/public-otp.policy';
 
 export interface MessagingMessage {
   to: string; // Numero au format international (ex: +243900000000)
@@ -23,6 +25,7 @@ export class MessagingService {
   constructor(
     private readonly httpService: HttpService,
     private readonly configService: ConfigService,
+    private readonly mobishastra: MobishastraSmsService,
   ) {
     const infobipBaseUrl = this.configService.get<string>('INFOBIP_BASE_URL') || '';
     const explicitApiUrl =
@@ -56,6 +59,40 @@ export class MessagingService {
   /**
    * Envoie un message WhatsApp a un numero de telephone
    */
+  /** Separate channel receipts. Never log the body, destination, OTP or provider errors. */
+  async sendGuestMessage(channel: 'sms' | 'whatsapp', to: string, message: string): Promise<boolean> {
+    if (!/^\+[1-9]\d{7,14}$/.test(to) || !message || message.length > 500) return false;
+    try {
+      assertPublicDestination(this.configService, to.slice(1));
+      if (channel === 'sms') {
+        const provider = this.configService.get<string>('GUEST_SMS_PROVIDER') ?? 'keccel';
+        if (provider === 'mobishastra') {
+          await this.mobishastra.sendGuestText(to.slice(1), message);
+          return true;
+        }
+        if (provider !== 'keccel') return false;
+        if (!this.keccelSmsEnabled || !this.keccelToken || !this.keccelFrom ||
+            !this.keccelSmsUrl.startsWith('https://')) return false;
+        const { data } = await firstValueFrom(this.httpService.post(this.keccelSmsUrl, {
+          token: this.keccelToken, from: this.keccelFrom, to, message,
+        }, { timeout: 5000, maxRedirects: 0 }).pipe(timeout(5500)));
+        return typeof data === 'string' ? /^(sent|success|ok)$/i.test(data.trim()) :
+          !!data && this.isKeccelSmsSuccess(data);
+      }
+      if (!this.whatsappEnabled || !this.apiKey || !this.from || !this.apiUrl.startsWith('https://')) return false;
+      const template = this.configService.get<string>('GUEST_WHATSAPP_TEMPLATE')?.trim();
+      const payload = template ? { messages: [{ from: this.from, to, content: {
+        templateName: template, language: 'fr', templateData: { body: { placeholders: [message] } },
+      } }] } : { from: this.from, to, content: { text: message } };
+      const url = template ? new URL('/whatsapp/1/message/template', this.apiUrl).href : this.apiUrl;
+      const { data } = await firstValueFrom(this.httpService.post(url, payload, {
+        headers: { Authorization: 'App ' + this.apiKey }, timeout: 5000, maxRedirects: 0,
+      }).pipe(timeout(5500)));
+      const info = data?.messages?.[0] ?? data?.results?.[0] ?? data;
+      return [1, 3].includes(Number(info?.status?.groupId));
+    } catch { return false; }
+  }
+
   async sendMessage(
     to: string,
     message: string,

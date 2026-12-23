@@ -1,4 +1,5 @@
 'use strict';
+require('../account-phone-network-guard.cjs');
 // Owned loopback HTTPS origin + CONNECT proxy only. No .env or cloud service.
 const assert = require('node:assert/strict');
 const { context, trace, SpanKind } = require('@opentelemetry/api');

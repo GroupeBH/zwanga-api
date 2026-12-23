@@ -1,4 +1,5 @@
 'use strict';
+require('../account-phone-network-guard.cjs');
 
 // Child-process fixture: patch HTTP before loading Nest/Axios, as ADOT does.
 // Every connection terminates on loopback. No .env, AWS or real SMS.

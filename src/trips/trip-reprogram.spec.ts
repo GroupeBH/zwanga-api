@@ -171,7 +171,7 @@ describe('Reprogram an expired public trip without altering its history', () => 
   ])(
     'refuses active reservations or previously embarked passengers: %j',
     async (booking) => {
-      const ctx = build({ bookings: [booking as Booking] });
+      const ctx = build({ bookings: [Object.assign(new Booking(), booking)] });
       await expect(
         ctx.service.reprogram('old', 'driver', dto),
       ).rejects.toBeInstanceOf(BadRequestException);

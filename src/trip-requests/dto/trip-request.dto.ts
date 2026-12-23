@@ -1,4 +1,6 @@
 import {
+  IsObject,
+  ValidateNested,
   IsString,
   IsNotEmpty,
   IsNumber,
@@ -14,6 +16,8 @@ import {
   ArrayUnique,
   ValidateIf,
 } from 'class-validator';
+import { Type } from 'class-transformer';
+import { GuestPassengerDto } from '../guest-passenger';
 import { ApiProperty, OmitType } from '@nestjs/swagger';
 import { TripPaymentMode } from '../../payments/enums/trip-payment-mode.enum';
 import { VehicleType } from '../../vehicles/entities/vehicle.entity';
@@ -26,6 +30,11 @@ export class ReleaseOverdueDriverDto {
 }
 
 export class CreateTripRequestDto {
+  @ApiProperty({ required: false, type: GuestPassengerDto })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsObject() @ValidateNested() @Type(() => GuestPassengerDto)
+  guestPassenger?: GuestPassengerDto;
+
   @ApiProperty({ required: false, description: 'Continuation après refus de destination, contrôlée côté serveur.' })
   @IsOptional() @IsUUID()
   destinationRecoveryId?: string;

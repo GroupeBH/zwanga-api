@@ -100,7 +100,15 @@ describe('SMS HTTP routes (isolated, signed synthetic JWTs)', () => {
         .expect(401);
     expect(campaigns.status).not.toHaveBeenCalled();
   });
-  it.each(['admin', 'super_admin', 'marketer'])(
+  it('keeps nominative routes out of the marketing manager role', async () => {
+    const base = '/api/v1/admin/sms-marketing/';
+    for (const path of ['opt-outs', 'campaigns/' + id + '/recipients'])
+      await request(app.getHttpServer()).get(base + path)
+        .auth(token('marketing_manager'), { type: 'bearer' }).expect(403);
+    await request(app.getHttpServer()).post(base + 'opt-outs')
+      .auth(token('marketing_manager'), { type: 'bearer' }).send({}).expect(403);
+  });
+  it.each(['admin', 'super_admin', 'marketer', 'marketing_manager'])(
     'allows authenticated read for %s',
     async (role) => {
       await request(app.getHttpServer())

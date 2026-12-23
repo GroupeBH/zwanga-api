@@ -9,6 +9,7 @@ import {
 } from './pro-service.entities';
 import { ProServiceStore } from './pro-service.store';
 import { ProServiceWorkflow } from './pro-service.workflow';
+import { financialSummary } from './pro-service.policy';
 
 const terms = {
   version: 'test-v1',
@@ -84,6 +85,30 @@ function fixture() {
   };
 }
 describe('Pro services workflow and legal lock', () => {
+  it('keeps itemized costs through quote, acceptance, funding and partial/full repayments', async () => {
+    const f = fixture();
+    f.item.application = { documents: ['carte-rose'] } as any;
+    const dto = { ...f.item.quote!, costBreakdown: { documents: [{ code: 'carte-rose', amountMinor: 900000 }], feesMinor: 100000 },
+      repaymentInstructions: 'Canal de test. Faire valider chaque versement.' };
+    await f.workflow.quote('case', 'admin', dto);
+    const agreed = structuredClone(f.item.quote);
+    await f.workflow.accept('case', 'owner', { quoteVersion: 2, consent: true });
+    const entries: any[] = [];
+    f.manager.find.mockImplementation(async () => [...entries]);
+    f.manager.save.mockImplementation(async (...args) => {
+      const value = args.at(-1);
+      if (args[0] === ProServiceLedger) entries.push({ ...value, id: `entry-${entries.length}` });
+      return value;
+    });
+    for (const [kind, amountMinor] of [['deposit', 200000], ['funding', 800000], ['repayment', 300000], ['repayment', 500000]] as const) {
+      await f.finance.record('case', 'admin', { kind, amountMinor, reference: `test-${entries.length}`, evidence: 'Synthetic proof only' });
+      expect(f.item.quote).toEqual(agreed);
+      if (kind === 'repayment' && amountMinor === 300000) expect(financialSummary(f.item.quote, entries).balanceMinor).toBe(500000);
+    }
+    expect(financialSummary(f.item.quote, entries)).toMatchObject({ settled: true, balanceMinor: 0, repaidMinor: 800000, depositPaidMinor: 200000 });
+    await expect(f.workflow.quote('case', 'admin', dto)).rejects.toThrow('plus recevoir');
+    expect(f.item.quote).toEqual(agreed);
+  });
   it('blocks acceptance when no validated contract exists', async () => {
     const f = fixture();
     f.offering.terms = null as any;

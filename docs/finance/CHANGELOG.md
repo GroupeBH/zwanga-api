@@ -1,5 +1,220 @@
 # Journal des modifications financières
 
+## 2026-12-17 — Priorité de FlexPay
+
+- Le choix du prestataire principal par le serveur prévaut désormais sur
+  `preferredProvider` pour les dépôts et les versements. Le profil isolé de
+  recette pawaPay et le secours temporaire restent disponibles.
+- Les [réglages de production pendant l’intégration](pawapay-backend.md#production-pendant-lintégration)
+  gardent les nouvelles opérations pawaPay désactivées. Aucune migration.
+
+## 2026-12-17 — Refus pawaPay avant envoi et réponses client
+
+- Un versement sous le minimum de l'opérateur renvoyait 502 et accusait le
+  compte Mobile Money du conducteur. Il renvoie maintenant 400 avec le code
+  `PAYMENT_AMOUNT_OUT_OF_RANGE` et les limites. Les gains sont libérés.
+  La bascule vers l'autre prestataire autorisé reste possible.
+- Un opérateur différent de celui prédit par pawaPay est refusé avant l'envoi.
+  Le client peut le maintenir avec `pawaPayOperatorConfirmed`.
+- Les versements conducteur, `/payments/my-transactions` et
+  `/payments/:orderNumber/status` ne renvoient plus les réponses brutes du
+  prestataire ni l'URL de callback. Détails dans le
+  [guide pawaPay](pawapay-backend.md#refus-avant-envoi). Aucune migration.
+
+## 2026-12-17 — Secours Mobile Money pawaPay
+
+- Bascule protégée par verrou de transaction pour les dépôts et les retraits
+  conducteur et parrainage. Une réponse incertaine reste à rapprocher chez
+  le premier prestataire. Le secours peut prendre les nouvelles demandes de
+  la même catégorie pendant 60 secondes.
+- L'identifiant pawaPay est enregistré avant l'envoi. Une confirmation
+  concurrente empêche le changement de prestataire. Le rapprochement appelle
+  une seule fois la finalisation métier par passage.
+- Les signatures sortantes acceptent P-384 et les anciennes clés P-256.
+  Le [guide d'activation](pawapay-backend.md) et `node scripts/check-pawapay.cjs`
+  permettent de préparer les deux environnements sans exposer les secrets.
+  Cette évolution utilise le schéma existant et laisse les activations séparées.
+- Le 17 décembre, la lecture de la configuration sandbox a confirmé les dépôts
+  et versements RDC chez Airtel, Orange et Vodacom en CDF et USD. Les chemins
+  de callback déclarés restent à vérifier. Les méthodes disponibles et les
+  contrôles de montant lisent désormais aussi la forme objet de `operationTypes`
+  et les bornes `minAmount` et `maxAmount`. Aucun ordre n'a été envoyé.
+
+## 2026-12-17 — Estimation d’une descente anticipée
+
+- Le dialogue passager appelle `POST /bookings/:id/interruption-request/preview?purpose=early_stop`.
+  Le serveur relit la réservation du passager authentifié sur un trajet en cours
+  et vérifie son embarquement. La position transmise dans le corps est ignorée
+  pour cet aperçu. Il ne crée aucune demande, preuve de prix ou écriture financière.
+- Le champ `estimateSource` vaut `driver` pour une position conducteur récente
+  ou `passenger` pour une estimation indicative sur la position enregistrée du
+  passager. La fraîcheur reste limitée à 90 secondes, avec 5 secondes de tolérance
+  d’horloge. Si ces positions ou la distance manquent, `range` renvoie le minimum
+  et le prix initial sans `passengerAmount` ni distance inventée. Les frais
+  d’attente déjà inclus (`waitingFeeAmount`) sont fixes. Le minimum reste plafonné
+  au prix passager, attente comprise.
+- Sans ce paramètre, le parcours de sortie après un refus de destination conserve
+  son devis et ses contrôles. Seule la position du conducteur peut justifier le
+  montant à la confirmation. Une position conducteur périmée bloque toujours
+  cette opération. Déployer le backend avant le client mobile.
+- Tests locaux avec GPS et itinéraires simulés, dont le passage de deux positions
+  périmées à une position passager puis conducteur. PostgreSQL isolé confirme
+  qu’aucun devis de sortie n’est enregistré lors de ces trois aperçus.
+
+## 2026-12-17 — Autorité de débit à l'arrivée et décisions de remboursement (local)
+
+- N47/F1 : une position ou déclaration conducteur seule ne débite plus les jetons.
+  Le débit relit les preuves sous verrou de réservation : action du passager,
+  déclaration passager, dépose anticipée acceptée, arrêt chiffré accepté, ou GPS
+  concordants récents. Sans preuve, le paiement reste à confirmer par le passager.
+- Un échec de capture ne réécrit plus une copie périmée du paiement : relecture,
+  sans écraser un paiement concurrent réussi. La récupération d'un débit historique
+  ne crée toujours aucun nouveau débit.
+- N55 : une proposition ne remplace plus une décision approuvée en attente
+  d'exécution ; permissions de détail alignées. Pas de remboursement exécuté ici.
+- N56 : ajout de la contrainte de revue `NOT VALID` en 167000, validation séparée
+  en 169000 ; exécuter les migrations avec une transaction par migration (`each`).
+- Correctifs locaux uniquement. Le GPS client n'est pas une preuve indépendante
+  contre une collusion ou une falsification coordonnée des deux appareils.
+
+## 2026-12-15 — Raccordement admin de la revue des retours (N39, local)
+
+- File, anciens cas sans dossier, proposition explicite en FC, décision indépendante
+  et historique paginé dans `zwanga-admin`, sans modification des feuilles de style.
+- Droits `refundRead/refundWrite` et permissions par dossier issus du backend ;
+  navigation depuis Gestion du crédit et la cloche, cache de lecture non persistant.
+- Doubles clics, confirmations périmées et réponses ambiguës protégés ; une
+  approbation est affichée comme non exécutée, jamais comme un remboursement.
+- L'exécution compensatoire reste à développer avec provenance des fonds,
+  revalidation de la décision, idempotence et rapprochement. Aucun solde modifié,
+  aucun appel financier réel, aucune migration supplémentaire ou mise en production.
+- [Parcours, contrat et recette](credit-refund-reviews.md).
+
+## 2026-12-15 — File d'arbitrage des retours/refus de crédit (N39, local)
+
+- Module `financing/refunds` et repository : dossier atomique avec le retour,
+  alertes en outbox, file et historique paginés, propositions motivées et décision
+  par un second responsable indépendant. Les grants sont relus en base, y compris
+  sur rejeu ; une situation financière modifiée interdit l'approbation périmée.
+- Aucune exécution financière : état explicite `approved_pending_execution`,
+  suspension conservée, ni remboursement, ni remise de dette automatique. Admin
+  et exécution compensatoire restent à raccorder ; N39 reste partiellement ouvert.
+- Migration additive `1780000168000`, aucune nouvelle variable. Backlog et reprise
+  contrôlée par dossier pour les anciens cas, sans traitement de masse automatique.
+- Retour sérialisé avec le recouvrement ; le worker recontrôle l'état verrouillé.
+- [Contrat API, garanties et limites](credit-refund-reviews.md).
+
+## 2026-12-15 — Refus d'activation des documents retournés (N44, local)
+
+- L'option d'avance documentaire ne couvre que `pending/processing`, jamais un
+  document refusé ou retourné. La règle est vérifiée sur le contrat sous verrou,
+  sans modification de l'ordre des verrous, des autorisations ni des mouvements
+  financiers habituels. Les avances légitimes restent idempotentes.
+- 41 tests de règles/architecture financière et 46 scénarios PostgreSQL isolés
+  réussis, dont 7 scénarios N44 : livraison/retour/refus, double tentative,
+  absence d'effets financiers et retour concurrent à une activation.
+- Ni migration ni variable supplémentaire, aucun déploiement ou prestataire réel.
+  N39 (arbitrage financier d'un retour après activation) reste ouvert ; aucun
+  remboursement automatique ni effacement de dette.
+- [Preuves et limites du lot](../operations/audit-2026-12-15-reserves-paiements-courses-credit.md).
+
+## 2026-12-15 — Raccordement admin et alerte de revue (N5/N17, local)
+
+- `zwanga-admin` : onglet « Paiements à revoir » super-admin, pagination 25,
+  saisie d'un indice FlexPay limitée aux dépôts sans commande, vérification et
+  reprise sur révision explicites ; doubles clics et confirmations périmées bloqués.
+  Ni un HTTP 200 ni une remise en file ne sont présentés comme un paiement réussi.
+- Alarme Terraform sur les journaux API vers le SNS existant, sans variable ou
+  permission supplémentaire. Signal de nouvelles revues, pas du stock non résolu.
+- 108 tests admin et TypeScript réussis, 5 politiques infrastructure et Terraform
+  validate réussis. Pas de recette navigateur, de livraison SNS ou de prestataire
+  réel dans ce lot. Aucun déploiement ni nouvelle migration exécutée.
+- [Procédure, validation et limites](payment-reconciliation-review.md).
+
+## 2026-12-15 — Dépôts FlexPay ambigus et revue des rapprochements (N5/N17, local)
+
+- Un numéro reçu par callback ou saisi par un super-admin n'est qu'un indice :
+  liaison après vérification FlexPay de la référence marchande exacte, du numéro,
+  du montant et de la devise, puis recontrôle sous verrou et contrainte d'unicité.
+  Aucun appel prestataire sous verrou, aucun nouveau débit, aucun succès déduit
+  de la seule notification. Les règles de règlement existantes sont conservées.
+- Après 12 tentatives sur une même révision, mise en revue durable ; sans commande,
+  mise en revue au passage suivant une ancienneté de 15 minutes. Les dossiers déjà
+  au-delà de la limite n'effectuent pas de nouvel appel prestataire. Une preuve
+  nouvelle réveille la file ; la reprise manuelle est réservée au super-admin,
+  liée à la révision consultée et auditée. Une voie de traitement par prestataire.
+- API de liste paginée et de reprise ajoutée, sans données personnelles ni réponses
+  brutes des prestataires. Événement SQL et journal `PAYMENT_REVIEW_REQUIRED` ;
+  interface admin de revue et acheminement d'alerte opérateur restent à raccorder.
+- Migration additive **1780000167000-PaymentReconciliationReview** avant les API
+  portant le cron financier. Pas de nouvelle variable ni changement du worker
+  BullMQ ou des traitements financiers qu'il ne charge pas actuellement.
+- 256 tests unitaires/HTTP, 37 scénarios PostgreSQL isolés, 32 contrôles
+  d'architecture et 2 politiques CI réussis. Les prestataires sont simulés ; le
+  format réel de preuve FlexPay reste à confirmer. Aucun déploiement ni paiement réel.
+  [Détails et procédure](../operations/audit-2026-12-15-reserves-paiements-courses-credit.md).
+
+## 2026-12-15 — Position tarifaire d'interruption conducteur (N32, local)
+
+- Les coordonnées du corps de la demande ne fixent plus le prix. À l'accord
+  du dernier passager, la position récente enregistrée côté serveur est figée
+  sous verrou du trajet ; le devis est lié à cette preuve jusqu'à sa validation.
+- GPS absent, périmé ou futur : pause, attente et reprise possibles, mais pas
+  de nouvelle sortie tarifée automatiquement. Une longue attente ne remplace
+  pas le point figé par la position ultérieure du véhicule.
+- Anciens devis sans preuve refusés pour une nouvelle décision ; reprises des
+  règlements déjà engagés conservées. Barèmes, cash, jetons et remboursements
+  existants ne sont pas changés.
+- Migration additive `1780000166000-DriverInterruptionLocationEvidence`, sans
+  backfill, à exécuter avant le nouveau code. Aucune variable d'environnement.
+- Régression N3 découverte lors des essais croisés : un double clic dont le
+  premier termine la sortie pendant la préparation du second renvoie désormais
+  le résultat existant, sans nouvelle sortie ni notification.
+- 142 tests unitaires, 35 scénarios PostgreSQL isolés et 32 tests d'architecture
+  réussis ; [détails, livraison et limites](../operations/audit-2026-12-15-reserves-paiements-courses-credit.md).
+  Aucun déploiement, aucune migration de la base habituelle, aucun paiement réel.
+
+## 2026-12-15 — Sécurisation du prix de sortie anticipée passager (N3, local)
+
+- Point tarifaire issu du suivi conducteur enregistré côté serveur, horodatage
+  récent/non futur, sans repli sur les coordonnées déclarées par le passager.
+- Revalidation sous verrou après calcul hors transaction : position, parcours,
+  prix et frais d'attente. Même contrôle pour la confirmation conducteur d'un
+  arrêt demandé par le passager ; aucun changement des barèmes ni des prix passés.
+- Sans preuve de position, refus du nouveau prix ; demande d'arrêt toujours
+  possible. Aucune capture ou restitution supplémentaire, aucune migration/env.
+- 117 tests unitaires, 24 scénarios PostgreSQL isolés, 32 tests d'architecture
+  et TypeScript applicatif réussis. Aucun déploiement. N32 reste ouvert ;
+  [preuves et limites](../operations/audit-2026-12-15-reserves-paiements-courses-credit.md).
+
+## 2026-12-15 — Parcours OTP dans zwanga-admin (local)
+
+- Interface alignée sur les quatre nouvelles actions OTP du backend : ajustements
+  de jetons, bonus mensuel terrain, libération d'un retrait conducteur et clôture
+  d'un succès tardif. Réutilisation du composant OTP et des styles existants.
+- Choix explicite entre libération et relance ; invalidation du code à chaque
+  changement de paramètres ; actions financières réservées au super-admin.
+- Plafond visible de 50 000 FC = 5 000 jetons ; conservation de l'identifiant
+  d'ajustement après une réponse perdue, y compris après un OTP refusé.
+- 349 tests admin réussis, dont 76 financiers ciblés, et TypeScript réussi.
+  HTTP simulé, aucune recette navigateur ni livraison réelle de SMS dans ce lot.
+  Aucun déploiement ; les autres réserves de l'audit restent ouvertes.
+- [Contrat, livraison et limites](admin-finance-step-up.md).
+
+## 2026-12-14 — Restrictions des opérations financières admin (local)
+
+- Bonus terrain, ajustements de jetons, résolution d'un retrait non payé et
+  clôture d'un succès tardif : super-admin actif et OTP lié à l'opération.
+- Plafond du bonus confirmé à 50 000 FC, soit 5 000 jetons au taux commun actuel
+  de 10 FC. Contrôle également avant le crédit du registre financier.
+- Aucune migration, nouvelle variable d'environnement ni réécriture historique.
+  Aucun appel prestataire ou déploiement réel. L'interface admin doit prendre en
+  charge les nouveaux OTP avant d'utiliser ces actions.
+- [Contrat, déploiement et limites](admin-finance-step-up.md). 170 tests ciblés,
+  88 tests PostgreSQL isolés et contrôle TypeScript applicatif réussis ; détails
+  dans le rapport d'audit du 14 décembre. Le rapprochement prestataire et le
+  gel automatique du classement mensuel ne sont pas déclarés corrigés.
+
 ## 2026-11-30 — États financiers de gestion et exports admin
 
 - Module backend dédié aux routes existantes attendues par l'admin : résultat, flux, situation, huit activités, comparaison et contrôles de rapprochement. Exports XLS et PDF réels, styles admin inchangés.

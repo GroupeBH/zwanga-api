@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Equal, In, IsNull, Raw, Repository } from 'typeorm';
+import { Equal, IsNull, Raw, Repository } from 'typeorm';
+import { Trip, TripStatus } from '../../trips/entities/trip.entity';
 import { Booking, BookingStatus } from '../entities/booking.entity';
 import { User } from '../../users/entities/user.entity';
 import { KycStatus } from '../../users/entities/kyc-document.entity';
@@ -44,19 +45,34 @@ export class TypeOrmAutomaticBoardingRepository extends AutomaticBoardingReposit
   }
 
   async confirmPickup(
-    bookingId: string,
+    booking: Pick<Booking, 'id' | 'tripId' | 'passengerId' | 'numberOfSeats' | 'status' | 'paymentStatus'>,
     patch: AutomaticPickupPatch,
   ): Promise<boolean> {
-    const result = await this.bookings.update(
-      {
-        id: bookingId,
-        status: In([BookingStatus.ACCEPTED, BookingStatus.NO_SHOW]),
-        pickedUp: false,
+    if (booking.status !== BookingStatus.ACCEPTED && booking.status !== BookingStatus.NO_SHOW) return false;
+    return this.bookings.manager.transaction(async manager => {
+      // Same lock order as seat allocation and dropoff. A no-show may have lost its seat.
+      const trip = await manager.findOne(Trip, {
+        where: { id: booking.tripId }, lock: { mode: 'pessimistic_write' },
+      });
+      if (!trip || trip.status !== TripStatus.ACTIVE) return false;
+      let remaining: number | undefined;
+      if (booking.status === BookingStatus.NO_SHOW) {
+        const free = trip.totalSeats == null ? trip.availableSeats : trip.totalSeats -
+          (await manager.sum(Booking, 'numberOfSeats', { tripId: trip.id, status: BookingStatus.ACCEPTED }) ?? 0);
+        if (free < booking.numberOfSeats) return false;
+        remaining = free - booking.numberOfSeats;
+      }
+      const result = await manager.update(Booking, {
+        id: booking.id, tripId: booking.tripId, passengerId: booking.passengerId,
+        status: booking.status, numberOfSeats: booking.numberOfSeats,
+        paymentStatus: booking.paymentStatus,
+        pickedUp: false, droppedOff: false, isGuestRide: false,
         rideDeclarations: Raw(NO_RIDE_DISPUTE_SQL),
-      },
-      patch,
-    );
-    return result.affected === 1;
+      }, patch);
+      if (result.affected !== 1) return false;
+      if (remaining !== undefined) await manager.update(Trip, trip.id, { availableSeats: remaining });
+      return true;
+    });
   }
 
   async markAbsence(

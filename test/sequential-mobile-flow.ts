@@ -51,7 +51,8 @@ async function nativeReceipt(data: Record<string, string>) {
 /** Explicit opt-in; the sibling mobile sources are executed, never copied into the backend. */
 export function sequentialMobileFlow(context: () => Context) {
   const enabled = process.env.RIDE_AUDIT_MOBILE_ROOT;
-  (enabled ? it.each([false, true]) : it.skip.each([false, true]))(
+  const cases = [false, true, 'renewed'] as const;
+  (enabled ? it.each(cases) : it.skip.each(cases))(
     'local cross-repository flow: HTTP creation, real push publisher, mobile action, relay (timeout=%s)', async timeout => {
       const { db, dispatch, relay, notifications, driver, ids, offers } = context();
       const { rideActionHttpClient } = require(join(enabled!, 'tests/helpers/rideActionHttpClient.cjs'));
@@ -126,7 +127,7 @@ export function sequentialMobileFlow(context: () => Context) {
           departureCoordinates: [15.31, -4.3], arrivalCoordinates: [15.32, -4.3],
           departureDateMin: new Date(Date.now() + 120000).toISOString(),
           departureDateMax: new Date(Date.now() + 2400000).toISOString(),
-          numberOfSeats: 1, maxPricePerSeat: 2500, vehicleType: VehicleType.CAR, immediateDispatch: timeout,
+          numberOfSeats: 1, maxPricePerSeat: 2500, vehicleType: VehicleType.CAR, immediateDispatch: timeout === true,
         } }, passenger.id);
         ids.push(created.id);
         const messages = () => wire.filter(x => x.data?.tripRequestId === created.id &&
@@ -150,6 +151,46 @@ export function sequentialMobileFlow(context: () => Context) {
           notificationId: initial.notificationId, stage: 'displayed', ...observed,
         })).toEqual({ received: false });
         await expect(send({ url: `/trip-requests/${created.id}` }, second.id)).resolves.toMatchObject({ id: created.id, status: 'pending' });
+        if (timeout === 'renewed') {
+          // Simulate the end of the original request window, then use the real
+          // edit endpoint, notification publisher, Home feed and mobile parsers.
+          await db.transaction(async tx => {
+            await tx.query(`UPDATE trip_requests SET status='expired',"departureDateMin"=now()-interval '2 hours',
+              "departureDateMax"=now()-interval '1 hour' WHERE id=$1`, [created.id]);
+            await tx.query(`UPDATE trip_request_dispatch_offers SET status='expired',"expiresAt"=now()-interval '1 second'
+              WHERE id=$1`, [initial.offerId]);
+          });
+          await send({ url: '/trip-requests/' + created.id, method: 'PUT', body: {
+            departureDateMin: new Date(Date.now() + 180000).toISOString(),
+            departureDateMax: new Date(Date.now() + 2700000).toISOString(),
+          } }, passenger.id);
+          const fresh = await waitFor(2, false);
+          expect(fresh).toMatchObject({ driverId: first.id, requestReissued: 'true', tripRequestId: created.id });
+          expect(fresh.offerId).not.toBe(initial.offerId);
+          const { loader } = require(join(enabled!, 'tests/helpers/loadTypeScript.cjs'));
+          const load = loader();
+          const { parseRideAlert } = load('features/notifications/rideAlert.ts');
+          const session = load('services/rideAlertSession.ts');
+          const old = parseRideAlert(initial), next = parseRideAlert(fresh);
+          session.rememberRideAlert(old);
+          session.acknowledgeRideAlerts(() => true);
+          for (const alert of [next, old, next]) session.rememberRideAlert(alert);
+          expect(session.pendingRideAlerts(first.id)).toEqual([next]);
+          const { mapServerTripRequestToClient } = load('store/api/trip-request/requestMapper.ts');
+          const { canHighlightRequest } = load('features/home/homePriorityDismissal.ts');
+          const home = async (id: string) => {
+            const rows = await send({ url: '/trip-requests?scope=home' }, id);
+            return mapServerTripRequestToClient(rows.find(row => row.id === created.id));
+          };
+          const mine = await home(first.id);
+          expect(mine.renewedInvitation.id).toBe(fresh.offerId);
+          expect(canHighlightRequest(mine)).toBe(true);
+          expect(canHighlightRequest(await home(second.id))).toBe(false);
+          expect(await clients[0].endpoint('recordRideNotificationReceipt', {
+            notificationId: fresh.notificationId, stage: 'displayed', ...await nativeReceipt(fresh),
+          })).toMatchObject({ received: true, responseWindow: { offerId: fresh.offerId } });
+          return;
+        }
         const before = (await offers(created.id))[0];
         const waitForExpirationRelay = async (previous: any, expectedCount: number) => {
           // Actual Nest cron + elapsed 40-second deadline. No manual tick/drain,

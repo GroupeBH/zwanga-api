@@ -8,33 +8,68 @@ import {
 
 describe('Durable deposit reconciliation', () => {
   it('uses two lanes, skips overlapping cycles and caps backoff at fifteen minutes', async () => {
-    const jobs = Array.from({ length: 5 }, (_, i) => ({ paymentId: String(i), attempts: 30, revision: 1, createdAt: new Date() }));
-    const query = jest.fn().mockResolvedValueOnce([jobs, 5]).mockResolvedValue([[], 0]);
+    const jobs = Array.from({ length: 5 }, (_, i) => ({
+      paymentId: String(i),
+      attempts: 11,
+      revision: 1,
+      createdAt: new Date(),
+      provider: i < 3 ? 'flexpay' : 'pawapay',
+      orderNumber: 'order',
+    }));
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce([jobs, 5])
+      .mockResolvedValue([[], 0]);
     let release!: () => void;
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    let active = 0, peak = 0;
-    const reconcilePayment = jest.fn(async () => {
-      active++; peak = Math.max(peak, active); await gate; active--; return false;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
     });
-    const worker = new PaymentReconciliationService({ query } as any, { reconcilePayment } as any);
+    let active = 0,
+      peak = 0;
+    const reconcilePayment = jest.fn(async () => {
+      active++;
+      peak = Math.max(peak, active);
+      await gate;
+      active--;
+      return false;
+    });
+    const worker = new PaymentReconciliationService(
+      { query } as any,
+      { reconcilePayment } as any,
+    );
     const batch = worker.reconcile();
-    await new Promise(resolve => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
     expect(reconcilePayment).toHaveBeenCalledTimes(2);
     await worker.reconcile();
     expect(query).toHaveBeenCalledTimes(1);
-    release(); await batch;
+    release();
+    await batch;
     expect(peak).toBe(2);
     expect(reconcilePayment).toHaveBeenCalledTimes(5);
     for (const call of query.mock.calls.slice(1)) expect(call[1][3]).toBe(900);
   });
 
   it('continues other jobs when one acknowledgement fails and releases the running gate', async () => {
-    const jobs = ['one', 'two'].map(paymentId => ({ paymentId, attempts: 1, revision: 1, createdAt: new Date() }));
-    const query = jest.fn().mockResolvedValueOnce([jobs, 2]).mockRejectedValueOnce(new Error('database outage'))
+    const jobs = ['one', 'two'].map((paymentId) => ({
+      paymentId,
+      attempts: 1,
+      revision: 1,
+      createdAt: new Date(),
+      provider: 'flexpay',
+      orderNumber: 'order',
+    }));
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce([jobs, 2])
+      .mockRejectedValueOnce(new Error('database outage'))
       .mockResolvedValue([[], 0]);
     const reconcilePayment = jest.fn(async () => true);
-    const worker = new PaymentReconciliationService({ query } as any, { reconcilePayment } as any);
-    await worker.reconcile(); await worker.reconcile();
+    const worker = new PaymentReconciliationService(
+      { query } as any,
+      { reconcilePayment } as any,
+    );
+    await worker.reconcile();
+    await worker.reconcile();
     expect(reconcilePayment).toHaveBeenCalledTimes(2);
     expect(query).toHaveBeenCalledTimes(4);
   });
@@ -74,6 +109,8 @@ describe('Durable deposit reconciliation', () => {
             attempts: 2,
             revision: 3,
             createdAt: new Date(),
+            provider: 'flexpay',
+            orderNumber: 'order',
           },
         ],
         1,
@@ -94,7 +131,8 @@ describe('Durable deposit reconciliation', () => {
     await f.worker.reconcile();
     const [claimSql, [lease]] = f.query.mock.calls[0];
     expect(claimSql).toContain('SKIP LOCKED');
-    expect(claimSql).toContain('LIMIT 5');
+    expect(claimSql).toContain('LIMIT 3');
+    expect(claimSql).toContain('LIMIT 2');
     expect(f.query.mock.calls[1][0]).toContain('revision = $6');
     expect(f.query.mock.calls[1][1]).toEqual([
       'payment',
@@ -103,6 +141,7 @@ describe('Durable deposit reconciliation', () => {
       240,
       null,
       3,
+      null,
     ]);
   });
   it.each([false, new Error('provider secret must not be stored')])(
@@ -154,8 +193,13 @@ describe('Durable deposit reconciliation', () => {
     expect(await service.reconcileFlexPayDeposit('payment')).toBe(true);
     expect(service.settlementRegistry.apply).not.toHaveBeenCalled();
   });
-  it.each([PaymentPurpose.DRIVER_PAYOUT, PaymentPurpose.REFERRAL_PAYOUT, PaymentPurpose.WALLET_TOP_UP])(
-    'the new durable recovery applies terminal PawaPay %s settlements', async purpose => {
+  it.each([
+    PaymentPurpose.DRIVER_PAYOUT,
+    PaymentPurpose.REFERRAL_PAYOUT,
+    PaymentPurpose.WALLET_TOP_UP,
+  ])(
+    'the new durable recovery applies terminal PawaPay %s settlements',
+    async (purpose) => {
       const { service, payment } = paymentFixture(PaymentStatus.SUCCEEDED);
       payment.provider = PaymentProvider.PAWAPAY;
       payment.purpose = purpose;

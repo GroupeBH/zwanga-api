@@ -116,6 +116,17 @@ describe('AdminService back-office account management', () => {
     });
 
     expect(created.role).toBe(UserRole.MARKETER);
+    const manager = {
+      phone: '+243810000097', firstName: 'Alice', lastName: 'Marketing',
+      defaultPassword: 'Temporaire-2026!', role: UserRole.MARKETING_MANAGER as const,
+    };
+    await expect(service.createAdminAccount(admin.id, manager)).rejects.toBeInstanceOf(ForbiddenException);
+    userRepository.findOne.mockResolvedValueOnce({
+      ...superAdmin, status: UserStatus.ACTIVE, passwordChangeRequired: false,
+    });
+    await expect(service.createAdminAccount(superAdmin.id, manager)).resolves.toMatchObject({
+      role: UserRole.MARKETING_MANAGER, passwordChangeRequired: true,
+    });
     await expect(
       service.createAdminAccount('admin-1', {
         phone: '+243810000098',
@@ -136,4 +147,25 @@ describe('AdminService back-office account management', () => {
       service.resetAdminAccountPassword('super-1', 'super-2', 'Nouveau-2026!'),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
+
+  it.each([UserRole.ADMIN, UserRole.SUPER_ADMIN])(
+    'never promotes an existing customer from account creation (%s)', async role => {
+      userRepository.findOne.mockResolvedValue({ id: 'actor', role });
+      const victim = { ...adminAccount, id: 'customer', role: UserRole.DRIVER,
+        status: UserStatus.SUSPENDED, googleId: 'test-google-id', appleId: 'test-apple-id' };
+      const original = { ...victim };
+      const save = jest.fn();
+      (userRepository as { manager?: unknown }).manager = {
+        transaction: (work: (manager: unknown) => Promise<unknown>) => work({
+          getRepository: () => ({ findOne: jest.fn().mockResolvedValue(victim), save }),
+        }),
+      };
+      await expect(service.createAdminAccount('actor', {
+        phone: victim.phone, firstName: 'Test', lastName: 'Marketer',
+        defaultPassword: 'Test-only-password', role: UserRole.MARKETER,
+      })).rejects.toThrow('déjà ce numéro');
+      expect(save).not.toHaveBeenCalled();
+      expect(victim).toEqual(original);
+    },
+  );
 });

@@ -89,7 +89,7 @@ describe('Early points settlement', () => {
   }
   it('debits the agreed amount without dropoff, rewards or early driver settlement', async () => {
     const { service, booking, manager } = serviceFixture();
-    const result = await service.capturePointsPaymentForBooking(booking, booking.trip);
+    const result = await service.capturePointsPaymentForBooking(booking, booking.trip, false, 'passenger');
     expect(service.walletService.payForBookingWithManager).toHaveBeenCalledWith(manager, booking, 5000);
     expect(result.paymentStatus).toBe('succeeded');
     expect(result.status).toBe('accepted');
@@ -102,6 +102,14 @@ describe('Early points settlement', () => {
     const { service, booking, manager } = serviceFixture();
     manager.findOne.mockImplementation(async entity => entity === Booking ? { ...booking, passengerCurrentLocation: position(1001) } : booking.trip as Trip);
     await expect(service.capturePointsPaymentForBooking(booking, booking.trip)).rejects.toThrow('1000 mètres');
+    expect(service.walletService.payForBookingWithManager).not.toHaveBeenCalled();
+  });
+  it('does not debit after driver-only completion or from a driver payment identity', async () => {
+    const { service, booking, manager } = serviceFixture();
+    const completed = { ...booking, status: BookingStatus.COMPLETED, droppedOff: true };
+    manager.findOne.mockImplementation(async entity => entity === Booking ? completed : completed.trip);
+    await expect(service.capturePointsPaymentForBooking(completed, completed.trip)).rejects.toThrow('Confirmez le paiement');
+    await expect(service.capturePointsPaymentForBooking(completed, completed.trip, false, 'driver')).rejects.toThrow('Confirmez le paiement');
     expect(service.walletService.payForBookingWithManager).not.toHaveBeenCalled();
   });
 });

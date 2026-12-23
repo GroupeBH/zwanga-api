@@ -96,6 +96,8 @@ export class AdminDriverPayoutRecoveryController {
   }
 
   @Post(':id/resolve-not-paid')
+  @Roles(UserRole.SUPER_ADMIN)
+  @RequireFinanceOtp('driver_payout_resolve')
   @SensitiveThrottle(5, 60_000)
   @ApiOperation({
     summary:
@@ -119,6 +121,8 @@ export class AdminDriverPayoutRecoveryController {
   }
 
   @Post(':id/close-late-success')
+  @Roles(UserRole.SUPER_ADMIN)
+  @RequireFinanceOtp('driver_payout_close')
   @SensitiveThrottle(5, 60_000)
   close(
     @Request() req: AuthenticatedRequest,

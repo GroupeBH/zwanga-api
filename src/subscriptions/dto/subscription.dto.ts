@@ -1,4 +1,5 @@
 import {
+  IsBoolean,
   IsDateString,
   IsEnum,
   IsIn,
@@ -104,7 +105,7 @@ export class SubscribeDto {
     enum: PaymentProvider,
     enumName: 'PaymentProvider',
     description:
-      'Prestataire préféré. Si indisponible, le backend bascule vers l’autre canal Mobile Money.',
+      'Préférence secondaire. Le prestataire principal est défini par le serveur.',
   })
   @IsEnum(PaymentProvider)
   @IsOptional()
@@ -115,6 +116,15 @@ export class SubscribeDto {
   @IsOptional()
   @MaxLength(40)
   pawaPayOperator?: string;
+
+  @ApiProperty({
+    required: false,
+    description:
+      'Conserve l’opérateur choisi après un refus PAYMENT_OPERATOR_MISMATCH. Une recharge exige alors une nouvelle clé d’idempotence.',
+  })
+  @IsBoolean()
+  @IsOptional()
+  pawaPayOperatorConfirmed?: boolean;
 }
 
 export class SubscribeWithPointsDto {

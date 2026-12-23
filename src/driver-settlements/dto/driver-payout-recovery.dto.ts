@@ -1,4 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, IntersectionType } from '@nestjs/swagger';
+import { FinanceOtpProofDto } from '../../otp/finance-otp-proof.dto';
 import { Transform, Type } from 'class-transformer';
 import {
   IsInt,
@@ -42,10 +43,16 @@ export class ReconcileDriverPayoutDto {
   orderNumber?: string;
 }
 
-// Preserve the existing DTO name and request contract for older admin clients.
-export class ResolveDriverPayoutDto extends ResolvePayoutNotPaidDto {}
+// Existing business fields are preserved; the guard now requires financial OTP.
+export class ResolveDriverPayoutDto extends IntersectionType(
+  ResolvePayoutNotPaidDto,
+  FinanceOtpProofDto,
+) {}
 
-export class ClosePayoutIncidentDto extends RequestPayoutReviewDto {
+export class ClosePayoutIncidentDto extends IntersectionType(
+  RequestPayoutReviewDto,
+  FinanceOtpProofDto,
+) {
   @ApiProperty({
     description:
       'Référence du rapprochement financier effectué après succès tardif',

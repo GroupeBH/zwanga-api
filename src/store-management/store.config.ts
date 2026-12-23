@@ -1,13 +1,25 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { bullJobsEnabled } from '../background-jobs/jobs.config';
 import { StoreJobTask, StorePlatform } from './store.types';
 import { storeAwsWifSettings } from './store-aws-wif';
+
+/** Selective cutover of Stores must not move unrelated API crons. */
+export function storeImportsOnBullMQ(config: ConfigService) {
+  const override = config.get<string>('STORE_IMPORTS_BULLMQ_ENABLED');
+  if (override !== undefined && override !== 'true' && override !== 'false')
+    throw new Error('STORE_IMPORTS_BULLMQ_ENABLED_INVALID');
+  return bullJobsEnabled(config) || override === 'true';
+}
 
 @Injectable()
 export class StoreConfig {
   constructor(private readonly config: ConfigService) {}
   get enabled() {
     return this.config.get<string>('STORE_MANAGEMENT_ENABLED') === 'true';
+  }
+  get importsOnBullMQ() {
+    return storeImportsOnBullMQ(this.config);
   }
   get scheduled() {
     return (

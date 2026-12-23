@@ -5,6 +5,7 @@ import { Trip } from '../trips/entities/trip.entity';
 import { TrackingGateway } from './tracking.gateway';
 import { TripsModule } from '../trips/trips.module';
 import { BookingsModule } from '../bookings/bookings.module';
+import { GuestRideEventsModule } from '../ride-declarations/guest-ride-events.module';
 import { JwtModule } from '@nestjs/jwt';
 import { ConfigModule } from '@nestjs/config';
 import { TripShareLink } from './entities/trip-share-link.entity';
@@ -18,6 +19,7 @@ import { TrackingStateService } from './tracking-state.service';
   imports: [
     TripsModule,
     BookingsModule,
+    GuestRideEventsModule,
     JwtModule,
     ConfigModule,
     TypeOrmModule.forFeature([TripShareLink, Trip, Booking]),

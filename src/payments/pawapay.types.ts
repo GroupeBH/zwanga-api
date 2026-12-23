@@ -19,6 +19,8 @@ export interface PawaPayInitiateInput {
   description: string;
   clientReferenceId: string;
   operator?: string;
+  /** The customer keeps this operator even if pawaPay predicts another one. */
+  operatorConfirmed?: boolean;
 }
 
 export interface PawaPayInitiateResult {

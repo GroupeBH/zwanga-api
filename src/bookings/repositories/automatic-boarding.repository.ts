@@ -42,7 +42,7 @@ export abstract class AutomaticBoardingRepository {
   abstract hasApprovedPassengerKyc(passengerId: string): Promise<boolean>;
   abstract markDriverArrived(bookingId: string, at: Date): Promise<void>;
   abstract confirmPickup(
-    bookingId: string,
+    booking: Pick<Booking, 'id' | 'tripId' | 'passengerId' | 'numberOfSeats' | 'status' | 'paymentStatus'>,
     patch: AutomaticPickupPatch,
   ): Promise<boolean>;
   abstract markAbsence(

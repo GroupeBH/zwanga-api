@@ -7,6 +7,7 @@ import { PaymentRequestController } from './payment-request.controller';
 import { PaymentRequestService } from './payment-request.service';
 import { ArrivalAssistanceService } from './arrival-assistance.service';
 import { RideDeclarationsController } from '../ride-declarations/ride-declarations.controller';
+import { GuestRideEventsModule } from '../ride-declarations/guest-ride-events.module';
 import { RideDeclarationsService } from '../ride-declarations/ride-declarations.service';
 import { DeclareRideStageService } from '../ride-declarations/commands/declare-ride-stage.service';
 import { RideDeclarationReadsService } from '../ride-declarations/queries/ride-declaration-reads.service';
@@ -62,8 +63,10 @@ import { BookingDestinationChange } from './destination-changes/booking-destinat
 import { BookingDestinationChangesController } from './destination-changes/booking-destination-changes.controller';
 import { BookingDestinationChangesService } from './destination-changes/booking-destination-changes.service';
 import { DestinationRecoveryService } from './destination-changes/destination-recovery.service';
+import { DestinationExitQuotesService } from './destination-changes/destination-exit-quotes.service';
+import { DestinationExitQuoteRepository } from './destination-changes/typeorm-destination-exit-quote.repository';
 import { BookingPassengerSeparation, BookingWait } from './waiting/booking-wait.entity';
-import { BookingWaitingController } from './waiting/booking-waiting.controller';
+import { BookingWaitingController, DriverRideActionsController } from './waiting/booking-waiting.controller';
 import { BookingWaitingService } from './waiting/booking-waiting.service';
 import { BookingWaitingProgressService } from './waiting/booking-waiting-progress.service';
 import { Trip } from '../trips/entities/trip.entity';
@@ -84,6 +87,7 @@ import {
 
 @Module({
   imports: [
+    GuestRideEventsModule,
     TypeOrmModule.forFeature([
       Booking,
       BookingDestinationChange,
@@ -104,7 +108,7 @@ import {
     DriverSettlementsModule,
     ReferralsModule,
   ],
-  controllers: [BookingPaymentWebhookController, BookingsController, BookingDestinationChangesController, BookingWaitingController, RideDeclarationsController, CashReceiptsController, MixedCashPaymentController, TokenCashFallbackController, PaymentRequestController],
+  controllers: [BookingPaymentWebhookController, BookingsController, BookingDestinationChangesController, BookingWaitingController, DriverRideActionsController, RideDeclarationsController, CashReceiptsController, MixedCashPaymentController, TokenCashFallbackController, PaymentRequestController],
   providers: [
     BookingPaymentsService,
     { provide: BookingPaymentRepository, useClass: TypeOrmBookingPaymentRepository },
@@ -153,6 +157,8 @@ import {
     CashReceiptsService, MixedCashPaymentService, TokenCashFallbackService, PaymentRequestService,
     BookingDestinationChangesService,
     DestinationRecoveryService,
+    DestinationExitQuotesService,
+    DestinationExitQuoteRepository,
     BookingWaitingService, BookingWaitingProgressService,
   ],
   exports: [BookingsService],

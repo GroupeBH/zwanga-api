@@ -1,4 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { MarketingFilterDto } from '../marketing/marketing-filter';
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -160,7 +161,7 @@ export class MobilePolicyEditDto extends MobilePolicyDto {
   @Max(2147483647)
   revision: number;
 }
-export class MobileAudienceDto {
+export class MobileAudienceDto extends MarketingFilterDto {
   @ApiPropertyOptional({ enum: ['android', 'ios'] })
   @ValidateIf(optional)
   @IsIn(['android', 'ios'])

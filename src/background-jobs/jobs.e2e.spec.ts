@@ -37,6 +37,7 @@ import { Notification } from '../notifications/entities/notification.entity';
 import { isProfileNameReviewDeliverable } from '../users/profile-name/profile-name-delivery';
 import { User } from '../users/entities/user.entity';
 import { AdminController } from '../admin/admin.controller';
+import { RedisService } from '../common/services/redis.service';
 import { AdminService } from '../admin/admin.service';
 import { AdminReferralsService } from '../admin/admin-referrals.service';
 import { TripStatementService } from '../admin/trip-statement.service';
@@ -213,7 +214,7 @@ integration(
       if (redisUrl.hostname !== '127.0.0.1' || !redisUrl.password)
         throw new Error('Disposable Redis required');
       settings = jobsSettings(
-        new ConfigService({
+        new ConfigService<Record<string | symbol, unknown>>({
           NODE_ENV: 'test',
           BULLMQ_REDIS_URL: process.env.JOBS_TEST_REDIS_URL,
           BULLMQ_PREFIX: `jobs-e2e-${randomUUID()}`,
@@ -243,6 +244,7 @@ integration(
           AdminController,
         ],
         providers: [
+          { provide: RedisService, useValue: {} },
           E2eStrategy,
           { provide: APP_GUARD, useClass: JwtAuthGuard },
           { provide: APP_GUARD, useClass: RolesGuard },
@@ -267,6 +269,12 @@ integration(
           {
             provide: UsersService,
             useValue: {
+              getProfileSummary: async (id: string) => {
+                const user = await f.db.getRepository(User).findOneOrFail({
+                  where: { id }, select: { id: true, role: true, firstName: true, lastName: true },
+                });
+                return { user, stats: { vehicles: 0, tripsAsDriver: 0, bookingsAsPassenger: 0, messagesSent: 0 } };
+              },
               updateProfile: f.users.updateProfile.bind(f.users),
               getKycStatus: (userId: string) =>
                 f.db
@@ -804,6 +812,7 @@ integration(
           );
           expect(browser.errors).toEqual([]);
           expect(browser.blocked).toBe(0);
+          expect(browser.serverErrors).toEqual([]);
           console.log(
             'E2E browser: launch without reload, recipient sent, audience restored; no external browser requests',
           );
@@ -926,14 +935,20 @@ integration(
         profileNameReminderFingerprint: null,
       });
     });
-    it('expires an old short road trip through BullMQ and durable SQL without dropoff, payment or duplicate notifications', async () => {
+    it('expires eligible trips and defers boarded passengers through BullMQ without dropoff, payment or duplicate notifications', async () => {
       const tripId = randomUUID(),
         bookingId = randomUUID(),
-        boundaryId = randomUUID();
+        boardedId = randomUUID(),
+        boundaryId = randomUUID(),
+        emptyId = randomUUID(),
+        emptyBoundaryId = randomUUID();
       const age = 24 * 60 * 60 * 1000;
       for (const [id, departure] of [
         [tripId, new Date(f.reviewTime.getTime() - age - 1)],
+        [boardedId, new Date(f.reviewTime.getTime() - age - 1)],
         [boundaryId, new Date(f.reviewTime.getTime() - age)],
+        [emptyId, new Date(f.reviewTime.getTime() - 5 * 3600000 - 1)],
+        [emptyBoundaryId, new Date(f.reviewTime.getTime() - 5 * 3600000)],
       ]) {
         await f.db.query(
           `INSERT INTO trips(id,"driverId",status,"departureDate","startedAt","departurePoint","arrivalPoint")
@@ -943,8 +958,17 @@ integration(
       }
       await f.db.query(
         `INSERT INTO bookings(id,"tripId","passengerId",status,"pickedUp","arrivalPrompt")
-        VALUES($1,$2,$3,'accepted',true,'{"state":"pending"}')`,
+        VALUES($1,$2,$3,'accepted',false,'{"state":"pending"}')`,
         [bookingId, tripId, f.passenger],
+      );
+      await f.db.query(
+        `INSERT INTO bookings("tripId","passengerId",status,"pickedUp","arrivalPrompt")
+        VALUES($1,$2,'accepted',true,'{"state":"pending"}')`,
+        [boardedId, f.passenger],
+      );
+      await f.db.query(
+        `INSERT INTO bookings("tripId","passengerId",status) VALUES($1,$2,'pending')`,
+        [boundaryId, f.passenger],
       );
       try {
         f.maps.getDirections.mockClear();
@@ -959,7 +983,7 @@ integration(
           status: 'expired',
           expiredAt: f.reviewTime,
           completedAt: null,
-          expiryRoadDistanceMeters: 29999,
+          expiryRoadDistanceMeters: 24999,
         });
         const [booking] = await f.db.query(
           'SELECT * FROM bookings WHERE id=$1',
@@ -967,7 +991,7 @@ integration(
         );
         expect(booking).toMatchObject({
           status: 'expired',
-          pickedUp: true,
+          pickedUp: false,
           droppedOff: false,
           droppedOffAt: null,
           droppedOffConfirmedByPassenger: false,
@@ -984,9 +1008,58 @@ integration(
             ])
           )[0].status,
         ).toBe('ongoing');
+        expect(
+          (
+            await f.db.query('SELECT status FROM trips WHERE id=$1', [
+              emptyBoundaryId,
+            ])
+          )[0].status,
+        ).toBe('ongoing');
+        expect(
+          (
+            await f.db.query(
+              'SELECT status,"expirationReason","expiryRoadDistanceMeters","completedAt" FROM trips WHERE id=$1',
+              [emptyId],
+            )
+          )[0],
+        ).toMatchObject({
+          status: 'expired',
+          expirationReason: 'empty_ongoing_trip_over_5h',
+          expiryRoadDistanceMeters: null,
+          completedAt: null,
+        });
         const replay = await expiryQueue.add(expiryQueue.name, { version: 1 });
         await until(async () => (await replay.getState()) === 'completed');
-        expect(f.maps.getDirections).toHaveBeenCalledTimes(1);
+        expect(f.maps.getDirections).toHaveBeenCalledTimes(2);
+        const [boarded] = await f.db.query(
+          `SELECT t.status, t."expiredAt", t."completedAt", b.status AS booking,
+            b."pickedUp", b."droppedOff", b."paymentStatus", b."arrivalPrompt"
+          FROM trips t JOIN bookings b ON b."tripId"=t.id WHERE t.id=$1`,
+          [boardedId],
+        );
+        expect(boarded).toEqual({
+          status: 'ongoing',
+          expiredAt: null,
+          completedAt: null,
+          booking: 'accepted',
+          pickedUp: true,
+          droppedOff: false,
+          paymentStatus: 'pending',
+          arrivalPrompt: { state: 'pending' },
+        });
+        const reviews = await f.db.query(
+          `SELECT "userId", data->>'type' AS type FROM notifications
+          WHERE "eventKey" LIKE $1 OR "eventKey" LIKE $2`,
+          [
+            `trip-expiry-review:v1:${boardedId}:%`,
+            `trip-expiry:v1:${boardedId}:%`,
+          ],
+        );
+        expect(reviews.map((n: any) => n.userId).sort()).toEqual(
+          [f.driver, f.passenger].sort(),
+        );
+        for (const review of reviews)
+          expect(review.type).toBe('trip_expiry_review_required');
         const notices = await f.db.query(
           'SELECT "userId",status FROM notifications WHERE "eventKey" LIKE $1',
           [`trip-expiry:v1:${tripId}:%`],
@@ -996,13 +1069,25 @@ integration(
           [f.driver, f.passenger].sort(),
         );
         expect(notices.every((n: any) => n.status === 'pending')).toBe(true);
+        const emptyNotices = await f.db.query(
+          'SELECT "userId",status FROM notifications WHERE "eventKey" LIKE $1',
+          [`trip-expiry:v1:${emptyId}:%`],
+        );
+        expect(emptyNotices).toEqual([{ userId: f.driver, status: 'pending' }]);
       } finally {
         await stopWorker();
         // Own disposable fixture IDs only; leave no candidates for the standalone smoke worker.
-        await f.db.query('DELETE FROM bookings WHERE id=$1', [bookingId]);
-        await f.db.query('DELETE FROM trips WHERE id IN ($1,$2)', [
+        await f.db.query('DELETE FROM bookings WHERE "tripId" IN ($1,$2,$3)', [
           tripId,
           boundaryId,
+          boardedId,
+        ]);
+        await f.db.query('DELETE FROM trips WHERE id IN ($1,$2,$3,$4,$5)', [
+          tripId,
+          boundaryId,
+          emptyId,
+          emptyBoundaryId,
+          boardedId,
         ]);
       }
     });
@@ -1090,14 +1175,22 @@ integration(
         // Backend-first rollout: neither HTTP retries nor BullMQ may apply an
         // existing uncertain arbitration while the compatible admin is absent.
         f.config.set('DIDIT_ADMIN_REVIEW_ENABLED', 'false');
-        await expect(invoke(definitions, 'retryDiditReview', {
-          kycId: kyc.id,
-          operationId: input.operationId,
-        })).rejects.toMatchObject({ status: 503 });
+        await expect(
+          invoke(definitions, 'retryDiditReview', {
+            kycId: kyc.id,
+            operationId: input.operationId,
+          }),
+        ).rejects.toMatchObject({ status: 503 });
         await startWorker();
-        const pausedWakeup = await reviewQueue.add(reviewQueue.name, { version: 1 });
-        await until(async () => (await pausedWakeup.getState()) === 'completed');
-        expect((await f.reviewRepository.operation(input.operationId))?.state).toBe('pending');
+        const pausedWakeup = await reviewQueue.add(reviewQueue.name, {
+          version: 1,
+        });
+        await until(
+          async () => (await pausedWakeup.getState()) === 'completed',
+        );
+        expect(
+          (await f.reviewRepository.operation(input.operationId))?.state,
+        ).toBe('pending');
         expect(f.reviewWrites.length).toBe(writeCount + 1);
         expect(await notices()).toHaveLength(0);
         f.config.set('DIDIT_ADMIN_REVIEW_ENABLED', 'true');

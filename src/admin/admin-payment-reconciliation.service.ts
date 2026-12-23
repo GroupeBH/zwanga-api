@@ -4,6 +4,7 @@ import { Repository } from 'typeorm';
 import { User, UserRole } from '../users/entities/user.entity';
 import { PaymentsService } from '../payments/payments.service';
 import { PaymentStatus } from '../payments/entities/payment-transaction.entity';
+import { PaymentReviewRepository } from '../payments/payment-review.repository';
 
 @Injectable()
 export class AdminPaymentReconciliationService {
@@ -12,9 +13,10 @@ export class AdminPaymentReconciliationService {
   constructor(
     private readonly payments: PaymentsService,
     @InjectRepository(User) private readonly users: Repository<User>,
+    private readonly reviews: PaymentReviewRepository,
   ) {}
 
-  async reconcile(actorId: string, paymentId: string) {
+  private async assertActor(actorId: string): Promise<void> {
     const actor = await this.users.findOne({
       where: { id: actorId, isActive: true },
     });
@@ -27,12 +29,33 @@ export class AdminPaymentReconciliationService {
         'Action réservée au super administrateur actif.',
       );
     }
+  }
+
+  async listReviews(actorId: string, page: number, limit: number) {
+    await this.assertActor(actorId);
+    return this.reviews.list(page, limit);
+  }
+
+  async resumeReview(actorId: string, paymentId: string, revision: number) {
+    await this.assertActor(actorId);
+    await this.reviews.resume(paymentId, revision, actorId);
+    return {
+      paymentId,
+      code: 'REVIEW_RESUMED',
+      message: 'Vérification remise en file. Aucun nouveau débit demandé.',
+    };
+  }
+
+  async reconcile(actorId: string, paymentId: string, orderNumber?: string) {
+    await this.assertActor(actorId);
     // The worker treats a missing payment as a finished job; HTTP must return 404.
     const before = await this.payments.findTransactionById(paymentId);
     this.logger.log(
       `ADMIN_PAYMENT_RECONCILE actor=${actorId} payment=${paymentId} previousStatus=${before.status}`,
     );
     try {
+      if (orderNumber)
+        await this.payments.recoverFlexPayDepositOrder(paymentId, orderNumber);
       // Checks the original order and applies its existing idempotent settlement.
       // Never initiate, retry, cancel or mark a payment paid without provider proof.
       const completed = await this.payments.reconcilePayment(paymentId);

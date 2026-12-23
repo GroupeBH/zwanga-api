@@ -34,9 +34,11 @@ function googleApi(override?: (url: string, options: any) => unknown) {
       rows: [
         {
           startTime: { year: 2026, month: 11, day: 1 },
-          dimensions: options.data.dimensions.length
-            ? [{ dimension: 'versionCode', int64Value: '182' }]
-            : [],
+          dimensions: options.data.dimensions.map((dimension: string) =>
+            dimension === 'startType'
+              ? { dimension, stringValue: 'COLD' }
+              : { dimension, int64Value: '182' },
+          ),
           metrics: options.data.metrics.map((metric) => ({
             metric,
             decimalValue: { value: '0.25' },
@@ -436,6 +438,7 @@ describe('Store execution boundaries', () => {
       async *sync(): AsyncGenerator<StoreBatch> {
         yield { items: [] };
         yield {
+          items: [{ kind: 'performance', externalId: 'slowStartRateMetricSet', content: {} }],
           sourceError: {
             code: 'PROVIDER_RATE_LIMITED',
             retryable: true,
@@ -454,14 +457,20 @@ describe('Store execution boundaries', () => {
     );
     await (worker as any).run(
       {
+        id: 'test-job',
         platform: 'google',
         task: 'vitals',
         appId: 'com.example',
         input: range,
       },
       new AbortController(),
+      'bullmq',
     );
     expect(repository.apply).toHaveBeenCalledTimes(3);
+    expect(repository.finish.mock.calls[0][2]).toEqual({
+      executor: 'bullmq',
+      issues: [{ source: 'slowStartRateMetricSet', code: 'PROVIDER_RATE_LIMITED' }],
+    });
     expect(repository.finish.mock.calls[0][1]).toMatchObject({
       code: 'STORE_PARTIAL_IMPORT',
       retryable: true,
@@ -510,6 +519,10 @@ describe('Store execution boundaries', () => {
         version
           ? "(m.platform<>'google' OR m.dataset NOT LIKE '%MetricSet')"
           : "(m.platform<>'google' OR m.dataset NOT LIKE '%MetricSet_by_version')",
+      );
+      expect(builders[0].andWhere).toHaveBeenCalledWith(
+        'm.metric <> :dimensionedRate',
+        { dimensionedRate: 'google.slowStartRate' },
       );
     },
   );

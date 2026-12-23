@@ -13,6 +13,8 @@ import { PartnersService } from './partners.service';
 import { AdminFieldPerformanceController, FieldPerformanceController } from './field-performance.controller';
 import { FieldPerformanceService } from './field-performance.service';
 import { fieldMonth, fieldPeriod, shiftFieldMonth } from './field-performance-period';
+import { FinanceOtpService } from '../otp/finance-otp.service';
+import { FIELD_BONUS_MAX_TOKENS } from './field-bonus.policy';
 
 describe('field calendar', () => {
   it('uses Kinshasa midnight and caps the current month at now', () => {
@@ -36,7 +38,7 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
   beforeAll(async () => {
     db = await pg.start(); db.setOptions({ entities: typeOrmEntities }); await (db as any).buildMetadatas();
     await db.query(`CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-      CREATE TABLE users(id uuid PRIMARY KEY,"firstName" text DEFAULT 'Agent',"lastName" text DEFAULT 'Terrain',role text DEFAULT 'passenger',status text DEFAULT 'active',"isActive" boolean DEFAULT true,"createdAt" timestamp DEFAULT now());
+      CREATE TABLE users(id uuid PRIMARY KEY,"firstName" text DEFAULT 'Agent',"lastName" text DEFAULT 'Terrain',role text DEFAULT 'passenger',status text DEFAULT 'active',"isActive" boolean DEFAULT true,"passwordChangeRequired" boolean DEFAULT false,"createdAt" timestamp DEFAULT now());
       CREATE TABLE partner_organizations(id uuid PRIMARY KEY,"displayName" text,status text DEFAULT 'ACTIVE',"partnerTypes" jsonb DEFAULT '[{"type":"FIELD_MARKETING","status":"ACTIVE"}]');
       CREATE TABLE partner_members(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"organizationId" uuid,"userId" uuid,role text,status text DEFAULT 'ACTIVE',"createdAt" timestamp);
       CREATE TABLE referral_profiles(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"userId" uuid UNIQUE,"referredByUserId" uuid,"referredAt" timestamp,"createdAt" timestamp DEFAULT now());
@@ -50,15 +52,16 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     const members = { findOne: async ({ where }) => (await db.query(`SELECT m.*,to_jsonb(o) AS organization FROM partner_members m JOIN partner_organizations o ON o.id=m."organizationId" WHERE m."organizationId"=$1 AND m."userId"=$2 AND m.status=$3`, [where.organizationId, where.userId, where.status]))[0] };
     const partners = new PartnersService({} as any, members as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
     const referrals = new ReferralsService({} as any, {} as any, {} as any, {} as any, {} as any, db.getRepository(User), {} as any, {} as any, db, { get: jest.fn() } as any, {} as any, {} as any, notifications as any);
-    const mod = await Test.createTestingModule({ controllers: [FieldPerformanceController, AdminFieldPerformanceController], providers: [{ provide: FieldPerformanceService, useValue: new FieldPerformanceService(db, partners, referrals) }] })
-      .overrideGuard(JwtAuthGuard).useValue({ canActivate(ctx) { const r = ctx.switchToHttp().getRequest(); if (!r.headers['x-test-user']) throw new UnauthorizedException(); r.user = { userId: r.headers['x-test-user'], role: r.headers['x-test-user'] === admin ? 'admin' : 'passenger' }; return true; } }).compile();
+    // OTP binding and replay are exercised with real guards in finance-otp.spec.ts.
+    const mod = await Test.createTestingModule({ controllers: [FieldPerformanceController, AdminFieldPerformanceController], providers: [{ provide: FieldPerformanceService, useValue: new FieldPerformanceService(db, partners, referrals) }, { provide: FinanceOtpService, useValue: { verify: jest.fn() } }] })
+      .overrideGuard(JwtAuthGuard).useValue({ canActivate(ctx) { const r = ctx.switchToHttp().getRequest(); if (!r.headers['x-test-user']) throw new UnauthorizedException(); r.user = { userId: r.headers['x-test-user'], role: r.headers['x-test-role'] ?? (r.headers['x-test-user'] === admin ? 'super_admin' : 'passenger') }; return true; } }).compile();
     app = mod.createNestApplication(); app.useLogger(false); app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })); await app.init();
   }, 90000);
   afterAll(async () => { if (app) await app.close(); await pg.stop(); }, 40000);
   beforeEach(async () => {
     await db.query('TRUNCATE users,partner_organizations,partner_members,referral_profiles,trips,referral_rewards,partner_field_daily_reports,referral_accounts,referral_ledger_entries,partner_field_bonuses CASCADE');
     [org, org2, agent, other, admin, outsider] = Array.from({ length: 6 }, () => randomUUID());
-    for (const id of [agent, other, admin, outsider]) await db.query('INSERT INTO users(id,role,"createdAt") VALUES($1,$2,$3)', [id, id === admin ? 'admin' : 'passenger', at(-40)]);
+    for (const id of [agent, other, admin, outsider]) await db.query('INSERT INTO users(id,role,"createdAt") VALUES($1,$2,$3)', [id, id === admin ? 'super_admin' : 'passenger', at(-40)]);
     for (const id of [org, org2]) await db.query(`INSERT INTO partner_organizations(id,"displayName") VALUES($1,'Équipe test')`, [id]);
     for (const [user, team] of [[agent, org], [other, org2]]) await db.query(`INSERT INTO partner_members("organizationId","userId",role,"createdAt") VALUES($1,$2,'FIELD_AGENT',$3)`, [team, user, at(-40)]);
     notifications.sendNotification.mockClear();
@@ -154,7 +157,8 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     await mine('2026-13').expect(400); await mine(shiftFieldMonth(fieldMonth(), 1)).expect(400); await mine(month, agent, 0).expect(400);
     await mine('2000-01').expect(200);
     await award({ period: fieldMonth() }).expect(400); await award({ userId: other }).expect(409);
-    for (const amountTokens of [0, -1, 0.001, '12', 1000000000000]) await award({ amountTokens }).expect(400);
+    await award({ period: shiftFieldMonth(fieldMonth(), -2) }).expect(400);
+    for (const amountTokens of [0, -1, 0.001, '12', FIELD_BONUS_MAX_TOKENS + 0.01, 50000]) await award({ amountTokens }).expect(400);
     await award({ note: '          ' }).expect(400);
     expect(await db.query('SELECT * FROM referral_ledger_entries')).toHaveLength(0);
   });
@@ -176,6 +180,33 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     expect((await mine().expect(200)).body.monthlyWinner.isMe).toBe(true);
     await award({ userId: other }).expect(409);
     expect(notifications.sendNotification).not.toHaveBeenCalled();
+  });
+  it('shows the marketing manager the ranking and the winner but never a bonus amount or award', async () => {
+    await driver(agent);
+    await award().expect(201);
+    const asManager = (call: request.Test) => call.set('x-test-role', 'marketing_manager');
+    const { body } = await asManager(ranking(month, 1, outsider)).expect(200);
+    expect(body.winner.userId).toBe(agent);
+    expect(body.items[0]).toMatchObject({ userId: agent, registered: 1 });
+    expect(body.bonus).toEqual({ period: month, userId: agent, winnerName: expect.any(String), createdAt: expect.any(String) });
+    expect(JSON.stringify(body)).not.toMatch(/amountTokens|12\.34|note|issuedBy/);
+    expect((await ranking().expect(200)).body.bonus.amountTokens).toBe('12.34');
+    await asManager(award({}, outsider)).expect(403);
+    await request(app.getHttpServer()).get(base).set('x-test-user', outsider).expect(403);
+  });
+  it('refuses a demoted administrator even with stale HTTP credentials', async () => {
+    await driver(agent);
+    await db.query("UPDATE users SET role='admin' WHERE id=$1", [admin]);
+    await award().expect(403);
+    expect(await db.query('SELECT * FROM partner_field_bonuses')).toHaveLength(0);
+    expect(await db.query('SELECT * FROM referral_ledger_entries')).toHaveLength(0);
+  });
+  it('accepts the monetary ceiling and never credits above it', async () => {
+    await driver(agent);
+    await award({ amountTokens: FIELD_BONUS_MAX_TOKENS }).expect(201);
+    const [account] = await db.query('SELECT "availableTokens" FROM referral_accounts WHERE "userId"=$1', [agent]);
+    expect(Number(account.availableTokens)).toBe(FIELD_BONUS_MAX_TOKENS);
+    await award({ amountTokens: FIELD_BONUS_MAX_TOKENS + 0.01 }).expect(400);
   });
 
   it('rolls back the award and wallet when ledger insertion fails', async () => {

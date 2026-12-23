@@ -7,6 +7,7 @@ import {
   PaymentMethod,
   PaymentProvider,
 } from './entities/payment-transaction.entity';
+import { PaymentRequestRejectedError } from './payment-request-rejection';
 
 export const PAWAPAY_RETRYABLE_FAILURE_CODES = new Set([
   'PROVIDER_TEMPORARILY_UNAVAILABLE',
@@ -93,8 +94,10 @@ export function resolvePaymentProviders(options: {
     }
   };
 
-  push(options.preferred);
+  // Only server configuration and the availability check may change the primary.
+  // Older clients can still send a preference, but cannot bypass FlexPay.
   push(options.primary ?? PaymentProvider.FLEXPAY);
+  push(options.preferred);
   for (const provider of available) {
     push(provider);
   }
@@ -123,6 +126,8 @@ export function canFailoverPaymentProvider(error: unknown): boolean {
   if (error instanceof PaymentGatewayUnavailableError) {
     return error.retryable && !error.uncertainDelivery;
   }
+  // Limits differ between gateways: another one may accept the same request.
+  if (error instanceof PaymentRequestRejectedError) return error.allowsFailover;
 
   if (isUncertainProviderDelivery(error)) {
     return false;

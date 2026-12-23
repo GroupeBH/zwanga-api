@@ -1,73 +1,13 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  Injectable,
-} from '@nestjs/common';
+import { ForbiddenException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { createHash } from 'node:crypto';
-import { plainToInstance } from 'class-transformer';
-import { isUUID, validateSync } from 'class-validator';
 import { User, UserRole, UserStatus } from '../users/entities/user.entity';
-import { AdminDirectPayoutDto } from '../admin/dto/admin-direct-payout.dto';
-import { RetryPayoutDto } from '../payments/dto/retry-payout.dto';
-import { normalizePayoutPhone } from '../payments/payout-policy';
 import { OtpService } from './otp.service';
-
-export type FinanceAction =
-  'direct_payout' | 'driver_payout_retry' | 'referral_withdrawal_retry';
-
-/** Explicit field list: stable intent binding, no OTP/provider secrets stored. */
-export function financeIntent(
-  action: FinanceAction,
-  payload: unknown,
-  targetId?: string,
-): string {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload))
-    throw new BadRequestException('Opération financière invalide.');
-  if (
-    ![
-      'direct_payout',
-      'driver_payout_retry',
-      'referral_withdrawal_retry',
-    ].includes(action)
-  )
-    throw new BadRequestException('Action financière invalide.');
-  const dto =
-    action === 'direct_payout'
-      ? plainToInstance(AdminDirectPayoutDto, payload)
-      : plainToInstance(RetryPayoutDto, payload);
-  if (validateSync(dto, { whitelist: true, forbidNonWhitelisted: true }).length)
-    throw new BadRequestException(
-      'Paramètres de confirmation financière invalides.',
-    );
-  let fields: unknown[];
-  if (dto instanceof AdminDirectPayoutDto) {
-    if (targetId)
-      throw new BadRequestException('Identifiant de cible inattendu.');
-    fields = [
-      dto.idempotencyKey.toLowerCase(),
-      normalizePayoutPhone(dto.phone),
-      dto.amount,
-      dto.currency,
-      dto.reason,
-      dto.confirmed,
-    ];
-  } else {
-    if (!isUUID(targetId)) throw new BadRequestException('Retrait invalide.');
-    fields = [
-      targetId!.toLowerCase(),
-      dto.reason,
-      dto.expectedReference,
-      dto.evidenceReference,
-      dto.confirmedNotPaid,
-      dto.confirmedNotReceived,
-    ];
-  }
-  return createHash('sha256')
-    .update(JSON.stringify([action, ...fields]))
-    .digest('hex');
-}
+import { financeIntent } from './finance-intent';
+import type { FinanceAction } from './finance-actions';
+export { financeIntent } from './finance-intent';
+export type { FinanceAction } from './finance-actions';
 
 @Injectable()
 export class FinanceOtpService {

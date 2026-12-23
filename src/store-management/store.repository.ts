@@ -5,6 +5,7 @@ import { DataSource, EntityManager } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import { StoreMetric, StoreRecord, StoreSyncJob } from './store.entities';
 import { StoreBatch, StorePlatform, StoreProviderError } from './store.types';
+import { readExecution, StoreExecution } from './store-source-status';
 import { StoreReleaseAnnouncementsService } from './store-release-announcements.service';
 import {
   StoreAuditLog,
@@ -264,7 +265,34 @@ export class StoreRepository {
     });
   }
 
-  async finish(job: StoreSyncJob, error?: StoreProviderError) {
+  /** One indexed lookup for the page. Ignore previous attempts and legacy jobs. */
+  async withExecution(jobs: StoreSyncJob[]) {
+    const ids = jobs.filter((j) => j.attempts > 0 && j.state !== 'running').map((j) => j.id);
+    const logs = ids.length
+      ? await this.db.getRepository(StoreAuditLog)
+          .createQueryBuilder('a')
+          .select(['a.subjectId', 'a.action', 'a.details'])
+          .where('a.subjectId IN (:...ids)', { ids })
+          .andWhere("a.action LIKE 'job.%'")
+          .distinctOn(['a.subjectId'])
+          .orderBy('a.subjectId')
+          .addOrderBy('a.createdAt', 'DESC')
+          .addOrderBy('a.id', 'DESC')
+          .getMany()
+      : [];
+    const latest = new Map(logs.map((log) => [log.subjectId, log]));
+    return jobs.map((job) => {
+      const log = latest.get(job.id);
+      const execution =
+        log?.details.attempt === job.attempts && log.action === 'job.' + job.state
+          ? readExecution(log.details)
+          : null;
+      const { id, platform, task, state, attempts, processed, errorCode, createdAt, completedAt } = job;
+      return { id, platform, task, state, attempts, processed, errorCode, createdAt, completedAt, execution };
+    });
+  }
+
+  async finish(job: StoreSyncJob, error?: StoreProviderError, execution?: StoreExecution) {
     let state: StoreSyncJob['state'] = 'succeeded';
     if (error)
       state = error.ambiguous
@@ -316,7 +344,7 @@ export class StoreRepository {
             { platform: job.platform },
             { checkedAt: new Date(), errorCode: error.code },
           );
-      if (job.actorId)
+      if (job.actorId || execution)
         await manager.getRepository(StoreAuditLog).save({
           actorId: job.actorId,
           action: 'job.' + state,
@@ -325,6 +353,8 @@ export class StoreRepository {
             task: job.task,
             platform: job.platform,
             errorCode: error?.code ?? null,
+            attempt: job.attempts,
+            ...execution,
           },
         });
     });

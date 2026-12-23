@@ -1,5 +1,5 @@
 import type { Point } from 'typeorm';
-import type { InterruptionFareQuote } from '../../bookings/interruption-fare';
+import type { DriverInterruptionStoredQuote } from '../driver-interruption-evidence';
 import {
   Column,
   CreateDateColumn,
@@ -192,6 +192,11 @@ export class DriverTripInterruptionRequest {
   @Column({ type: 'int', default: 0 })
   requiredPassengerCount: number;
 
+  // Set only from server tracking under the trip lock at the agreed pause.
+  // Null on legacy records: their requestedLocation may have come from a client.
+  @Column({ type: 'timestamptz', nullable: true })
+  fareLocationRecordedAt: Date | null;
+
   @Column({ type: 'int', default: 0 })
   confirmedPassengerCount: number;
 
@@ -299,7 +304,7 @@ export class DriverTripInterruptionConfirmation {
 
   // Immutable server quote for this passenger at this particular interruption.
   @Column({ type: 'jsonb', nullable: true, select: false })
-  fareQuote: InterruptionFareQuote | null;
+  fareQuote: DriverInterruptionStoredQuote | null;
 
   @Column({ type: 'timestamptz', nullable: true })
   settledAt: Date | null;

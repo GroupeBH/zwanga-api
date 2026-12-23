@@ -36,7 +36,7 @@ export class TripCoPassengersService {
         'fellow',
         'fellow.passengerId != :viewerId AND fellow.status IN (:...confirmed)',
       )
-      .leftJoin('fellow.passenger', 'profile', 'profile.isActive = true')
+      .leftJoin('fellow.passenger', 'profile', 'profile.isActive = true AND NOT fellow.isGuestRide')
       .select('trip.id', 'tripId')
       .addSelect('fellow.id', 'id')
       .addSelect('profile.id', 'userId')

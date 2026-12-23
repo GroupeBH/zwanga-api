@@ -15,6 +15,7 @@ import { User } from '../../src/users/entities/user.entity';
 import { KycDocument } from '../../src/users/entities/kyc-document.entity';
 import { CanonicalPhoneIdentity1780000119000 } from '../../src/database/migrations/1780000119000-CanonicalPhoneIdentity';
 import { SmsMarketing1780000149000 } from '../../src/database/migrations/1780000149000-SmsMarketing';
+import { FieldReferralSms1780000161000 } from '../../src/database/migrations/1780000161000-FieldReferralSms';
 import { KycEvidenceArchive1780000061000 } from '../../src/database/migrations/1780000061000-KycEvidenceArchive';
 import { KycEvidenceIndefiniteRetention1780000062000 } from '../../src/database/migrations/1780000062000-KycEvidenceIndefiniteRetention';
 import { DiditFullEvidence1780000146000 } from '../../src/database/migrations/1780000146000-DiditFullEvidence';
@@ -39,6 +40,8 @@ import { AppUpdateJobsService } from '../../src/app-updates/app-update-jobs.serv
 import { AppUpdateDispatchService } from '../../src/app-updates/app-update-dispatch.service';
 import { InstallationUpdateDispatchService } from '../../src/app-updates/installation-update-dispatch.service';
 import { OngoingTripExpiry1780000155000 } from '../../src/database/migrations/1780000155000-OngoingTripExpiry';
+import { TripLifecycleGuards1780000171000 } from '../../src/database/migrations/1780000171000-TripLifecycleGuards';
+import { TripExpiryTransition1780000183000 } from '../../src/database/migrations/1780000183000-TripExpiryTransition';
 import { OngoingTripExpiryService } from '../../src/trips/ongoing-expiry/ongoing-trip-expiry.service';
 import { TypeOrmOngoingTripExpiryRepository } from '../../src/trips/ongoing-expiry/typeorm-ongoing-trip-expiry.repository';
 import { DiditAdminReview1780000156000 } from '../../src/database/migrations/1780000156000-DiditAdminReview';
@@ -196,7 +199,7 @@ export class JobsE2eFixture {
   // Only the routing provider is simulated; claims, expiry and notifications are SQL.
   readonly maps = {
     getDirections: jest.fn(async () => ({
-      routes: [{ legs: [{ distance: 29999 }] }],
+      routes: [{ legs: [{ distance: 24999 }] }],
     })),
   };
   readonly reviewTime = new Date('2030-01-15T10:00:00Z');
@@ -234,6 +237,7 @@ export class JobsE2eFixture {
     await this.db.synchronize();
     await this.db.query(`CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
       CREATE EXTENSION postgis;
+      CREATE TABLE partner_organizations(id uuid PRIMARY KEY);
       CREATE TYPE trips_status_enum AS ENUM ('upcoming','ongoing','completed','cancelled');
       CREATE TABLE trips(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"driverId" uuid,
         status trips_status_enum,"tripRequestId" varchar,"departureDate" timestamp,"startedAt" timestamp,
@@ -241,19 +245,26 @@ export class JobsE2eFixture {
         "updatedAt" timestamp DEFAULT now());
       CREATE TABLE bookings(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"passengerId" uuid,"tripId" uuid,status text,
         "pickedUp" boolean DEFAULT false,"droppedOff" boolean DEFAULT false,"droppedOffAt" timestamp,
+        "pickedUpAt" timestamp,"pickedUpConfirmedByPassenger" boolean DEFAULT false,"pickedUpConfirmedAt" timestamp,
+        "paymentMode" text DEFAULT 'points',"paymentTransactionId" uuid,"paymentReference" text,
+        "mixedPaymentAt" timestamptz,"mixedTokenAmount" numeric DEFAULT 0,
         "droppedOffConfirmedByPassenger" boolean DEFAULT false,"droppedOffConfirmedAt" timestamp,
         "arrivalPrompt" jsonb,"updatedAt" timestamp DEFAULT now(),"paymentStatus" text DEFAULT 'pending',
         "paymentAmount" numeric DEFAULT 5000,"cashReceivedAt" timestamp);
+      CREATE TABLE trip_requests(id uuid PRIMARY KEY,"tripId" varchar,"passengerId" uuid NOT NULL,status text,"updatedAt" timestamp);
       CREATE TABLE subscriptions(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"userId" uuid,status text,"startDate" timestamptz,"endDate" timestamptz);`);
     for (const migration of [
       new CanonicalPhoneIdentity1780000119000(),
       new SmsMarketing1780000149000(),
+      new FieldReferralSms1780000161000(),
       new KycEvidenceArchive1780000061000(),
       new KycEvidenceIndefiniteRetention1780000062000(),
       new DiditFullEvidence1780000146000(),
       new ManualKycEvidence1780000147000(),
       new ProfileNameReview1780000151000(),
       new OngoingTripExpiry1780000155000(),
+      new TripLifecycleGuards1780000171000(),
+      new TripExpiryTransition1780000183000(),
       new DiditAdminReview1780000156000(),
     ]) {
       await this.db.transaction((m) => migration.up(m.queryRunner!));
@@ -283,7 +294,6 @@ export class JobsE2eFixture {
       {} as any,
       {} as any,
       this.db.getRepository(Vehicle),
-      {} as any,
       {} as any,
       {} as any,
       {} as any,
@@ -445,6 +455,7 @@ export class JobsE2eFixture {
   decision() {
     return {
       session_id: this.sessionId,
+      workflow_id: this.config.getOrThrow<string>('DIDIT_WORKFLOW_ID'),
       vendor_data: this.passenger,
       status: this.providerStatus,
       id_verifications: [

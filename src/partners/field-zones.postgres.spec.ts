@@ -4,6 +4,7 @@ import { IsolatedPostgres } from '../../test/isolated-postgres';
 import { FieldCoverage1780000157000 } from '../database/migrations/1780000157000-FieldCoverage';
 import { fieldCoverage, fieldZoneDrivers } from './field-zones';
 import { PartnersService } from './partners.service';
+import { FieldRequestsService } from './field-requests.service';
 
 const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
 (bin ? describe : describe.skip)('field zones: real PostGIS', () => {
@@ -42,12 +43,32 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
   }
   const read = () => fieldZoneDrivers(db.manager, agent, coverage);
 
+  it('limits candidate search to active public roles and masks family names', async () => {
+    const candidates = new FieldRequestsService(db, {
+      fieldMember: async () => ({ role: 'FIELD_AGENT' }),
+    } as any, {} as any);
+    await db.query(`INSERT INTO users(id, role) SELECT gen_random_uuid(), r
+      FROM unnest(ARRAY['passenger','driver','admin','super_admin','marketer']) r`);
+    const search = (search: string, page = 1) => candidates.candidates(agent, 'org', { search, page });
+    await expect(search('Ka Ka')).rejects.toThrow();
+    await expect(search('Kab Kabeya')).rejects.toThrow();
+    await expect(search('Kab Grâ', 4)).rejects.toThrow();
+    const { items } = await search('Kab Grâ');
+    expect(items).toHaveLength(2);
+    for (const item of items) expect(item).toEqual({ userId: expect.any(String), firstName: 'Grâce', lastName: 'K.' });
+  });
+
   it('returns every own driver inside 5 km, including beyond the first 25, and excludes other agents', async () => {
     const own: string[] = [];
     for (let i=0; i<28; i++) own.push(await driver(i*100));
     own.push(await driver(4999.9));
     await driver(5000.1); await driver(0, randomUUID()); await driver(0, agent, 121);
-    expect((await read()).map(row => row.userId).sort()).toEqual(own.sort());
+    const rows = await read();
+    expect(rows.map(row => row.userId).sort()).toEqual(own.sort());
+    for (const row of rows) {
+      expect(row.latitude).toBe(Number(row.latitude.toFixed(2)));
+      expect(row.longitude).toBe(Number(row.longitude.toFixed(2)));
+    }
     expect((await read())[0]).toMatchObject({ firstName: 'Grâce', lastNameInitial: 'K.' });
   });
   it('removes a driver moving out, does not fall back to an older nearby trip, and adds them on re-entry', async () => {

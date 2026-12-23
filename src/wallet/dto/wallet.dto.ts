@@ -1,6 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  IsBoolean,
   IsEmail,
   IsEnum,
   IsNumber,
@@ -93,6 +94,7 @@ export class InitiateWalletTopUpDto {
     required: false,
     enum: PaymentProvider,
     enumName: 'PaymentProvider',
+    description: 'Préférence secondaire. Le prestataire principal est défini par le serveur.',
   })
   @IsEnum(PaymentProvider)
   @IsOptional()
@@ -103,6 +105,15 @@ export class InitiateWalletTopUpDto {
   @IsOptional()
   @MaxLength(40)
   pawaPayOperator?: string;
+
+  @ApiProperty({
+    required: false,
+    description:
+      'Conserve l’opérateur choisi après un refus PAYMENT_OPERATOR_MISMATCH. Une recharge exige alors une nouvelle clé d’idempotence.',
+  })
+  @IsBoolean()
+  @IsOptional()
+  pawaPayOperatorConfirmed?: boolean;
 }
 
 export class TransferWalletPointsDto {

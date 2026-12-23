@@ -17,7 +17,7 @@ import { bookingRouteSignature } from '../booking-pickup-route';
 import { TripPaymentMode } from '../../payments/enums/trip-payment-mode.enum';
 
 function fixture() {
-  const trip = {
+  const trip: Trip = Object.assign(new Trip(), {
     id: 'trip',
     driverId: 'driver',
     totalSeats: 4,
@@ -27,7 +27,7 @@ function fixture() {
     bookings: [],
     departureLocation: 'A',
     arrivalLocation: 'B',
-  } as Trip;
+  } satisfies Partial<Trip>);
   const transaction = {
     trip: { ...trip },
     hasActiveBooking: jest.fn().mockResolvedValue(false),
@@ -92,6 +92,31 @@ function fixture() {
 }
 
 describe('booking creation command', () => {
+  it('guest ride preserves the account and stores private contact only on the new booking', async () => {
+    const { create, transaction, config } = fixture();
+    const guestPassenger = { name: 'Invité Test', phone: '081 000 0000', consent: true };
+    await expect(create({ guestPassenger })).rejects.toMatchObject({ status: 503 });
+    config.get.mockImplementation(key => key === 'GUEST_RIDES_ENABLED' ? 'true' : undefined);
+    await expect(create({ guestPassenger: { ...guestPassenger, phone: '+33123456789' } })).rejects.toMatchObject({ status: 400 });
+    await expect(create({ guestPassenger: { ...guestPassenger, consent: false } })).rejects.toThrow();
+    expect(transaction.saveBooking).not.toHaveBeenCalled();
+    const saved = await create({ guestPassenger });
+    expect(transaction.saveBooking).toHaveBeenCalledWith(expect.objectContaining({
+      passengerId: 'passenger', isGuestRide: true, status: BookingStatus.PENDING,
+      guestPassenger: { name: guestPassenger.name, phone: '+243810000000', consentedAt: expect.any(String),
+        guestId: expect.stringMatching(/^[a-f0-9-]{36}$/) },
+    }));
+    expect(saved.guestPassenger).toBeUndefined();
+  });
+
+  it('guest ride checks passenger verification again while holding the trip lock', async () => {
+    const { create, transaction, config } = fixture();
+    config.get.mockImplementation(key => key === 'GUEST_RIDES_ENABLED' ? 'true' : undefined);
+    transaction.trip.requiresPassengerKyc = true;
+    await expect(create({ guestPassenger: { name: 'Test', phone: '0810000000', consent: true } }))
+      .rejects.toThrow(/invitée/);
+    expect(transaction.saveBooking).not.toHaveBeenCalled();
+  });
   beforeAll(() => Logger.overrideLogger(false));
   it('binds the domain port and the compatibility adapter to the same singleton', async () => {
     const providers = Reflect.getMetadata(

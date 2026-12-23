@@ -17,6 +17,7 @@ function fixture() {
     availableSeats: 0,
     startedAt: new Date('2026-09-13T10:00:00Z'),
     currentLocation: { type: 'Point', coordinates: [15.3, -4.3] },
+    lastLocationUpdateAt: new Date(),
   };
   const request: any = {
     id: 'request',
@@ -27,6 +28,7 @@ function fixture() {
   };
   const bookings: any[] = [1, 2].map((n) => ({
     id: `booking-${n}`,
+    trip,
     tripId: trip.id,
     passengerId: `passenger-${n}`,
     status: BookingStatus.ACCEPTED,
@@ -65,6 +67,8 @@ function fixture() {
         ).find((item) => matches(item, options.where)) ?? null,
     ),
     find: jest.fn(async () => confirmations),
+    sum: jest.fn(async (_entity, field, where) => bookings
+      .filter(item => matches(item, where)).reduce((total, item) => total + item[field], 0)),
     save: jest.fn(async (_entity, item) => item),
     update: jest.fn(async (_entity, where, patch) => {
       confirmations
@@ -140,14 +144,157 @@ function fixture() {
 }
 
 describe('DriverInterruptionWorkflow', () => {
-  it('locks the scoped booking before the trip, like GPS and completion', async () => {
+  it('replaces the client point with fresh server tracking at the last agreement', async () => {
+    const f = fixture();
+    f.request.requestedLocation = { type: 'Point', coordinates: [15.9, -4.9] };
+    await f.service.respond('trip', 'passenger-1', 'booking-1', true);
+    f.trip.currentLocation = { type: 'Point', coordinates: [15.31, -4.31] };
+    await f.service.respond('trip', 'passenger-2', 'booking-2', true);
+    expect(f.request.requestedLocation).toEqual(f.trip.currentLocation);
+    expect(f.request.requestedLocation).not.toBe(f.trip.currentLocation);
+    expect(f.request.fareLocationRecordedAt).toEqual(
+      f.trip.lastLocationUpdateAt,
+    );
+    const quote = await f.quote();
+    expect(quote).not.toHaveProperty('locationRevision');
+    expect(f.confirmations[0].fareQuote.locationRevision).toMatch(
+      /^[a-f0-9]{64}$/,
+    );
+  });
+  it.each(['missing', 'stale', 'future', 'invalid'])(
+    'allows pausing and resuming with %s GPS but no new fare',
+    async (state) => {
+      const f = fixture();
+      if (state === 'missing') f.trip.currentLocation = null;
+      if (state === 'invalid') f.trip.currentLocation.coordinates = [NaN, 91];
+      if (state === 'stale')
+        f.trip.lastLocationUpdateAt = new Date(Date.now() - 91000);
+      if (state === 'future')
+        f.trip.lastLocationUpdateAt = new Date(Date.now() + 60000);
+      await f.pause();
+      expect(f.trip.status).toBe(TripStatus.PENDING);
+      expect(f.request.requestedLocation).toBeNull();
+      expect(f.request.fareLocationRecordedAt).toBeNull();
+      await expect(f.quote()).rejects.toThrow('position du conducteur');
+      await f.wait(1);
+      await f.wait(2);
+      await expect(f.service.resume('trip', 'driver')).resolves.toBe(true);
+      expect(
+        f.bookingService.applyDriverInterruptionFare,
+      ).not.toHaveBeenCalled();
+      expect(
+        f.bookingService.settleDriverInterruptionFare,
+      ).not.toHaveBeenCalled();
+    },
+  );
+  it('never bills the later GPS position or waiting duration instead of the agreed stopping point', async () => {
+    const f = fixture();
+    await f.pause();
+    const point = structuredClone(f.request.requestedLocation);
+    f.trip.currentLocation.coordinates[0] = 15.9;
+    f.request.confirmedAt = new Date(Date.now() - 3600000);
+    f.request.fareLocationRecordedAt = new Date(
+      f.request.confirmedAt.getTime() - 1000,
+    );
+    await f.quote();
+    expect(f.bookingService.quoteDriverInterruptionFare).toHaveBeenCalledWith(
+      f.bookings[0],
+      point,
+    );
+  });
+  it('does not trust a legacy cached quote without server provenance, but keeps waiting available', async () => {
+    const f = fixture();
+    await f.pause();
+    const quote = await f.quote();
+    f.request.fareLocationRecordedAt = null;
+    delete f.confirmations[0].fareQuote.locationRevision;
+    await expect(f.quote()).rejects.toThrow('position du conducteur');
+    await expect(
+      f.service.decide('trip', 'passenger-1', {
+        ...f.args(1),
+        decision: 'stop',
+        quoteId: quote.id,
+      }),
+    ).rejects.toThrow('position du conducteur');
+    await f.wait();
+    expect(f.bookings[0].paymentAmount).toBe(10000);
+    expect(f.bookingService.applyDriverInterruptionFare).not.toHaveBeenCalled();
+  });
+  it('replaces an unbound quote only after a fresh display, never on a stop click', async () => {
+    const f = fixture();
+    await f.pause();
+    const quote = await f.quote();
+    delete f.confirmations[0].fareQuote.locationRevision;
+    await expect(
+      f.service.decide('trip', 'passenger-1', {
+        ...f.args(1),
+        decision: 'stop',
+        quoteId: quote.id,
+      }),
+    ).rejects.toThrow('devis');
+    const replacement = await f.quote();
+    expect(replacement.id).not.toBe(quote.id);
+    await expect(
+      f.service.decide('trip', 'passenger-1', {
+        ...f.args(1),
+        decision: 'stop',
+        quoteId: quote.id,
+      }),
+    ).rejects.toThrow('montant affiché');
+  });
+  it('revalidates the frozen point after route calculation and before accepting the fare', async () => {
+    const f = fixture();
+    await f.pause();
+    const calculate =
+      f.bookingService.quoteDriverInterruptionFare.getMockImplementation();
+    f.bookingService.quoteDriverInterruptionFare.mockImplementationOnce(
+      async () => {
+        const result = await calculate();
+        f.request.requestedLocation.coordinates[0] += 0.01;
+        return result;
+      },
+    );
+    await expect(f.quote()).rejects.toThrow('devis');
+    expect(f.confirmations[0].fareQuote).toBeNull();
+    const quote = await f.quote();
+    f.request.requestedLocation.coordinates[0] += 0.01;
+    await expect(
+      f.service.decide('trip', 'passenger-1', {
+        ...f.args(1),
+        decision: 'stop',
+        quoteId: quote.id,
+      }),
+    ).rejects.toThrow('devis');
+    expect(f.bookingService.applyDriverInterruptionFare).not.toHaveBeenCalled();
+  });
+  it('retries a legacy already committed settlement without changing its amount or booking', async () => {
+    const f = fixture();
+    await f.pause();
+    const quote = await f.quote();
+    f.confirmations[0].decision = 'stop';
+    f.request.fareLocationRecordedAt = null;
+    delete f.confirmations[0].fareQuote.locationRevision;
+    await f.service.decide('trip', 'passenger-1', {
+      ...f.args(1),
+      decision: 'stop',
+      quoteId: quote.id,
+    });
+    expect(f.bookingService.applyDriverInterruptionFare).not.toHaveBeenCalled();
+    expect(f.bookingService.settleDriverInterruptionFare).toHaveBeenCalledWith(
+      'booking-1',
+      0,
+    );
+  });
+  it('locks the trip before the scoped booking, like GPS and manual dropoff', async () => {
     const f = fixture();
     await f.pause();
     f.manager.findOne.mockClear();
     await f.wait();
-    const locked = f.manager.findOne.mock.calls.filter(([, options]: any[]) => options.lock);
-    expect(locked.map(([entity]: any[]) => entity)).toEqual([Booking, Trip]);
-    expect(locked[0][1]).toEqual({
+    const locked = f.manager.findOne.mock.calls.filter(
+      ([, options]: any[]) => options.lock,
+    );
+    expect(locked.map(([entity]: any[]) => entity)).toEqual([Trip, Booking]);
+    expect(locked[1][1]).toEqual({
       where: { id: 'booking-1', passengerId: 'passenger-1', tripId: 'trip' },
       lock: { mode: 'pessimistic_write' },
     });
@@ -195,7 +342,7 @@ describe('DriverInterruptionWorkflow', () => {
       1,
     );
     expect(f.bookingService.quoteDriverInterruptionFare).toHaveBeenCalledWith(
-      'booking-1',
+      f.bookings[0],
       f.request.requestedLocation,
     );
   });
@@ -229,6 +376,7 @@ describe('DriverInterruptionWorkflow', () => {
     await f.wait(2);
     await expect(f.service.resume('trip', 'driver')).resolves.toBe(true);
     expect(f.trip.startedAt).toBe(originalStart);
+    expect(f.trip.ongoingExpiryAnchorAt).toBeInstanceOf(Date);
     expect(f.trip.status).toBe(TripStatus.ACTIVE);
     expect(f.request.status).toBe('completed');
     await expect(

@@ -48,6 +48,13 @@ export enum BookingPaymentStatus {
 @Index('IDX_bookings_passenger_history', ['passengerId', 'tripId', 'id'])
 @Index(['tripId', 'passengerId'])
 export class Booking {
+  // Per-booking data. A shared trip can have both personal and guest bookings.
+  @Column({ type: 'boolean', default: false, update: false })
+  isGuestRide: boolean;
+
+  @Column({ type: 'jsonb', nullable: true, select: false, update: false })
+  guestPassenger?: import('../../trip-requests/guest-passenger').GuestRecord | null;
+
   // Server-only proposal and consent receipt, never overwritten by stale entity saves.
   @Column({ type: 'jsonb', nullable: true, update: false })
   arrivalPrompt: ArrivalPrompt | null;

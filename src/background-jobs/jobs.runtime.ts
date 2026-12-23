@@ -1,11 +1,13 @@
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import { JobsSettings } from './jobs.config';
+import { JobFailure, type FailureCategory } from './job-failure';
 
 import { JOBS, type JobName, type JobHandlers } from './jobs.catalog';
 export { JOBS, type JobName, type JobHandlers } from './jobs.catalog';
 export type JobEvent = {
   event: string;
+  category?: FailureCategory;
   queue?: JobName;
   waiting?: number;
   failed?: number;
@@ -105,8 +107,8 @@ export class JobsRuntime {
             if (this.stopping) return;
             try {
               await this.handlers[task.name]();
-            } catch {
-              throw new Error('BACKGROUND_JOB_FAILED');
+            } catch (error) {
+              throw new JobFailure(error);
             }
           },
           {
@@ -122,8 +124,11 @@ export class JobsRuntime {
         worker.on('error', () =>
           this.report({ event: 'worker-error', queue: task.name }),
         );
-        worker.on('failed', () =>
-          this.report({ event: 'job-failed', queue: task.name }),
+        worker.on('failed', (_job, error) =>
+          this.report({
+            event: 'job-failed', queue: task.name,
+            category: error instanceof JobFailure ? error.category : 'unknown',
+          }),
         );
         worker.on('stalled', () =>
           this.report({ event: 'job-stalled', queue: task.name }),

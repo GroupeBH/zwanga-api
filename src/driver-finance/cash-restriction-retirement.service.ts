@@ -1,5 +1,6 @@
 import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
+import { runScheduledTask } from '../common/scheduled-task';
 import { DataSource } from 'typeorm';
 import { AccountLifecycleService } from '../users/account-lifecycle.service';
 import { UserStatus } from '../users/entities/user.entity';
@@ -13,7 +14,11 @@ export class CashRestrictionRetirementService {
     private readonly accounts: AccountLifecycleService,
   ) {}
 
-  @Cron('*/30 * * * * *')
+  @Cron('*/30 * * * * *', { waitForCompletion: true })
+  async scheduleRetireSettledAccounts() {
+    await runScheduledTask(this.db, 'cash-restrictions', 30, () => this.retireSettledAccounts());
+  }
+
   async retireSettledAccounts() {
     if (this.running) return;
     this.running = true;

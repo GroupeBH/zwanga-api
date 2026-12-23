@@ -31,10 +31,11 @@ describe('OtpService Keccel-only compatibility routing', () => {
   const keyFor = (purpose: OtpPurpose) =>
     `otp:challenge:v1:${purpose}:${createHash('sha256').update(phone.slice(1)).digest('hex')}`;
 
-  const serviceFor = (provider?: string, pinResetProvider?: string) =>
+  const serviceFor = (provider?: string, pinResetProvider?: string, countries = '+243') =>
     new OtpService(
       new ConfigService({
         OTP_PROVIDER: provider,
+        OTP_PUBLIC_COUNTRY_CODES: countries,
         OTP_PIN_RESET_PROVIDER: pinResetProvider,
       }),
       redis as unknown as RedisService,
@@ -111,6 +112,12 @@ describe('OtpService Keccel-only compatibility routing', () => {
     },
   );
 
+  it.each(['+352260000', '00352260000', '+2431234'])('rejects unsupported public SMS destinations %s before sending', async phone => {
+    await expect(serviceFor().sendOtp(phone)).rejects.toThrow('Destination SMS');
+    await expect(serviceFor().sendOtp(phone, 'pin_reset')).rejects.toThrow('Destination SMS');
+    expect(keccel.sendOtp).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['+352 26 00 00', '00352260000'],
     ['0032 2 000 00 00', '+3220000000'],
@@ -119,7 +126,7 @@ describe('OtpService Keccel-only compatibility routing', () => {
   ])(
     'finds the same challenge for international/local formats %s',
     async (input, verificationPhone) => {
-      const service = serviceFor('didit');
+      const service = serviceFor('didit', undefined, '243,+352,32,683');
       await service.sendOtp(input);
       expect(await service.verifyOtp(verificationPhone, '12345')).toMatchObject(
         { valid: true },
@@ -132,7 +139,7 @@ describe('OtpService Keccel-only compatibility routing', () => {
   );
 
   it('does not verify a foreign challenge against another inferred country or purpose', async () => {
-    const service = serviceFor('didit');
+    const service = serviceFor('didit', undefined, '243,+352,32,683');
     await service.sendOtp('+352260000');
     expect(await service.verifyOtp('352260000', '12345')).toMatchObject({
       valid: false,

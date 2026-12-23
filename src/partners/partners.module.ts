@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { FinanceOtpModule } from '../otp/finance-otp.module';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { User } from '../users/entities/user.entity';
 import { Trip } from '../trips/entities/trip.entity';
@@ -28,7 +29,7 @@ import { FieldPerformanceController, AdminFieldPerformanceController } from './f
 import { PartnerFieldLead, PartnerFieldTarget, PartnerFieldTicket, PartnerMember, PartnerOrganization } from './partner.entities';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([PartnerOrganization, PartnerMember, PartnerFieldLead, PartnerFieldTarget, PartnerFieldTicket, User, Trip]), SupportModule, ReferralsModule, SmsMarketingServicesModule],
+  imports: [TypeOrmModule.forFeature([PartnerOrganization, PartnerMember, PartnerFieldLead, PartnerFieldTarget, PartnerFieldTicket, User, Trip]), SupportModule, ReferralsModule, SmsMarketingServicesModule, FinanceOtpModule],
   controllers: [PartnersController,FleetRegistryController,FleetPaymentsController,FleetApplicationsController,FieldReferralsController,FieldSmsController,FieldAgentCardController,PublicFieldAgentController,AdminFieldAgentCardController,FieldRequestsController,AdminFieldRequestsController,AdminFieldRequestsInboxController,FieldPerformanceController,AdminFieldPerformanceController,FieldReportsController,AdminFieldReportsController],
   providers: [PartnersService,FleetRegistryService,FleetPaymentsService,FleetApplicationsService,FieldReferralsService,FieldSmsService,FieldAgentCardService,FieldRequestsService,FieldPerformanceService,FieldReportsService],
 })

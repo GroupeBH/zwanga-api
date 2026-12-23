@@ -105,8 +105,8 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
         page: 2,
         limit: 2,
       });
-      expect(first.total).toBe(5);
-      expect(second.total).toBe(5);
+      expect(first.total).toBe(children.length);
+      expect(second.total).toBe(children.length);
       expect(first.items).toHaveLength(2);
       expect(
         new Set([...first.items, ...second.items].map((item) => item.user.id))

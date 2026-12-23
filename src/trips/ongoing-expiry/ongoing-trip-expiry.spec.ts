@@ -13,6 +13,7 @@ describe('short ongoing trip expiration', () => {
   const now = new Date('2026-12-06T12:00:00Z');
   const candidate = {
     id: 'trip',
+    rule: 'short',
     departurePoint: { type: 'Point', coordinates: [15.3, -4.3] },
     arrivalPoint: { type: 'Point', coordinates: [15.31, -4.31] },
   };
@@ -20,6 +21,7 @@ describe('short ongoing trip expiration', () => {
     const repository = {
       claim: jest.fn().mockResolvedValue([candidate]),
       expire: jest.fn().mockResolvedValue(true),
+      expireEmpty: jest.fn().mockResolvedValue(true),
       defer: jest.fn().mockResolvedValue(undefined),
     };
     const maps = {
@@ -33,14 +35,14 @@ describe('short ongoing trip expiration', () => {
       service: new OngoingTripExpiryService(repository as any, maps as any),
     };
   };
-  it.each([0, -1, NaN, Infinity, 30000, 45000])(
+  it.each([0, -1, NaN, Infinity, 25000, 29999, 45000])(
     'rejects invalid or non-short road distance %s',
     (meters) => {
       expect(isShortRoadDistance(meters)).toBe(false);
     },
   );
-  it('accepts strictly less than 30 km', () =>
-    expect(isShortRoadDistance(29999.99)).toBe(true));
+  it('accepts strictly less than 25 km', () =>
+    expect(isShortRoadDistance(24999.99)).toBe(true));
   it.each([
     null,
     { type: 'Point', coordinates: [200, 5] },
@@ -61,10 +63,10 @@ describe('short ongoing trip expiration', () => {
     );
     expect(f.repository.defer).not.toHaveBeenCalled();
   });
-  it('does not expire a road over 30 km even when its endpoints are very close', async () => {
+  it('does not expire an occupied road over 25 km even when its endpoints are very close', async () => {
     const f = fixture();
     f.maps.getDirections.mockResolvedValue({
-      routes: [{ legs: [{ distance: 31000 }] }],
+      routes: [{ legs: [{ distance: 26000 }] }],
     });
     await f.service.tick(now);
     expect(f.repository.expire).not.toHaveBeenCalled();
@@ -110,6 +112,38 @@ describe('short ongoing trip expiration', () => {
     await f.service.tick(now);
     expect(f.maps.getDirections).not.toHaveBeenCalled();
   });
+  it('expires empty rides without coordinates or a working Google provider', async () => {
+    const f = fixture();
+    const empty = { ...candidate, rule: 'empty', departurePoint: null };
+    f.repository.claim.mockResolvedValue([empty]);
+    f.maps.getDirections.mockRejectedValue(new Error('unavailable'));
+    await f.service.tick(now);
+    expect(f.repository.expireEmpty).toHaveBeenCalledWith(empty, now);
+    expect(f.repository.expire).not.toHaveBeenCalled();
+    expect(f.repository.defer).not.toHaveBeenCalled();
+    expect(f.maps.getDirections).not.toHaveBeenCalled();
+  });
+  it('defers rather than expiring when a passenger joins a claimed empty ride', async () => {
+    const f = fixture();
+    const empty = { ...candidate, rule: 'empty' };
+    f.repository.claim.mockResolvedValue([empty]);
+    f.repository.expireEmpty.mockResolvedValue(false);
+    await f.service.tick(now);
+    expect(f.repository.defer).toHaveBeenCalledWith(empty, now);
+    expect(f.repository.expire).not.toHaveBeenCalled();
+    expect(f.maps.getDirections).not.toHaveBeenCalled();
+  });
+  it('continues with other rides after an empty ride transaction fails', async () => {
+    const f = fixture();
+    const empty = { ...candidate, id: 'empty', rule: 'empty' };
+    f.repository.claim.mockResolvedValue([empty, candidate]);
+    f.repository.expireEmpty.mockRejectedValue(new Error('private SQL error'));
+    await expect(f.service.tick(now)).rejects.toThrow(
+      'ONGOING_TRIP_EXPIRY_RETRY_REQUIRED',
+    );
+    expect(f.repository.defer).toHaveBeenCalledWith(empty, now);
+    expect(f.repository.expire).toHaveBeenCalledWith(candidate, 12000, now);
+  });
   it.each(['true', 'false'])(
     'runs the API fallback only when BullMQ is disabled (%s)',
     async (enabled) => {
@@ -146,9 +180,17 @@ describe('short ongoing trip expiration', () => {
       service.tripRepository = {
         findOne: jest.fn().mockResolvedValue({ id: 'trip', status }),
       };
-      await expect(
-        service.update('trip', 'driver', { status: next }),
-      ).rejects.toThrow('réservée au traitement automatique');
+      const update = service.update('trip', 'driver', { status: next });
+      if (status === TripStatus.EXPIRED) {
+        await expect(update).rejects.toMatchObject({
+          status: 400,
+          response: { code: 'TRIP_NOT_EDITABLE' },
+        });
+      } else {
+        await expect(update).rejects.toThrow(
+          'réservée au traitement automatique',
+        );
+      }
     },
   );
 });

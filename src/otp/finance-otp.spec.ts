@@ -16,6 +16,7 @@ import { AdminFinanceOtpController } from '../admin/admin-finance-otp.controller
 import { AdminDirectPayoutController } from '../admin/admin-direct-payout.controller';
 import { AdminDirectPayoutService } from '../admin/admin-direct-payout.service';
 import { AdminController } from '../admin/admin.controller';
+import { RedisService } from '../common/services/redis.service';
 import { AdminService } from '../admin/admin.service';
 import { AdminReferralsService } from '../admin/admin-referrals.service';
 import { TripStatementService } from '../admin/trip-statement.service';
@@ -23,9 +24,26 @@ import { AdminDriverPayoutRecoveryController } from '../driver-settlements/drive
 import { DriverPayoutRecoveryService } from '../driver-settlements/driver-payout-recovery.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
+import { AdminFieldPerformanceController } from '../partners/field-performance.controller';
+import { PawaPayOperationsController } from '../payments/pawapay-operations.controller';
+import { PawaPayOperationsService } from '../payments/pawapay-operations.service';
+import { PawaPayService } from '../payments/pawapay.service';
+import { FieldPerformanceService } from '../partners/field-performance.service';
+import { FIELD_BONUS_MAX_TOKENS } from '../partners/field-bonus.policy';
 
 const targetId = '00000000-0000-4000-8000-000000000001';
 const otherId = '00000000-0000-4000-8000-000000000002';
+const refund = { paymentTransactionId: otherId, refundId: targetId, amount: 50,
+  reason: 'Test de restitution', businessReversalReference: 'REV-1' };
+
+it('binds the refund amount, payment, operation, reason and evidence', () => {
+  const hash = financeIntent('pawapay_refund', refund);
+  for (const change of [{ amount: 51 }, { paymentTransactionId: targetId }, { refundId: otherId },
+    { reason: 'Autre raison' }, { businessReversalReference: 'REV-2' }])
+    expect(financeIntent('pawapay_refund', { ...refund, ...change })).not.toBe(hash);
+  expect(financeIntent('pawapay_refund_retry', refund, targetId)).not.toBe(hash);
+  expect(() => financeIntent('pawapay_refund_retry', refund, otherId)).toThrow();
+});
 const direct = {
   idempotencyKey: targetId,
   phone: '+243891234567',
@@ -96,6 +114,25 @@ describe('financial OTP intent binding', () => {
       ),
     ).toThrow();
   });
+  it.each([
+    ['wallet_adjustment', { requestId: otherId, amount: 25, reason: 'Correction de test' },
+      [{ requestId: targetId }, { amount: 26 }, { reason: 'Autre correction' }]],
+    ['field_performance_bonus', { period: '2026-11', userId: targetId, amountTokens: 20, note: 'Bonus de test' },
+      [{ period: '2026-10' }, { userId: otherId }, { amountTokens: 21 }, { note: 'Autre bonus' }]],
+    ['driver_payout_resolve', { reason: retry.reason, expectedReference: retry.expectedReference, evidenceReference: retry.evidenceReference, confirmedNotPaid: true },
+      [{ reason: 'Autre resolution' }, { expectedReference: 'OTHER-ORDER' }, { evidenceReference: 'OTHER-PROOF' }]],
+    ['driver_payout_close', { reason: retry.reason, evidenceReference: retry.evidenceReference },
+      [{ reason: 'Autre cloture' }, { evidenceReference: 'OTHER-PROOF' }]],
+  ] as [FinanceAction, Record<string, unknown>, Record<string, unknown>[]][])(
+    'binds all mutable fields of %s and rejects unknown fields', (action, payload, patches) => {
+      const target = action === 'field_performance_bonus' ? undefined : targetId;
+      const hash = financeIntent(action, payload, target);
+      expect(financeIntent(action, { ...payload, otpCode: '123456' }, target)).toBe(hash);
+      for (const patch of patches) expect(financeIntent(action, { ...payload, ...patch }, target)).not.toBe(hash);
+      if (target) expect(financeIntent(action, payload, otherId)).not.toBe(hash);
+      expect(() => financeIntent(action, { ...payload, unexpected: true }, target)).toThrow();
+    },
+  );
 });
 
 describe('financial step-up on real HTTP controllers (no SMS or payment network)', () => {
@@ -125,9 +162,17 @@ describe('financial step-up on real HTTP controllers (no SMS or payment network)
   const create = jest.fn().mockResolvedValue({ status: 'pending' });
   const driverRetry = jest.fn().mockResolvedValue({ status: 'pending' });
   const referralRetry = jest.fn().mockResolvedValue({ status: 'pending' });
+  const walletAdjust = jest.fn().mockResolvedValue({ balance: 25 });
+  const fieldBonus = jest.fn().mockResolvedValue({ amountTokens: 20 });
+  const driverResolve = jest.fn().mockResolvedValue({ status: 'cancelled' });
+  const driverClose = jest.fn().mockResolvedValue({ status: 'succeeded' });
+  const createRefund = jest.fn().mockResolvedValue({ status: 'pending' });
+  const retryRefund = jest.fn().mockResolvedValue({ status: 'pending' });
   const routes: [FinanceAction, string, Record<string, unknown>, jest.Mock][] =
     [
       ['direct_payout', '/admin/payments/direct-payouts', direct, create],
+      ['pawapay_refund', '/payments/pawapay/refunds', refund, createRefund],
+      ['pawapay_refund_retry', `/payments/pawapay/refunds/${targetId}/retry`, refund, retryRefund],
       [
         'driver_payout_retry',
         `/admin/driver-payouts/${targetId}/retry`,
@@ -140,6 +185,14 @@ describe('financial step-up on real HTTP controllers (no SMS or payment network)
         retry,
         referralRetry,
       ],
+      ['wallet_adjustment', `/admin/wallets/${targetId}/adjustments`,
+        { requestId: otherId, amount: 25, reason: 'Correction de test' }, walletAdjust],
+      ['field_performance_bonus', '/partners/admin/field/performance/bonus',
+        { period: '2026-11', userId: targetId, amountTokens: 20, note: 'Bonus de test justifie' }, fieldBonus],
+      ['driver_payout_resolve', `/admin/driver-payouts/${targetId}/resolve-not-paid`,
+        { reason: retry.reason, expectedReference: retry.expectedReference, evidenceReference: retry.evidenceReference, confirmedNotPaid: true }, driverResolve],
+      ['driver_payout_close', `/admin/driver-payouts/${targetId}/close-late-success`,
+        { reason: retry.reason, evidenceReference: retry.evidenceReference }, driverClose],
     ];
   beforeAll(async () => {
     const module = await Test.createTestingModule({
@@ -148,8 +201,13 @@ describe('financial step-up on real HTTP controllers (no SMS or payment network)
         AdminDirectPayoutController,
         AdminDriverPayoutRecoveryController,
         AdminController,
+        AdminFieldPerformanceController,
+        PawaPayOperationsController,
       ],
       providers: [
+        { provide: RedisService, useValue: {} },
+        { provide: PawaPayService, useValue: {} },
+        { provide: PawaPayOperationsService, useValue: { createRefund, retryRefund } },
         FinanceOtpService,
         FinanceOtpGuard,
         { provide: getRepositoryToken(User), useValue: users },
@@ -157,13 +215,14 @@ describe('financial step-up on real HTTP controllers (no SMS or payment network)
         { provide: AdminDirectPayoutService, useValue: { create } },
         {
           provide: DriverPayoutRecoveryService,
-          useValue: { retry: driverRetry },
+          useValue: { retry: driverRetry, resolveNotPaid: driverResolve, closeLateSuccessIncident: driverClose },
         },
         {
           provide: AdminReferralsService,
           useValue: { retryWithdrawal: referralRetry },
         },
-        { provide: AdminService, useValue: {} },
+        { provide: AdminService, useValue: { adjustWallet: walletAdjust } },
+        { provide: FieldPerformanceService, useValue: { award: fieldBonus } },
         { provide: TripStatementService, useValue: {} },
       ],
     })
@@ -207,7 +266,7 @@ describe('financial step-up on real HTTP controllers (no SMS or payment network)
       .send({
         action,
         payload,
-        ...(action === 'direct_payout' ? {} : { targetId }),
+        ...(['direct_payout', 'pawapay_refund', 'field_performance_bonus'].includes(action) ? {} : { targetId }),
       });
   it.each(routes)(
     'protects %s and strips the code before financial execution',
@@ -241,7 +300,7 @@ describe('financial step-up on real HTTP controllers (no SMS or payment network)
       await request(app.getHttpServer())
         .post(url)
         .set('x-role', 'super_admin')
-        .send({ ...payload, reason: 'Changed operation', otpCode: '123456' })
+        .send({ ...payload, [action === 'field_performance_bonus' ? 'note' : 'reason']: 'Changed operation', otpCode: '123456' })
         .expect(403);
       expect(execute).not.toHaveBeenCalled();
       const response = await request(app.getHttpServer())
@@ -250,7 +309,9 @@ describe('financial step-up on real HTTP controllers (no SMS or payment network)
         .send({ ...payload, otpCode: '123456' });
       expect([200, 201]).toContain(response.status);
       expect(execute).toHaveBeenCalledTimes(1);
-      const forwarded = execute.mock.calls[0].at(-1);
+      const forwarded = action === 'wallet_adjustment'
+        ? { amount: execute.mock.calls[0][2], reason: execute.mock.calls[0][3], requestId: execute.mock.calls[0][4] }
+        : action === 'pawapay_refund' ? execute.mock.calls[0][0] : execute.mock.calls[0].at(-1);
       expect(forwarded).toMatchObject(payload);
       // class-transformer can create an undefined optional field; no secret value
       // may reach the payout service or its serialized evidence.
@@ -291,6 +352,9 @@ describe('financial step-up on real HTTP controllers (no SMS or payment network)
       .send({ action: 'direct_payout', payload: direct })
       .expect(401);
     await send('direct_payout', { ...direct, amount: -1 }).expect(400);
+    await send('field_performance_bonus', {
+      period: '2026-11', userId: targetId, amountTokens: FIELD_BONUS_MAX_TOKENS + 0.01, note: 'Bonus hors plafond',
+    }).expect(400);
     expect(otp.sendOtp).not.toHaveBeenCalled();
   });
 });

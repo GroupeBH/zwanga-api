@@ -12,7 +12,7 @@ import {
   Min,
   ValidateIf,
 } from 'class-validator';
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, PickType } from '@nestjs/swagger';
 import { day, STORE_PLATFORMS, STORE_TASKS } from './store.types';
 import type { StorePlatform, StoreRange, StoreTask } from './store.types';
 const raw = ({ obj, key }: { obj: any; key: string }) => obj[key];
@@ -64,6 +64,11 @@ export class StoreRangeDto {
   @MaxLength(100)
   version?: string;
 }
+/** Croissance : les deux stores ensemble, sur une période seulement. */
+export class StoreGrowthDto extends PickType(StoreRangeDto, [
+  'from',
+  'to',
+] as const) {}
 export class StoreSyncDto extends StoreRangeDto {
   @ApiProperty({ enum: STORE_TASKS })
   @Transform(raw)

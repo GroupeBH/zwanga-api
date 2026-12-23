@@ -35,26 +35,46 @@ sans charger les contrôleurs ni le dispatcher d'envois. Le dispatcher API exist
 livre l'outbox après commit. Sans worker, reprise manuelle disponible dans l'admin.
 Voir [le contrat d'arbitrage](../finance/kyc-didit-integration.md).
 
-### Expiration des trajets courts en cours (6 décembre 2026)
+### Expiration des trajets courts ou vides en cours (mise à jour du 14 décembre 2026)
 
 Le module `trips/ongoing-expiry` ajoute la file `ongoing-trip-expiry-v1`, réveillée
 toutes les cinq minutes. En l'absence de BullMQ, le cron API équivalent reste
 actif ; les baux SQL protègent aussi les exécutions multi-réplicas. Aucun nouveau
 flag d'environnement n'est requis.
 
-- Seuls les trajets `ongoing`, non expirés, dont `departureDate` (départ prévu)
-  est strictement antérieur à maintenant moins 24 heures sont candidats.
-- La distance est la somme des tronçons routiers Google du départ à l'arrivée
-  actuellement enregistrés, en mode conduite, strictement inférieure à 30 000 m.
+- Seuls les trajets `ongoing`, non expirés, sont concernés. L'âge part du démarrage
+  réel (`startedAt`), ou du départ prévu (`departureDate`) si ce démarrage n'a pas
+  été enregistré sur un ancien trajet. Un départ prévu ancien ne suffit pas à
+  expirer une course qui vient réellement de commencer.
+- **Sans passager actif : plus de 5 heures**, quelle que soit la distance, sans
+  appel Google ni besoin de coordonnées. Une réservation `pending`, `accepted`
+  ou `boarding_uncertain` non déposée protège le trajet, même avant embarquement.
+  Une demande liée encore active, ou introuvable, le protège aussi : l'absence
+  d'une réservation ne prouve pas à elle seule que la course commandée est vide.
+  Les réservations refusées, annulées, expirées, terminées ou `no_show` ne sont
+  pas des passagers actifs ; leurs paiements et leur historique restent intacts.
+- **Avec passager : plus de 24 heures et moins de 25 km par la route** (ancien
+  seuil : 30 km). La distance est la somme des tronçons routiers Google du départ
+  à l'arrivée actuellement enregistrés, en mode conduite, strictement inférieure à 25 000 m.
   Ce n'est ni une distance à vol d'oiseau, ni la distance GPS réellement parcourue.
+- Les limites sont strictes : exactement 5 h, 24 h ou 25 km ne suffisent pas.
+  La règle des trajets vides est prioritaire, même au-delà de 24 h. Son motif est
+  `empty_ongoing_trip_over_5h` et sa distance d'expiration reste `null`, non inventée.
 - Vingt candidats au maximum par passage, appels séquentiels bornés à cinq secondes.
   Les routes longues, inconnues ou en erreur sont revérifiées une heure plus tard.
   Un bail abandonné devient récupérable après dix minutes. Une erreur fait échouer
   le job pour le monitoring, sans empêcher le traitement des autres candidats.
 - La transaction revérifie le statut, les dates, le bail et les points du trajet.
+  Pour les trajets vides, elle revérifie surtout l'absence de passager après prise
+  du verrou d'admission et des verrous de réservation : une réservation concurrente
+  empêche l'arrêt à 5 heures. Les points ne conditionnent que la règle routière.
   Elle inscrit `expired`, `expiredAt`, `expirationReason` et la distance constatée,
   expire les réservations non déposées et la demande associée encore sélectionnée.
   Les notifications `trip_expired` vont dans l'outbox SQL dans la même transaction.
+  Le conducteur est notifié dans les deux cas ; à 24 heures, chaque passager dont
+  la réservation expire et l'auteur de la demande liée expirée le sont également,
+  sans doublon. L'envoi push réel dépend ensuite du dispatcher API et des jetons
+  de notification valides ; une écriture dans l'outbox n'est pas une preuve de réception.
 - Aucune validation de dépose, aucun `completedAt`, recalcul de prix, encaissement,
   remboursement ou règlement conducteur n'est déclenché. Les arrivées/paiements
   déjà enregistrés restent intacts ; un paiement antérieur en attente reste un
@@ -65,7 +85,10 @@ flag d'environnement n'est requis.
   en cache peuvent conserver leur ancienne projection jusqu'à leur TTL habituel.
 
 Déploiement : migration `1780000155000` d'abord, puis API et worker de la même
-version. Le worker doit recevoir le paramètre SSM existant `GOOGLE_MAPS_API_KEY` ;
+version. Les règles du 14 décembre réutilisent ce schéma et cette file : pas de
+nouvelle migration, variable d'environnement ou ressource AWS. Leur préparation
+locale ne les active pas sur le worker déjà en production.
+Le worker doit recevoir le paramètre SSM existant `GOOGLE_MAPS_API_KEY` ;
 le plan Terraform ajoute cette référence et les alarmes de la nouvelle file.
 Ne pas ouvrir le service Google sans clé ou en autorisant un repli à vol d'oiseau.
 Valider le rendu `expired` sur les versions mobile/admin avant activation en
@@ -75,6 +98,26 @@ Le retour arrière refuse de supprimer l'audit si des expirations existent.
 Coût : pas de nouveau worker ni de Redis ; appels Directions et deux alarmes
 CloudWatch supplémentaires. Surveiller le quota Google, `FailedJobs`,
 `OldestWaitingSeconds` et le journal agrégé `ongoing_trip_expiry_sweep`.
+
+Pour un trajet signalé encore actif au-delà de 24 h, vérifier en lecture seule son
+statut, `startedAt`/`departureDate`, ses réservations et sa demande, le bail et la
+distance routière, puis la version et les erreurs du worker. Si `BULLMQ_ENABLED`
+est actif sur l'API, son cron de repli ne tourne pas : un worker absent ou une file
+en échec peut laisser ces trajets actifs. Un trajet occupé dont l'itinéraire est
+inconnu/en erreur reste protégé ; aucune approximation géographique ne l'expire.
+
+Validation locale du 14 décembre 2026 : 68 tests ciblés passent (29 unitaires,
+39 PostgreSQL/PostGIS isolés, Node et PostgreSQL en UTC), ainsi que les 32 contrôles
+d'architecture et TypeScript `--noEmit`. Le scénario réel Redis/BullMQ/SQL des
+deux expirations passe, y compris le rejeu et les notifications non dupliquées.
+Aucun push réel, SMS, paiement, changement AWS ou déploiement n'a été effectué.
+La recette BullMQ élargie n'est pas entièrement validée : 5 scénarios passent,
+3 scénarios SMS échouent par délai d'attente, le smoke test du worker compilé
+échoue sur `store-imports-v1`, et le navigateur admin n'est pas exécuté.
+L'artefact de smoke test `tmp/jobs-e2e/backend-dist` date du 7 décembre et ne
+contient pas cette file Stores : il doit être reconstruit avant de refaire ce
+contrôle. Les délais SMS restent à diagnostiquer séparément. Ces limites ne sont
+pas une preuve du fonctionnement, ni d'un défaut, du worker de production.
 
 ### Autres traitements
 

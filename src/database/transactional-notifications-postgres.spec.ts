@@ -178,6 +178,7 @@ const pgBin = process.env.NOTIFICATIONS_TEST_POSTGRES_BIN;
           id: where.id,
           role:
             where.id === adminId ? UserRole.SUPER_ADMIN : UserRole.PASSENGER,
+          status: 'active', isActive: true, passwordChangeRequired: false,
           fcmToken: 'ExpoPushToken[test-device]',
         })),
         update: jest.fn(),

@@ -19,6 +19,7 @@ import type {
   ContractRow,
 } from '../shared/credit.rows';
 import { CreditPageDto } from '../shared/credit.dto';
+import { permitsCreditActivationDelivery } from './credit-activation.policy';
 
 @Injectable()
 export class CreditContractsService {
@@ -151,11 +152,10 @@ export class CreditContractsService {
             'Éligibilité à vérifier avant activation.',
           );
         if (
-          c.deliveryState !== 'delivered' &&
-          !(
-            c.snapshot.product.kind === 'document' &&
-            c.snapshot.policy.rules.allowBeforeDelivery &&
-            c.deliveryState !== 'rejected'
+          !permitsCreditActivationDelivery(
+            c.snapshot.product.kind,
+            c.deliveryState,
+            c.snapshot.policy.rules.allowBeforeDelivery,
           )
         )
           throw new ConflictException(

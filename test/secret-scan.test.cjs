@@ -84,10 +84,16 @@ test('CI scans all history, redacts, verifies binary checksums and uploads nothi
 test('deployment and migration scans gate cloud credentials without blocking staging stop', () => {
   for (const file of ['deploy.yml', 'deploy-staging.yml', 'main.yml']) {
     const workflow = yaml.load(readFileSync(`.github/workflows/${file}`, 'utf8'));
-    const steps = Object.values(workflow.jobs)[0].steps;
+    const steps = (workflow.jobs.verify ?? workflow.jobs.migrate).steps;
     const scan = steps.findIndex(step => step.uses === './.github/actions/secret-scan');
-    const credentials = steps.findIndex(step => step.uses?.includes('configure-aws-credentials'));
-    assert.ok(scan > 0 && credentials > scan, file);
+    const cloud = workflow.jobs.deploy ?? workflow.jobs.staging ?? workflow.jobs.migrate;
+    const credentials = cloud.steps.findIndex(step => step.uses?.includes('configure-aws-credentials'));
+    assert.ok(scan > 0 && credentials >= 0, file);
+    if (workflow.jobs.verify) {
+      assert.equal(cloud.needs, 'verify');
+      assert.equal(workflow.jobs.verify['continue-on-error'], undefined);
+      assert.ok(!steps.some(step => step.uses?.includes('configure-aws-credentials')));
+    } else assert.ok(credentials > scan, file);
     assert.equal(steps[0].with['fetch-depth'], 0);
     assert.ok(!steps[scan]['continue-on-error']);
     if (file === 'deploy-staging.yml') assert.equal(steps[scan].if, "inputs.action == 'deploy' || inputs.action == 'bootstrap'");

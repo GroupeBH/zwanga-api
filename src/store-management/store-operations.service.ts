@@ -28,7 +28,7 @@ import {
   StoreAlertRuleDto,
   StoreAlertRulePatchDto,
 } from './store-operations.dto';
-import { STORE_PROFILES, StoreAccess } from './store.permissions';
+import { STORE_PROFILES, StoreAccess, MANAGER_PERMISSIONS } from './store.permissions';
 import { StorePageDto } from './store.dto';
 import { UserRole } from '../users/entities/user.entity';
 import type { StorePlatform } from './store.types';
@@ -67,7 +67,7 @@ export class StoreOperationsService {
   }
   private async backoffice(m: EntityManager, id: string) {
     const [user] = await m.query(
-      `SELECT id, role FROM users WHERE id=$1 AND "isActive" AND role IN ('admin','super_admin','marketer')`,
+      `SELECT id, role FROM users WHERE id=$1 AND "isActive" AND role IN ('admin','super_admin','marketer','marketing_manager')`,
       [id],
     );
     if (!user)
@@ -167,6 +167,8 @@ export class StoreOperationsService {
         : [...STORE_PROFILES[dto.profile]];
     return this.db.transaction(async (m) => {
       const user = await this.backoffice(m, userId);
+      if (user.role === UserRole.MARKETING_MANAGER && permissions.some(p => !MANAGER_PERMISSIONS.some(allowed => allowed === p)))
+        throw new BadRequestException('Ce droit dépasse le périmètre marketing.');
       if (user.role === UserRole.SUPER_ADMIN)
         throw new BadRequestException(
           'Les droits du Super Admin sont définis par son rôle existant.',

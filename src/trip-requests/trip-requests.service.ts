@@ -1,3 +1,6 @@
+import { saveRescue, type RescueCommit } from './save-rescue';
+import { assertGuestIdentity, newGuestRecord, requestGuest, type GuestContact } from './guest-passenger';
+import { ConfigService } from '@nestjs/config';
 import { negotiateRequestPrice } from './negotiate-request-price';
 import { requestPickupSummary } from './request-pickup-summary';
 import { requestProfileStats } from './request-profile-stats';
@@ -9,13 +12,14 @@ import { requestVehicleTypes, resolveRequestVehicleTypes, requestVehicleTypeFilt
 import { ChangeRequestDriverDto } from './dto/change-request-driver.dto';
 import { assertSequentialInvitation } from './dispatch/sequential-policy';
 import { assertDriverRequestSchedule, findDriverRequestConflict } from './dispatch/driver-schedule-policy';
-import { DriverScheduleConflictException } from '../common/driver-schedule-conflict';
+import { DriverScheduleConflictException, scheduleConflictForDriver } from '../common/driver-schedule-conflict';
 import { DriverChoiceQuery } from './dto/driver-choice.dto';
 import { findDriverChoices, validateTargetDriver } from './driver-choices';
 import { requestSearchMap, requestMapDriver } from './request-search-map';
 import { targetMapDriver } from './target-map-driver';
 import { TargetMapDriverDto } from './dto/target-map-driver.dto';
 import { retireRequestInvitations } from './dispatch/retire-request-invitations';
+import { changesDriverSearch } from './dispatch/request-renewal';
 import { assertRequestTarget } from './target-driver-policy';
 import { hasRefusedRequest } from './request-refusal';
 import { assertRequestDriverProximity, nearbyRequestDriverVisibilitySql } from './request-proximity';
@@ -64,7 +68,7 @@ import { NotificationService } from '../notifications/notifications.service';
 import { TripsService } from '../trips/trips.service';
 import { Trip, TripStatus } from '../trips/entities/trip.entity';
 import { BookingsService } from '../bookings/bookings.service';
-import { BookingStatus } from '../bookings/entities/booking.entity';
+import { Booking, BookingStatus } from '../bookings/entities/booking.entity';
 import { GoogleMapsService } from '../google-maps/google-maps.service';
 import { TravelMode } from '../google-maps/dto/google-maps.dto';
 import { SubscriptionsService, PremiumSubscriptionFeatures } from '../subscriptions/subscriptions.service';
@@ -85,7 +89,7 @@ import { lockAvailableAccounts } from '../users/account-availability';
 import { HistoryPageQuery, orderHistory } from '../common/history-page';
 import { requestPageIds, offerPageIds, requestDiscoveryIds } from './request-pages';
 import { RequestDiscoveryQuery } from './dto/request-discovery.dto';
-import { homeRequestIds } from './home-request-ids';
+import { homeRequestCandidates } from './home-request-ids';
 import { optionalLegacyPage, LegacyPageQuery } from '../common/legacy-page';
 import { randomUUID } from 'node:crypto';
 import { withProviderDeadline } from '../common/provider-work';
@@ -158,6 +162,10 @@ export interface SanitizedDriverOfferWithTripRequest extends SanitizedDriverOffe
 }
 
 export interface SanitizedTripRequest {
+  renewedInvitation?: { id: string; expiresAt: Date } | null;
+  isGuestRide?: boolean;
+  guestPassenger?: GuestContact;
+  driverScheduleConflict?: ReturnType<typeof scheduleConflictForDriver>;
   responseWindow?: { phase: 'driver' | 'passenger' | 'accepting'; expiresAt: string; serverNow: string };
   targetDriverId?: string | null;
   targetDriverName?: string | null;
@@ -263,12 +271,17 @@ export class TripRequestsService {
     private weatherAwarenessService: WeatherAwarenessService,
     private tripRequestRecoveryService: TripRequestRecoveryService,
     private driverDispatch?: DriverDispatchService,
+    private readonly guestConfig?: ConfigService,
   ) {}
 
   async create(
     passengerId: string,
     createTripRequestDto: CreateTripRequestDto,
+    rescue?: RescueCommit,
   ): Promise<SanitizedTripRequest> {
+    const guest = newGuestRecord(this.guestConfig, createTripRequestDto.guestPassenger, createTripRequestDto.destinationRecoveryId);
+    if (rescue && !this.driverDispatch?.enabled)
+      throw new ConflictException('Recherche de véhicules proches indisponible. Réessayez dans un instant.');
     this.logger.log(`Creating trip request for passenger: ${passengerId}`);
 
     const passenger = await this.userRepository.findOne({
@@ -301,6 +314,7 @@ export class TripRequestsService {
       vehicleTypes: _vehicleTypes,
       destinationRecoveryId: _destinationRecoveryId,
       pickupObservedAt: _pickupObservedAt,
+      guestPassenger: _guestPassenger,
       ...rest
     } = createTripRequestDto;
 
@@ -357,6 +371,8 @@ export class TripRequestsService {
 
     const tripRequest = this.tripRequestRepository.create({
       ...rest,
+      isGuestRide: !!guest,
+      guestPassenger: guest,
       sequentialDispatch: Boolean(this.driverDispatch?.enabled),
       immediateDispatch: Boolean(createTripRequestDto.immediateDispatch && this.driverDispatch?.enabled),
       paymentMode: rest.paymentMode ?? TripPaymentMode.CASH,
@@ -371,12 +387,15 @@ export class TripRequestsService {
       departureDateMax: maxDate,
     });
 
-    const saved = await this.tripRequestRepository.manager.transaction(async manager => {
+    const publication = await this.tripRequestRepository.manager.transaction(async manager => {
       await lockAvailableAccounts(manager, [passengerId]);
+      if (rescue) return saveRescue(manager, passengerId, rescue, tripRequest);
       if (createTripRequestDto.destinationRecoveryId)
-        return saveDestinationRecoveryRequest(manager, passengerId, createTripRequestDto, tripRequest);
-      return manager.getRepository(TripRequest).save(tripRequest);
+        return { saved: await saveDestinationRecoveryRequest(manager, passengerId, createTripRequestDto, tripRequest), replay: false };
+      return { saved: await manager.getRepository(TripRequest).save(tripRequest), replay: false };
     });
+    const { saved } = publication;
+    if (publication.replay) return this.findOne(saved.id, passengerId);
     this.logger.log(`Trip request created: ${saved.id}`);
 
     // Wake this request directly, even while the global discovery tick is busy.
@@ -767,6 +786,8 @@ export class TripRequestsService {
     if (tripRequest.immediateDispatch && (reopening || tripRequest.departureDateMin.getTime() > Date.now() + 10 * 60_000 ||
       tripRequest.departureDateMax.getTime() > Date.now() + 60 * 60_000)) patch.immediateDispatch = false;
     if (reopening || patch.departureDateMax) patch.expirationNotificationSent = false;
+    const renew = reopening || changesDriverSearch(snapshot, tripRequest);
+    const dispatchEnabled = Boolean(this.driverDispatch?.enabled);
     await this.tripRequestRepository.manager.transaction(async (manager) => {
       const requests = manager.getRepository(TripRequest);
       const current = await requests.findOne({ where: { id: tripRequestId }, lock: { mode: 'pessimistic_write' } });
@@ -783,16 +804,25 @@ export class TripRequestsService {
       assertUnassignedRequest({ ...current!, ...patch, status: TripRequestStatus.PENDING });
       await offers.update({ tripRequestId, status: DriverOfferStatus.PENDING },
         { status: DriverOfferStatus.REJECTED, rejectedAt: new Date() });
-      if (current!.immediateDispatch || current!.sequentialDispatch) {
-        await manager.createQueryBuilder().update('trip_request_dispatch_offers')
-          .set({ status: 'cancelled' }).where('"requestId" = :id AND status = :status',
-            { id: tripRequestId, status: 'pending' }).execute();
+      if (dispatchEnabled || current!.immediateDispatch || current!.sequentialDispatch) {
+        await retireRequestInvitations(manager, tripRequestId, true);
       }
-      await requests.update(tripRequestId, { ...patch, id: tripRequestId, status: TripRequestStatus.PENDING });
+      await requests.update(tripRequestId, {
+        ...patch, id: tripRequestId, status: TripRequestStatus.PENDING,
+        ...(dispatchEnabled && { dispatchCheckedAt: null, sequentialDispatch: true }),
+        ...(renew && (dispatchEnabled || current!.sequentialDispatch) && { dispatchRenewedAt: () => 'clock_timestamp()' }),
+      });
     });
     this.logger.log(`Trip request updated: ${tripRequestId}${adminId ? ` by admin ${adminId}` : ''}`);
-    if (tripRequest.sequentialDispatch) await this.driverDispatch?.notifyScheduledRequest(tripRequestId);
-    else if (tripRequest.immediateDispatch && patch.immediateDispatch !== false) void this.driverDispatch?.tick();
+    // A reprogrammed immediate search can be scheduled now. Wake this exact
+    // request after commit even if it originally predated sequential dispatch.
+    if (dispatchEnabled) {
+      try {
+        await this.driverDispatch!.notifyScheduledRequest(tripRequestId, patch.immediateDispatch ?? tripRequest.immediateDispatch, true);
+      } catch {
+        this.logger.warn('Edited request alert deferred to the dispatch worker.');
+      }
+    }
     return this.findOne(tripRequestId, passengerId);
   }
 
@@ -864,7 +894,8 @@ export class TripRequestsService {
 
   async findAll(driverId: string, home = false, options: LegacyPageQuery = {}): Promise<SanitizedTripRequest[]> {
     await this.assertDriverViewer(driverId);
-    const ids = home ? await homeRequestIds(this.tripRequestRepository, driverId) : undefined;
+    const candidates = home ? await homeRequestCandidates(this.tripRequestRepository, driverId) : undefined;
+    const ids = candidates?.map(row => row.id);
     if (ids && !ids.length) return [];
     this.logger.debug('Fetching all trip requests');
 
@@ -905,9 +936,15 @@ export class TripRequestsService {
 
     const premium = await this.loadRequestPremium(visibleTripRequests);
     return Promise.all(
-      visibleTripRequests.map((tr) =>
-        this.sanitizeTripRequest(tr, driverId, true, premium),
-      ),
+      visibleTripRequests.map(async tr => {
+        const result = await this.sanitizeTripRequest(tr, driverId, true, premium);
+        const row = candidates?.find(item => item.id === tr.id);
+        if (row?.renewed) {
+          result.renewedInvitation = row.invitationId && row.expiresAt && row.expiresAt > now
+            ? { id: row.invitationId, expiresAt: row.expiresAt } : null;
+        }
+        return result;
+      }),
     );
   }
 
@@ -955,7 +992,7 @@ export class TripRequestsService {
       total: page.total, nextCursor: page.nextCursor };
   }
 
-  async findOne(id: string, userId?: string): Promise<SanitizedTripRequest> {
+  async findOne(id: string, userId?: string, options: { includeDriverSchedule?: boolean } = {}): Promise<SanitizedTripRequest> {
     this.logger.debug(`Fetching trip request: ${id}`);
 
     if (!userId) {
@@ -1001,6 +1038,15 @@ export class TripRequestsService {
 
     const premium = await this.loadRequestPremium([tripRequest]);
     const result = await this.sanitizeTripRequest(tripRequest, userId, false, premium);
+    if (tripRequest.isGuestRide && (isPassenger || tripRequest.selectedDriverId === userId)) {
+      result.guestPassenger = await requestGuest(this.tripRequestRepository.manager, id, userId);
+    }
+    // Only the authorized driver's detail gets a preview. Admission still rechecks under lock.
+    if (options.includeDriverSchedule && !isPassenger && !this.hasAcceptedDriver(tripRequest)) {
+      const conflict = await findDriverRequestConflict(this.tripRequestRepository.manager, userId, id);
+      const preview = scheduleConflictForDriver(conflict, userId);
+      if (preview) result.driverScheduleConflict = preview;
+    }
     if (tripRequest.sequentialDispatch && !tripRequest.selectedDriverId) {
       const [window] = await this.tripRequestRepository.manager.query(`SELECT phase,"expiresAt",clock_timestamp() AS "serverNow"
         FROM trip_request_dispatch_offers WHERE "requestId"=$1 AND status='pending'
@@ -1224,6 +1270,7 @@ export class TripRequestsService {
     }
 
     assertRequestTarget(tripRequest, driverId);
+    assertGuestIdentity(tripRequest, createDriverOfferDto.requiresPassengerKyc);
     if (!counterProposal) await assertSequentialInvitation(this.tripRequestRepository.manager, tripRequest, driverId);
     await this.expireRequests([tripRequest]);
 
@@ -1563,6 +1610,7 @@ export class TripRequestsService {
     }
     this.assertVehicleMatchesTripRequest(offer.vehicle, tripRequest);
 
+    assertGuestIdentity(tripRequest, offer.requiresPassengerKyc);
     if (offer.requiresPassengerKyc) {
       await this.ensurePassengerKycApprovedForDriverRequirement(passengerId, {
         tripRequestId,
@@ -1697,6 +1745,7 @@ export class TripRequestsService {
     const requiresPassengerKyc =
       acceptedOffer.requiresPassengerKyc ||
       tripRequest.selectedDriverRequiresPassengerKyc;
+    assertGuestIdentity(tripRequest, requiresPassengerKyc);
     if (requiresPassengerKyc) {
       await this.ensurePassengerKycApprovedForDriverRequirement(
         tripRequest.passengerId,
@@ -1773,7 +1822,7 @@ export class TripRequestsService {
           const current = await manager.findOneByOrFail(TripRequest, { id: tripRequestId });
           await completeRequestAcceptance(manager, current, await manager.findOneByOrFail(Trip, { id: trip.id }));
         },
-      });
+      }, tripRequest.isGuestRide);
     } catch (error) {
       // A failed booking must not leave an empty upcoming trip on the driver's Home.
       // A booking that actually committed (ambiguous response) is never cancelled here.
@@ -1878,6 +1927,7 @@ export class TripRequestsService {
     // The driver accepts the request as-is, without proposing a price
     const pricePerSeat = Number(tripRequest.maxPricePerSeat ?? 0);
     const requiresPassengerKyc = acceptDto.requiresPassengerKyc ?? false;
+    assertGuestIdentity(tripRequest, requiresPassengerKyc);
 
     if (requiresPassengerKyc) {
       await this.ensurePassengerKycApprovedForDriverRequirement(
@@ -2032,7 +2082,7 @@ export class TripRequestsService {
             const current = await manager.findOneByOrFail(TripRequest, { id: tripRequestId });
             await completeRequestAcceptance(manager, current, await manager.findOneByOrFail(Trip, { id: trip.id }));
           },
-        });
+        }, tripRequest.isGuestRide);
       } catch (error) {
         // Cache invalidation can fail after the booking/selection transaction committed.
         const committed = await this.tripRequestRepository.findOneBy({ id: tripRequestId, tripId: trip.id, selectedDriverId: driverId });
@@ -2057,7 +2107,7 @@ export class TripRequestsService {
         passengerDestination: tripRequest.arrivalLocation,
         passengerDestinationReference: tripRequest.arrivalReference || undefined,
         paymentMode: tripRequest.paymentMode,
-      });
+      }, undefined, tripRequest.isGuestRide);
     } catch (error) {
       try {
         await this.tripsService.cancelFailedRequestTrip(trip.id, driverId, tripRequest.id);
@@ -2141,13 +2191,15 @@ export class TripRequestsService {
       );
     }
 
+    if ([TripRequestStatus.CANCELLED, TripRequestStatus.EXPIRED].includes(tripRequest.status)) return;
     if (!tripRequest.selectedDriverId && !tripRequest.tripId &&
         tripRequest.status !== TripRequestStatus.DRIVER_SELECTED) {
       await this.tripRequestRepository.manager.transaction(async (manager) => {
         const locked = await manager.getRepository(TripRequest).findOne({
           where: { id: tripRequestId, passengerId }, lock: { mode: 'pessimistic_write' },
         });
-        if (!locked || locked.selectedDriverId || locked.tripId) {
+        if (!locked || locked.selectedDriverId || locked.tripId ||
+            ![TripRequestStatus.PENDING, TripRequestStatus.OFFERS_RECEIVED].includes(locked.status)) {
           throw new BadRequestException('Un conducteur vient de répondre. Actualisez la commande avant de l’annuler.');
         }
         locked.status = TripRequestStatus.CANCELLED;
@@ -2158,11 +2210,24 @@ export class TripRequestsService {
       });
       return;
     }
-    if (
-      tripRequest.status === TripRequestStatus.DRIVER_SELECTED &&
-      tripRequest.tripId
-    ) {
-      const trip = await this.tripsService.findOne(tripRequest.tripId);
+    if (tripRequest.status !== TripRequestStatus.DRIVER_SELECTED) {
+      throw new ConflictException('Sélection du conducteur incohérente. Actualisez la demande.');
+    }
+    const linkedStates = In([
+      BookingStatus.PENDING,
+      BookingStatus.ACCEPTED,
+      BookingStatus.BOARDING_UNCERTAIN,
+      BookingStatus.COMPLETED,
+    ]);
+    if (tripRequest.tripId) {
+      // Read the current passenger's rows directly. A cached trip response can
+      // predate the booking or omit it and must not authorize cancellation.
+      const manager = this.tripRequestRepository.manager;
+      const trip = await manager.getRepository(Trip).findOne({
+        where: { id: tripRequest.tripId },
+        select: { id: true, status: true, startedAt: true },
+      });
+      if (!trip) throw new NotFoundException('Trajet introuvable.');
       const isSharedAddition = await this.driverOfferRepository.exists({
         where: { tripRequestId, existingTripId: trip.id, status: DriverOfferStatus.ACCEPTED },
       });
@@ -2173,20 +2238,15 @@ export class TripRequestsService {
         );
       }
 
-      const passengerBooking = trip.bookings?.find(
-        (booking) =>
-          booking.passengerId === passengerId &&
-          [BookingStatus.PENDING, BookingStatus.ACCEPTED].includes(
-            booking.status,
-          ),
-      );
-
-      if (passengerBooking) {
-        if (isSharedAddition && (passengerBooking.pickedUp || passengerBooking.pickedUpAt ||
-            passengerBooking.pickedUpConfirmedByPassenger))
-          throw new BadRequestException('Après embarquement, utilisez la demande d’arrêt du trajet.');
-        await this.bookingsService.cancel(passengerBooking.id, passengerId);
+      const linked = await manager.getRepository(Booking).find({
+        where: { tripId: trip.id, passengerId, status: linkedStates },
+        select: { id: true, status: true },
+        take: 2,
+      });
+      if (linked.length > 1 || linked.some(row => ![BookingStatus.PENDING, BookingStatus.ACCEPTED].includes(row.status))) {
+        throw new ConflictException('La réservation doit être vérifiée avant de pouvoir annuler cette demande.');
       }
+      if (linked.length) await this.bookingsService.cancel(linked[0].id, passengerId);
     }
 
     // Do not restore an old selection if change-driver committed while booking
@@ -2195,6 +2255,11 @@ export class TripRequestsService {
       const requests = manager.getRepository(TripRequest);
       const current = await requests.findOne({ where: { id: tripRequestId, passengerId }, lock: { mode: 'pessimistic_write' } });
       assertRequestSnapshot(current, tripRequest);
+      if (current!.tripId && await manager.getRepository(Booking).exists({
+        where: { tripId: current!.tripId, passengerId, status: linkedStates },
+      })) {
+        throw new ConflictException('Une réservation reste liée à la demande. Actualisez avant de réessayer.');
+      }
       current!.status = TripRequestStatus.CANCELLED;
       await requests.save(current!);
       await manager.getRepository(DriverOffer).update(
@@ -2933,6 +2998,7 @@ export class TripRequestsService {
 
     return {
       id: tripRequest.id,
+      ...(tripRequest.isGuestRide ? { isGuestRide: true } : {}),
       targetDriverId: tripRequest.targetDriverId ?? null,
       targetDriverName: tripRequest.targetDriver ? [tripRequest.targetDriver.firstName, tripRequest.targetDriver.lastName].filter(Boolean).join(' ') : null,
       targetDriverPriorityUntil: tripRequest.targetDriverPriorityUntil,

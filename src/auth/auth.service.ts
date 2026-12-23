@@ -8,7 +8,7 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { withDeadline } from '../common/utils/with-deadline';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, Repository } from 'typeorm';
+import { EntityManager, IsNull, Repository } from 'typeorm';
 import { ConfigService } from '@nestjs/config';
 import { OAuth2Client } from 'google-auth-library';
 import {
@@ -49,9 +49,11 @@ import { ReferralsService } from '../referrals/referrals.service';
 import {
   assertSelfServiceUserRole,
   isBackOfficeRole,
+  isSelfServiceUserRole,
   resolveSelfServiceDriverState,
 } from '../users/user-role.policy';
 import { OtpService } from '../otp/otp.service';
+import { isPrivateDeliveryError } from '../otp/public-otp.policy';
 import { resolveDriverCategory } from '../users/driver-category';
 import { provisionAdminAccount } from '../admin/admin-account.provisioning';
 import { normalizeLegalName } from '../users/legal-identity.util';
@@ -59,6 +61,15 @@ import { assertProfileNames } from '../users/profile-name/profile-name.policy';
 import { RedisService } from '../common/services/redis.service';
 import { matchesStoredToken, tokenFingerprint } from './token-fingerprint';
 import { rethrowSessionError } from './session-error';
+import { protectAdminPasswordChange, protectPasswordLogin } from './login-attempt';
+import { resetRecoveredLoginProtection } from './login-recovery';
+import { verifyStoredPassword } from './password-verification';
+import {
+  AuthenticatedCredential,
+  authenticatedSessionWhere,
+  authenticationChanged,
+  implicitOAuthLinkRefused,
+} from './authenticated-session';
 import { assertPhoneNotDeleted, blockedRegistrationPhone } from '../users/deleted-phone.policy';
 import { openRefreshReceipt, REFRESH_RECOVERY_SECONDS, sealRefreshReceipt } from './refresh-recovery';
 import {
@@ -138,6 +149,7 @@ export interface GoogleAuthProfile {
   firstName: string;
   lastName: string;
   profilePicture: string | null;
+  emailVerified?: boolean;
 }
 
 @Injectable()
@@ -327,29 +339,12 @@ export class AuthService {
     };
   }
 
-  async validateUser(phone: string, pin: string): Promise<User | null> {
+  async validateUser(phone: string, pin: string, fallbackCost: 10 | 12 = 10): Promise<User | null> {
     const user = await this.userRepository.findOne({ where: { phone: authAccountPhoneWhere(phone) },
       select: ['id', 'password'] });
 
-    if (!user) {
-      return null;
-    }
-
-    // Check if user has a password (PIN) set
-    if (!user.password) {
-      this.logger.warn(`User ${user.id} does not have a PIN set`);
-      return null;
-    }
-
-    // Validate PIN
-    const isPinValid = await bcrypt.compare(pin, user.password);
-
-    if (!isPinValid) {
-      this.logger.warn(`Invalid PIN for user ${user.id}`);
-      return null;
-    }
-
-    return user;
+    const valid = await verifyStoredPassword(pin, user?.password, fallbackCost);
+    return valid && user ? user : null;
   }
 
   private assertUserCanAuthenticate(user: User): void {
@@ -363,38 +358,23 @@ export class AuthService {
   }
 
   async login(loginDto: LoginDto) {
-    // Find user by phone
-    const user = await this.userRepository.findOne({
-      where: { phone: authAccountPhoneWhere(loginDto.phone) },
+    const { user, validatedUser } = await protectPasswordLogin(this.redisService, loginDto.phone, async phone => {
+      const user = await this.userRepository.findOne({
+        where: { phone: authAccountPhoneWhere(phone) },
+      });
+      const validatedUser = await this.validateUser(phone, loginDto.pin);
+      // Same credential work and public error for unknown, suspended, inactive
+      // and invalid-credential accounts. Status never bypasses verification.
+      if (!user || !validatedUser || validatedUser.id !== user.id || !user.isActive ||
+          user.status === UserStatus.SUSPENDED || user.status === UserStatus.INACTIVE) {
+        throw new UnauthorizedException('Numéro de téléphone ou code PIN invalide');
+      }
+      return { user, validatedUser };
     });
 
-    if (!user) {
-      this.logger.warn(
-        'Login failed: account not found',
-      );
-      throw new UnauthorizedException(
-        'Numéro de téléphone ou code PIN invalide',
-      );
-    }
-
-    this.assertUserCanAuthenticate(user);
-
-    const validatedUser = await this.validateUser(loginDto.phone, loginDto.pin);
-
-    if (!validatedUser || validatedUser.id !== user.id) {
-      this.logger.warn(`Login failed: Invalid PIN for user ${user.id}`);
-      throw new UnauthorizedException(
-        'Numéro de téléphone ou code PIN invalide',
-      );
-    }
-
-    // Update last login
-    user.lastLoginAt = new Date();
-    await this.userRepository.update(user.id, {
-      lastLoginAt: user.lastLoginAt,
+    const tokens = await this.generateTokens(user, undefined, {
+      password: validatedUser.password,
     });
-
-    const tokens = await this.generateTokens(user);
 
     return {
       accessToken: tokens.accessToken,
@@ -411,7 +391,9 @@ export class AuthService {
 
   async requestPinResetOtp(
     dto: PinResetRequestDto,
+    clientIp?: string,
   ): Promise<{ message: string; expiresInSeconds: number }> {
+    if (clientIp) await this.otpService.reservePublicRequest(canonicalAccountPhone(dto.phone), clientIp);
     const response = {
       message: PIN_RESET_GENERIC_MESSAGE,
       expiresInSeconds: this.otpService.validitySeconds('pin_reset'),
@@ -426,7 +408,13 @@ export class AuthService {
       return response;
     }
 
-    const delivery = await this.otpService.sendOtp(canonicalAccountPhone(user.phone), 'pin_reset');
+    let delivery;
+    try {
+      delivery = await this.otpService.sendOtp(canonicalAccountPhone(user.phone), 'pin_reset');
+    } catch (error) {
+      if (isPrivateDeliveryError(error)) return response;
+      throw error;
+    }
     await this.redisService.set(
       this.getPinResetOtpKey(user.id),
       PIN_RESET_OTP_PENDING_VALUE,
@@ -536,6 +524,7 @@ export class AuthService {
         where: { id: userId },
         select: {
           id: true,
+          phone: true,
           role: true,
           status: true,
           isActive: true,
@@ -558,8 +547,16 @@ export class AuthService {
         password,
         refreshToken: null,
         accessToken: null,
+        googleId: null,
+        appleId: null,
         lastPinResetTokenHash: tokenHash,
       });
+      // A verified recovery must restore login, not leave yesterday's lockout.
+      // Bound Redis work while the row is locked; failure rolls back the PIN
+      // and replay marker so the same unexpired proof can be retried safely.
+      await this.withPinResetRedisDeadline(
+        resetRecoveredLoginProtection(this.redisService, user.phone),
+      );
     });
 
     // PostgreSQL is the replay authority. A rollback leaves the proof usable;
@@ -578,7 +575,7 @@ export class AuthService {
 
     return {
       message:
-        'Code PIN réinitialisé. Les jetons de rafraîchissement ont été invalidés.',
+        'Code PIN réinitialisé. Les sessions et les anciennes connexions Google/Apple ont été révoquées. Reconnectez-vous avec votre numéro et votre PIN.',
     };
   }
 
@@ -640,49 +637,23 @@ export class AuthService {
   }
 
   async adminLogin(loginDto: AdminLoginDto): Promise<AuthResponseDto> {
-    const user = await this.userRepository.findOne({
-      where: { phone: authAccountPhoneWhere(loginDto.phone) },
+    const { user, validatedUser } = await protectPasswordLogin(this.redisService, loginDto.phone, async phone => {
+      const user = await this.userRepository.findOne({
+        where: { phone: authAccountPhoneWhere(phone) },
+      });
+      const password = loginDto.password ?? loginDto.pin;
+      const validatedUser = await this.validateUser(phone, password ?? '', 12);
+      if (!user || !password || !validatedUser || validatedUser.id !== user.id ||
+          !user.isActive || user.status === UserStatus.SUSPENDED ||
+          user.status === UserStatus.INACTIVE || !isBackOfficeRole(user.role)) {
+        throw new UnauthorizedException('Numéro de téléphone ou mot de passe invalide');
+      }
+      return { user, validatedUser };
     });
 
-    if (!user) {
-      this.logger.warn(
-        'Admin login failed: account not found',
-      );
-      throw new UnauthorizedException(
-        'Numéro de téléphone ou mot de passe invalide',
-      );
-    }
-
-    this.assertUserCanAuthenticate(user);
-
-    if (!isBackOfficeRole(user.role)) {
-      this.logger.warn(`Admin login rejected for non-admin user ${user.id}`);
-      throw new UnauthorizedException(
-        "Ce compte n'a pas accès à l'interface admin",
-      );
-    }
-
-    const password = loginDto.password ?? loginDto.pin;
-    if (!password) {
-      throw new UnauthorizedException('Le mot de passe admin est requis');
-    }
-
-    const validatedUser = await this.validateUser(loginDto.phone, password);
-    if (!validatedUser || validatedUser.id !== user.id) {
-      this.logger.warn(
-        `Admin login failed: Invalid password for user ${user.id}`,
-      );
-      throw new UnauthorizedException(
-        'Numéro de téléphone ou mot de passe invalide',
-      );
-    }
-
-    user.lastLoginAt = new Date();
-    await this.userRepository.update(user.id, {
-      lastLoginAt: user.lastLoginAt,
+    const tokens = await this.generateTokens(user, undefined, {
+      password: validatedUser.password,
     });
-
-    const tokens = await this.generateTokens(user);
     return {
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
@@ -695,7 +666,7 @@ export class AuthService {
     dto: AdminChangePasswordDto,
   ): Promise<{ message: string; passwordChangeRequired: boolean }> {
     const user = await this.userRepository.findOne({ where: { id: userId },
-      select: ['id', 'password', 'role', 'status', 'isActive', 'passwordChangeRequired'] });
+      select: ['id', 'phone', 'password', 'role', 'status', 'isActive', 'passwordChangeRequired'] });
     if (!user) {
       throw new UnauthorizedException('Utilisateur non trouvé');
     }
@@ -714,13 +685,13 @@ export class AuthService {
       );
     }
 
-    const currentPasswordIsValid = await bcrypt.compare(
-      dto.currentPassword,
-      user.password,
-    );
-    if (!currentPasswordIsValid) {
-      throw new UnauthorizedException('Mot de passe actuel invalide');
-    }
+    // A stolen session must not turn this endpoint into an unbounded old-PIN
+    // oracle. No SQL lock or mutation until the shared verifier has completed.
+    await protectAdminPasswordChange(this.redisService, user, async () => {
+      if (!await verifyStoredPassword(dto.currentPassword, user.password, 12)) {
+        throw new UnauthorizedException('Mot de passe actuel invalide');
+      }
+    });
 
     const samePassword = await bcrypt.compare(dto.newPassword, user.password);
     if (samePassword) {
@@ -729,12 +700,29 @@ export class AuthService {
       );
     }
 
-    user.password = await bcrypt.hash(dto.newPassword, 12);
-    user.passwordChangeRequired = false;
-    await this.userRepository.update(user.id, {
-      password: user.password,
-      passwordChangeRequired: false,
-    });
+    const password = await bcrypt.hash(dto.newPassword, 12);
+    // Compare-and-swap: a concurrent reset/demotion cannot be overwritten.
+    const changed = await this.userRepository.update(
+      {
+        id: user.id,
+        password: user.password,
+        phone: user.phone ?? IsNull(),
+        role: user.role,
+        status: user.status,
+        isActive: user.isActive,
+      },
+      {
+        password,
+        passwordChangeRequired: false,
+        accessToken: null,
+        refreshToken: null,
+      },
+    );
+    if (changed.affected !== 1) {
+      throw new UnauthorizedException(
+        'Le compte a changé. Reconnectez-vous avant de réessayer.',
+      );
+    }
 
     return {
       message: 'Mot de passe administrateur modifié avec succès',
@@ -1105,6 +1093,7 @@ export class AuthService {
         firstName: googleProfile.firstName,
         lastName: googleProfile.lastName,
         profilePicture: googleProfile.profilePicture,
+        emailVerified: googleProfile.emailVerified,
       },
       phone,
       gender,
@@ -1134,6 +1123,11 @@ export class AuthService {
   ): Promise<AuthResponseDto> {
     const { googleId, email, firstName, lastName, profilePicture } =
       googleProfile;
+    // TypeORM can ignore an undefined predicate: never query a provider/email
+    // identity until it is present. Existing subject-only logins remain valid.
+    if (typeof googleId !== 'string' || !googleId.trim()) {
+      throw new UnauthorizedException('Identité Google invalide. Relancez la connexion.');
+    }
     if (phone) phone = canonicalAccountPhone(phone);
 
     // Check if user exists with this Google ID
@@ -1143,14 +1137,9 @@ export class AuthService {
 
     // LOGIN Google (déjà inscrit) : on ne requiert pas phone
     if (user) {
-      this.assertUserCanAuthenticate(user);
+      this.assertOAuthUserCanAuthenticate(user);
 
-      user.lastLoginAt = new Date();
-      await this.userRepository.update(user.id, {
-        lastLoginAt: user.lastLoginAt,
-      });
-
-      const tokens = await this.generateTokens(user);
+      const tokens = await this.generateTokens(user, undefined, { googleId });
       return {
         accessToken: tokens.accessToken,
         refreshToken: tokens.refreshToken,
@@ -1159,46 +1148,22 @@ export class AuthService {
 
     if (!user) {
       // Check if user exists with this email
+      if (typeof email !== 'string' || !email.trim()) {
+        throw new UnauthorizedException('L’adresse email Google est requise pour ce compte.');
+      }
       user = await this.userRepository.findOne({
         where: { email },
       });
 
       if (user) {
-        this.assertUserCanAuthenticate(user);
-
-        // Link Google account to existing user
-        user.googleId = googleId;
-        user.isEmailVerified = true;
-
-        // If phone provided and user has no phone, set it
-        let verifiedPhone: boolean | undefined;
-        if (phone && !user.phone) {
-          const phoneOwner = await this.userRepository.findOne({
-            where: { phone: accountPhoneWhere(phone, false) },
-          });
-          if (phoneOwner && phoneOwner.id !== user.id) {
-            throw new UnauthorizedException(
-              'Ce numéro de téléphone est déjà utilisé',
-            );
-          }
-          user.phone = phone;
-          verifiedPhone = await this.registrationPhoneVerified(
-            phone,
-            signupOptions?.phoneVerificationToken,
-          );
-        }
-
-        if (!user.profilePicture && profilePicture) {
-          user.profilePicture = profilePicture;
-        }
-        await this.userRepository.update(user.id, {
-          googleId: user.googleId,
-          isEmailVerified: user.isEmailVerified,
-          phone: user.phone,
-          ...(verifiedPhone !== undefined ? { isPhoneVerified: verifiedPhone } : {}),
-          profilePicture: user.profilePicture,
-        });
+        this.assertOAuthUserCanAuthenticate(user);
+        // Even a provider-verified email can belong to the attacker who
+        // pre-registered the victim's phone before a PIN recovery.
+        throw implicitOAuthLinkRefused();
       } else {
+        if (googleProfile.emailVerified !== true) {
+          throw new UnauthorizedException('L’adresse email Google doit être vérifiée par Google.');
+        }
         // Create new user with Google account
         if (!phone) {
           throw new UnauthorizedException(
@@ -1293,14 +1258,7 @@ export class AuthService {
 
     this.assertUserCanAuthenticate(user);
 
-    // Update last login
-    user.lastLoginAt = new Date();
-    await this.userRepository.update(user.id, {
-      lastLoginAt: user.lastLoginAt,
-    });
-
-    // Generate tokens
-    const tokens = await this.generateTokens(user);
+    const tokens = await this.generateTokens(user, undefined, { googleId });
 
     return {
       accessToken: tokens.accessToken,
@@ -1549,14 +1507,9 @@ export class AuthService {
     });
 
     if (user) {
-      this.assertUserCanAuthenticate(user);
+      this.assertOAuthUserCanAuthenticate(user);
 
-      user.lastLoginAt = new Date();
-      await this.userRepository.update(user.id, {
-        lastLoginAt: user.lastLoginAt,
-      });
-
-      const tokens = await this.generateTokens(user);
+      const tokens = await this.generateTokens(user, undefined, { appleId });
       return {
         accessToken: tokens.accessToken,
         refreshToken: tokens.refreshToken,
@@ -1570,45 +1523,12 @@ export class AuthService {
     }
 
     if (user) {
-      this.assertUserCanAuthenticate(user);
-
-      user.appleId = appleId;
-      user.isEmailVerified = user.isEmailVerified || emailVerified;
-
-      let verifiedPhone: boolean | undefined;
-      if (phone && !user.phone) {
-        const phoneOwner = await this.userRepository.findOne({
-          where: { phone: accountPhoneWhere(phone, false) },
-        });
-        if (phoneOwner && phoneOwner.id !== user.id) {
-          throw new UnauthorizedException(
-            'Ce numéro de téléphone est déjà utilisé',
-          );
-        }
-        user.phone = phone;
-        verifiedPhone = await this.registrationPhoneVerified(
-          phone,
-          signupOptions?.phoneVerificationToken,
-        );
-      }
-
-      if (firstName && !user.firstName) {
-        user.firstName = firstName;
-      }
-
-      if (lastName && !user.lastName) {
-        user.lastName = lastName;
-      }
-
-      await this.userRepository.update(user.id, {
-        appleId: user.appleId,
-        isEmailVerified: user.isEmailVerified,
-        phone: user.phone,
-        ...(verifiedPhone !== undefined ? { isPhoneVerified: verifiedPhone } : {}),
-        firstName: user.firstName,
-        lastName: user.lastName,
-      });
+      this.assertOAuthUserCanAuthenticate(user);
+      throw implicitOAuthLinkRefused();
     } else {
+      if (email && emailVerified !== true) {
+        throw new UnauthorizedException('L’adresse email Apple doit être vérifiée par Apple.');
+      }
       if (!phone) {
         throw new UnauthorizedException(
           'Le numéro de téléphone est requis pour la première inscription Apple',
@@ -1695,17 +1615,21 @@ export class AuthService {
 
     this.assertUserCanAuthenticate(user);
 
-    user.lastLoginAt = new Date();
-    await this.userRepository.update(user.id, {
-      lastLoginAt: user.lastLoginAt,
-    });
-
-    const tokens = await this.generateTokens(user);
+    const tokens = await this.generateTokens(user, undefined, { appleId });
 
     return {
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
     };
+  }
+
+  private assertOAuthUserCanAuthenticate(user: User): void {
+    this.assertUserCanAuthenticate(user);
+    if (!isSelfServiceUserRole(user.role)) {
+      throw new UnauthorizedException(
+        'Ce compte doit utiliser la connexion back-office.',
+      );
+    }
   }
 
   private async registrationPhoneVerified(
@@ -1735,13 +1659,26 @@ export class AuthService {
     return true;
   }
 
-  private async generateTokens(user: User, manager?: EntityManager) {
+  private async generateTokens(
+    user: User,
+    manager?: EntityManager,
+    credential?: AuthenticatedCredential,
+  ) {
     const tokens = await this.signTokens(user);
-    user.accessToken = tokenFingerprint(tokens.accessToken);
-    user.refreshToken = tokenFingerprint(tokens.refreshToken);
-    await (manager?.getRepository(User) ?? this.userRepository).update(user.id, {
-      accessToken: user.accessToken, refreshToken: user.refreshToken,
-    });
+    const patch = {
+      accessToken: tokenFingerprint(tokens.accessToken),
+      refreshToken: tokenFingerprint(tokens.refreshToken),
+      ...(credential ? { lastLoginAt: new Date() } : {}),
+    };
+    // Existing-account logins sign before this single conditional write, without
+    // holding a SQL lock during provider verification or bcrypt. The write
+    // serializes with PIN reset, suspension and unlinking.
+    const result = await (manager?.getRepository(User) ?? this.userRepository).update(
+      credential ? authenticatedSessionWhere(user, credential) : user.id,
+      patch,
+    );
+    if (credential && result.affected !== 1) throw authenticationChanged();
+    Object.assign(user, patch);
     return tokens;
   }
 

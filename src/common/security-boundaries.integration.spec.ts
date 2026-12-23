@@ -91,7 +91,7 @@ describe('isolated adversarial HTTP security boundaries', () => {
     expect(users.findAuthIdentity).not.toHaveBeenCalled();
   });
 
-  it.each([UserRole.PASSENGER, UserRole.DRIVER, UserRole.MARKETER])(
+  it.each([UserRole.PASSENGER, UserRole.DRIVER, UserRole.MARKETER, UserRole.MARKETING_MANAGER])(
     'refuses admin routes to account role %s', async (role) => {
       user.role = role;
       await request(app.getHttpServer()).get('/boundary-fixture/admin').auth(token, { type: 'bearer' }).expect(403);
@@ -119,7 +119,7 @@ describe('isolated adversarial HTTP security boundaries', () => {
     await request(app.getHttpServer()).get('/boundary-fixture/identity').auth(token, { type: 'bearer' }).expect(401);
   });
 
-  it.each([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETER])(
+  it.each([UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETER, UserRole.MARKETING_MANAGER])(
     'blocks public privilege escalation to %s at the DTO boundary', async (role) => {
       await request(app.getHttpServer()).post('/boundary-fixture/register').send({
         phone: '+243000000000', pin: '1234', firstName: 'Security', lastName: 'Fixture', role,

@@ -395,10 +395,10 @@ export class TripsController {
   @SensitiveThrottle(10, 60000)
   @ApiOperation({
     summary:
-      'Delete a trip unless a passenger has boarded and has not yet been dropped off',
+      'Withdraw a never-started publication without active bookings; retain its history',
   })
   async remove(@Request() req, @Param('id') id: string) {
     await this.tripsService.remove(id, req.user.userId);
-    return { message: 'Trajet supprimé avec succès' };
+    return { message: 'Trajet retiré de la publication. Historique conservé.' };
   }
 }

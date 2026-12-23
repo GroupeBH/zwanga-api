@@ -7,6 +7,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
+import { pawaPayOperation } from './pawapay-configuration';
 import { ConfigService } from '@nestjs/config';
 import { firstValueFrom } from 'rxjs';
 import { isAxiosError, type AxiosError } from 'axios';
@@ -16,6 +17,12 @@ import {
   PAWAPAY_RETRYABLE_FAILURE_CODES,
   PaymentGatewayUnavailableError,
 } from './payment-provider.policy';
+import {
+  amountOutOfRangeMessage,
+  integerAmountMessage,
+  operatorMismatchMessage,
+  PaymentRequestRejectedError,
+} from './payment-request-rejection';
 import { PaymentProvider } from './entities/payment-transaction.entity';
 import { assertPawaPayId, parsePawaPaySnapshot } from './pawapay-snapshot';
 import {
@@ -25,6 +32,7 @@ import {
 } from './pawapay-msisdn';
 import {
   pawaPayCallbackKeyId,
+  readPawaPaySigningKey,
   signPawaPayRequest,
   verifyPawaPayCallback,
 } from './pawapay-signature';
@@ -37,6 +45,9 @@ import type {
   PawaPayPaymentSnapshot,
 } from './pawapay.types';
 export type * from './pawapay.types';
+
+/** This check is optional: it must not hold back a valid payment. */
+const OPERATOR_CHECK_TIMEOUT_MS = 5_000;
 
 @Injectable()
 export class PawaPayService {
@@ -64,13 +75,17 @@ export class PawaPayService {
     const requireSigned =
       this.configService.get<string>('PAWAPAY_REQUIRE_SIGNED_REQUESTS') ===
         'true' || this.configService.get<string>('NODE_ENV') === 'production';
-    return (
-      !requireSigned ||
-      Boolean(
-        this.configService.get<string>('PAWAPAY_SIGNING_PRIVATE_KEY_BASE64') &&
-        this.configService.get<string>('PAWAPAY_SIGNING_KEY_ID'),
-      )
-    );
+    const privateKey = this.configService.get<string>('PAWAPAY_SIGNING_PRIVATE_KEY_BASE64');
+    const keyId = this.configService.get<string>('PAWAPAY_SIGNING_KEY_ID');
+    try {
+      this.getBaseUrl();
+      if (!privateKey && !keyId) return !requireSigned;
+      if (!privateKey || !keyId) return false;
+      readPawaPaySigningKey(Buffer.from(privateKey, 'base64').toString('utf8'), keyId);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async initiateDeposit(
@@ -135,6 +150,7 @@ export class PawaPayService {
 
   async predictProvider(
     phone: string,
+    timeoutMs = this.getRequestTimeoutMs(),
   ): Promise<{ country: string; provider: string; phoneNumber: string }> {
     const msisdn = toPawaPayMsisdn(phone);
     try {
@@ -144,12 +160,13 @@ export class PawaPayService {
           { phoneNumber: msisdn },
           {
             headers: this.getHeaders(),
-            timeout: this.getRequestTimeoutMs(),
+            timeout: timeoutMs,
             maxRedirects: 0,
           },
         ),
       );
       const data = response.data as Record<string, unknown>;
+      this.assertPhoneRecognized(data);
       if (
         data?.country !== 'COD' ||
         typeof data.provider !== 'string' ||
@@ -160,8 +177,22 @@ export class PawaPayService {
       }
       return data as { country: string; provider: string; phoneNumber: string };
     } catch (error) {
+      if (isAxiosError(error)) this.assertPhoneRecognized(error.response?.data);
       this.handleHttpError(error, 'Prédiction opérateur PawaPay');
     }
+  }
+
+  /** The sandbox sends this refusal with HTTP 200, other failures with HTTP 400. */
+  private assertPhoneRecognized(body: unknown): void {
+    const failure = (body as Record<string, unknown> | undefined)
+      ?.failureReason as Record<string, unknown> | undefined;
+    if (failure?.failureCode !== 'INVALID_PHONE_NUMBER') return;
+    throw new PaymentRequestRejectedError(
+      PaymentProvider.PAWAPAY,
+      'PAYMENT_PHONE_INVALID',
+      'Le numéro Mobile Money est invalide. Vérifiez-le avant de réessayer.',
+      { allowsFailover: true },
+    );
   }
 
   async initiateRefund(input: {
@@ -227,6 +258,16 @@ export class PawaPayService {
   async verifyCallbackRequest(
     request: RawBodyRequest<ExpressRequest>,
   ): Promise<void> {
+    try {
+      await this.checkCallbackSignature(request);
+    } catch (error) {
+      if (error instanceof UnauthorizedException)
+        this.logger.warn('PAWAPAY_CALLBACK_UNAUTHORIZED');
+      throw error;
+    }
+  }
+
+  private async checkCallbackSignature(request: RawBodyRequest<ExpressRequest>): Promise<void> {
     const configured = this.configService.get<string>(
       'PAWAPAY_REQUIRE_SIGNED_CALLBACKS',
     );
@@ -454,18 +495,30 @@ export class PawaPayService {
         { retryable: true },
       );
     }
-    const msisdn = toPawaPayMsisdn(input.phone);
+    let msisdn: string;
+    try {
+      msisdn = toPawaPayMsisdn(input.phone);
+    } catch {
+      throw new PaymentRequestRejectedError(
+        PaymentProvider.PAWAPAY,
+        'PAYMENT_PHONE_INVALID',
+        'Le numéro Mobile Money est invalide. Utilisez un numéro de RDC (+243).',
+      );
+    }
     let provider: string;
     try {
-      provider =
-        input.operator?.trim() || (await this.predictProvider(msisdn)).provider;
+      const chosen = input.operator?.trim();
+      provider = chosen || (await this.predictProvider(msisdn)).provider;
       await this.assertConfiguredOperation(
         provider,
         input.currency,
         input.amount,
         kind,
       );
+      if (chosen && !input.operatorConfirmed)
+        await this.assertOperatorMatchesPhone(chosen, msisdn);
     } catch (error) {
+      if (error instanceof PaymentRequestRejectedError) throw error;
       // No financial POST has been made yet, so another configured gateway may be tried.
       throw new PaymentGatewayUnavailableError(
         PaymentProvider.PAWAPAY,
@@ -529,6 +582,36 @@ export class PawaPayService {
     }
   }
 
+  /** Predictions are not always right, so a customer may confirm another operator.
+   * An unavailable prediction must not block an otherwise valid request. */
+  private async assertOperatorMatchesPhone(
+    operator: string,
+    msisdn: string,
+  ): Promise<void> {
+    let predicted: string;
+    try {
+      predicted = (
+        await this.predictProvider(
+          msisdn,
+          Math.min(OPERATOR_CHECK_TIMEOUT_MS, this.getRequestTimeoutMs()),
+        )
+      ).provider;
+    } catch (error) {
+      if (error instanceof PaymentRequestRejectedError) throw error;
+      this.logger.warn(
+        `PawaPay operator check skipped: phone=${this.maskPhone(msisdn)}`,
+      );
+      return;
+    }
+    if (predicted !== operator) {
+      throw new PaymentRequestRejectedError(
+        PaymentProvider.PAWAPAY,
+        'PAYMENT_OPERATOR_MISMATCH',
+        operatorMismatchMessage(predicted),
+      );
+    }
+  }
+
   private async assertConfiguredOperation(
     providerId: string,
     currencyCode: string,
@@ -548,17 +631,8 @@ export class PawaPayService {
     const currency = currencies.find(
       (entry) => entry.currency === currencyCode.toUpperCase(),
     );
-    const operations = Array.isArray(currency?.operationTypes)
-      ? (currency.operationTypes as Array<Record<string, unknown>>)
-      : [];
     const type = kind === 'deposits' ? 'DEPOSIT' : 'PAYOUT';
-    const operation = operations.find(
-      (entry) => entry.operationType === type || type in entry,
-    );
-    const details =
-      operation && typeof operation[type] === 'object' && operation[type]
-        ? (operation[type] as Record<string, unknown>)
-        : operation;
+    const details = pawaPayOperation(currency?.operationTypes, type);
     if (
       !details ||
       !['OPERATIONAL', 'DELAYED'].includes(String(details.status))
@@ -567,19 +641,37 @@ export class PawaPayService {
         'Opérateur, devise ou opération PawaPay indisponible',
       );
     }
-    const min = Number(details.minTransactionLimit);
-    const max = Number(details.maxTransactionLimit);
+    const min = details.minAmount == null ? null : Number(details.minAmount);
+    const max = details.maxAmount == null ? null : Number(details.maxAmount);
     if (
-      (Number.isFinite(min) && amount < min) ||
-      (Number.isFinite(max) && amount > max)
+      (min !== null && !Number.isFinite(min)) ||
+      (max !== null && !Number.isFinite(max))
     ) {
-      throw new BadRequestException(
-        'Montant hors des limites PawaPay pour cet opérateur',
+      throw new BadRequestException('Limites de montant PawaPay indisponibles');
+    }
+    if ((min !== null && amount < min) || (max !== null && amount > max)) {
+      throw new PaymentRequestRejectedError(
+        PaymentProvider.PAWAPAY,
+        'PAYMENT_AMOUNT_OUT_OF_RANGE',
+        amountOutOfRangeMessage(
+          providerId,
+          currencyCode.toUpperCase(),
+          min,
+          max,
+        ),
+        { allowsFailover: true },
       );
     }
-    if (details.decimalsInAmount === 'NONE' && !Number.isInteger(amount)) {
-      throw new BadRequestException(
-        'Cet opérateur PawaPay exige un montant entier',
+    const integerOnly =
+      details.decimalsInAmount === 'NONE' ||
+      (providerId === 'VODACOM_MPESA_COD' &&
+        currencyCode.toUpperCase() === 'CDF');
+    if (integerOnly && !Number.isInteger(amount)) {
+      throw new PaymentRequestRejectedError(
+        PaymentProvider.PAWAPAY,
+        'PAYMENT_AMOUNT_NOT_INTEGER',
+        integerAmountMessage(providerId),
+        { allowsFailover: true },
       );
     }
   }
@@ -667,11 +759,12 @@ export class PawaPayService {
       ?.trim();
     if (configured) {
       const parsed = new URL(configured);
-      const isProduction =
-        this.configService.get<string>('NODE_ENV') === 'production';
+      const isProduction = this.configService.get<string>('NODE_ENV') === 'production' &&
+        this.configService.get<string>('APP_ENV') !== 'staging';
       if (
         parsed.protocol !== 'https:' ||
         parsed.username ||
+        parsed.port ||
         parsed.password ||
         parsed.pathname !== '/' ||
         parsed.search ||
@@ -690,7 +783,7 @@ export class PawaPayService {
       .get<string>('NODE_ENV')
       ?.trim()
       .toLowerCase();
-    return nodeEnv === 'production'
+    return nodeEnv === 'production' && this.configService.get<string>('APP_ENV') !== 'staging'
       ? this.defaultProductionUrl
       : this.defaultSandboxUrl;
   }
@@ -722,18 +815,15 @@ export class PawaPayService {
       `${context} failed: status=${status}, code=${code}, reason=${publicReason ?? 'none'}, response=${formatPaymentLogPayload(axiosError.response?.data ?? axiosError.message)}`,
     );
 
-    // Only documented pre-processing/auth rejections permit another provider.
-    const rejectedBeforeProcessing = [400, 401, 403, 404, 405, 415].includes(
-      Number(status),
-    );
+    // An HTTP error, even a 4xx from an intermediary, cannot prove non-delivery.
     throw new PaymentGatewayUnavailableError(
       PaymentProvider.PAWAPAY,
       publicReason
         ? `${context} indisponible (${publicReason})`
         : `${context} indisponible`,
       {
-        retryable: [401, 403].includes(Number(status)),
-        uncertainDelivery: !rejectedBeforeProcessing,
+        retryable: false,
+        uncertainDelivery: true,
       },
     );
   }

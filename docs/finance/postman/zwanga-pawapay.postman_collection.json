@@ -1,0 +1,1750 @@
+{
+  "info": {
+    "name": "Zwanga · PawaPay sandbox RDC",
+    "description": "API locale 5200 et site 3001. Importer l’environnement associé. Aucun secret PawaPay dans Postman. Utiliser une base de test et vérifier PAWAPAY_API_BASE_URL=https://api.sandbox.pawapay.io, PawaPay seul et les signatures. Renseigner phone et pin en local, lancer 01 à 07. Choisir ensuite une seule action. Ne pas envoyer de transaction si le mode est incertain. Numéros officiels https://docs.pawapay.io/v2/docs/test_numbers",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "01 · Connexion et contrôles",
+      "description": "Sélectionner l’environnement local. Renseigner phone et pin avec un compte de recette Zwanga, en valeurs locales uniquement. Les numéros fictifs PawaPay servent uniquement au paiement.",
+      "item": [
+        {
+          "name": "01 · API en ligne",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [],
+            "url": "http://127.0.0.1:5200/health/live",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "02 · Connexion locale",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "http://127.0.0.1:5200/api/v1/auth/login",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"{{phone}}\",\n  \"pin\": \"{{pin}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.environment.set('accessToken','');",
+                  "pm.environment.set('modeVerifie','');",
+                  "if (!pm.environment.get('phone') || !/^\\d{4}$/.test(pm.environment.get('pin') || '')) {",
+                  "  console.warn('Renseigner phone et pin du compte local.');",
+                  "  pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "if ([200].includes(pm.response.code)) {",
+                  "  const data=pm.response.json();",
+                  "  pm.test('Session ouverte',()=>pm.expect(Boolean(data.accessToken)).to.equal(true));",
+                  "  if (data.accessToken) pm.environment.set('accessToken',data.accessToken);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "03 · Vérifier les prestataires et les URL",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": "http://127.0.0.1:5200/api/v1/payments/providers",
+            "description": "Vérifier aussi PAWAPAY_API_BASE_URL=https://api.sandbox.pawapay.io côté backend. Cette réponse ne prouve pas le mode sandbox ni la livraison des callbacks."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "pm.environment.unset('modeVerifie');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "if ([200].includes(pm.response.code)) {",
+                  "  const data=pm.response.json();",
+                  "  const pp=data.providers.find(p=>p.id==='pawapay');",
+                  "  const isolated=Boolean(pp && data.primary==='pawapay' && !data.fallback && !data.providers.some(p=>p.id!=='pawapay' && p.configured));",
+                  "  pm.test('PawaPay seul, aucun repli sur FlexPay',()=>pm.expect(isolated).to.equal(true));",
+                  "  pm.test('Dépôts actifs',()=>pm.expect(pp.depositsEnabled).to.equal(true));",
+                  "  pm.test('Retraits actifs',()=>pm.expect(pp.payoutsEnabled).to.equal(true));",
+                  "  for (const kind of ['deposits','payouts']) {",
+                  "    const url=data.callbacks.pawapay[kind];",
+                  "    pm.test('Chemin '+kind,()=>pm.expect(url.endsWith('/api/v1/payments/pawapay/'+kind+'/callback')).to.equal(true));",
+                  "    if (!url.startsWith('https://')) console.warn('Le callback '+kind+' de cette API reste local. Vérifier aussi le dashboard sandbox.');",
+                  "  }",
+                  "  if (isolated) pm.environment.set('modeVerifie',JSON.stringify({depot:!!pp.depositsEnabled,retrait:!!pp.payoutsEnabled,at:Date.now()}));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "04 · Limites des opérateurs RDC",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": "http://127.0.0.1:5200/api/v1/payments/pawapay/methods",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "if ([200].includes(pm.response.code)) {",
+                  "  const methods=pm.response.json();",
+                  "  pm.test('Vodacom CDF disponible dans les méthodes',()=>pm.expect(methods.some(m=>m.provider==='VODACOM_MPESA_COD' && m.currencies.some(c=>c.currency==='CDF'))).to.equal(true));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "05 · Disponibilité des opérateurs",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": "http://127.0.0.1:5200/api/v1/payments/pawapay/availability",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "if ([200].includes(pm.response.code)) {",
+                  "  pm.test('Disponibilité RDC',()=>pm.expect(pm.response.json().some(x=>x.country==='COD')).to.equal(true));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "06 · Prédire Vodacom",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "http://127.0.0.1:5200/api/v1/payments/pawapay/predict-provider",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"+243813456789\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200,201].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200,201]));",
+                  "if ([200,201].includes(pm.response.code)) {",
+                  "  pm.test('Opérateur du numéro sandbox',()=>pm.expect(pm.response.json().provider).to.equal('VODACOM_MPESA_COD'));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "07 · Solde initial",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": "http://127.0.0.1:5200/api/v1/wallet/me",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 · Recharges et suivi",
+      "description": "Choisir un seul scénario. Vérifier la sandbox et la base de test. Donner à action la valeur indiquée. La valeur est consommée à chaque envoi. Conserver la même clé après un délai réseau. Pour une nouvelle intention uniquement, vider la clé du scénario.",
+      "item": [
+        {
+          "name": "Succès Vodacom · action = recharge",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "http://127.0.0.1:5200/api/v1/wallet/topups",
+            "description": "100 jetons = 1 000 CDF. État attendu après rapprochement : succeeded. Conserver rechargeKey pour toutes les reprises du même test.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 100,\n  \"method\": \"mobile_money\",\n  \"phone\": \"+243813456789\",\n  \"preferredProvider\": \"pawapay\",\n  \"pawaPayOperator\": \"VODACOM_MPESA_COD\",\n  \"idempotencyKey\": \"{{rechargeKey}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// Une intention par exécution. Supprimer la clé uniquement pour une NOUVELLE opération.",
+                  "const mode=JSON.parse(pm.environment.get('modeVerifie')||'{}');",
+                  "if (!pm.environment.get('accessToken') || pm.environment.get('action')!=='recharge' || !mode.depot || !(Date.now()-mode.at<900000)) {",
+                  "  console.warn('Vérifier la sandbox, exécuter 02 et 03 puis régler action sur recharge.');",
+                  "  pm.execution.skipRequest();",
+                  "} else {",
+                  "  pm.environment.set('action','');",
+                  "  if (!pm.environment.get('rechargeKey')) pm.environment.set('rechargeKey',pm.variables.replaceIn('{{$guid}}'));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200,201].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200,201]));",
+                  "if ([200,201].includes(pm.response.code)) {",
+                  "  const p=pm.response.json().payment;",
+                  "  pm.test('Transaction de recharge',()=>pm.expect(Boolean(p.transactionId)).to.equal(true));",
+                  "  pm.test('Montant de 1 000 CDF',()=>{pm.expect(p.amount).to.equal(1000);pm.expect(p.currency).to.equal('CDF');});",
+                  "  pm.test('État Zwanga reconnu',()=>pm.expect(p.status).to.be.oneOf(['pending','initiated','succeeded','failed','cancelled']));",
+                  "  pm.environment.set('paymentId',p.transactionId||'');",
+                  "  pm.environment.set('orderNumber',p.orderNumber||'');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Solde insuffisant · action = refus",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "http://127.0.0.1:5200/api/v1/wallet/topups",
+            "description": "100 jetons = 1 000 CDF. État attendu après rapprochement : failed. Conserver refusKey pour toutes les reprises du même test.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 100,\n  \"method\": \"mobile_money\",\n  \"phone\": \"+243813456049\",\n  \"preferredProvider\": \"pawapay\",\n  \"pawaPayOperator\": \"VODACOM_MPESA_COD\",\n  \"idempotencyKey\": \"{{refusKey}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// Une intention par exécution. Supprimer la clé uniquement pour une NOUVELLE opération.",
+                  "const mode=JSON.parse(pm.environment.get('modeVerifie')||'{}');",
+                  "if (!pm.environment.get('accessToken') || pm.environment.get('action')!=='refus' || !mode.depot || !(Date.now()-mode.at<900000)) {",
+                  "  console.warn('Vérifier la sandbox, exécuter 02 et 03 puis régler action sur refus.');",
+                  "  pm.execution.skipRequest();",
+                  "} else {",
+                  "  pm.environment.set('action','');",
+                  "  if (!pm.environment.get('refusKey')) pm.environment.set('refusKey',pm.variables.replaceIn('{{$guid}}'));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200,201].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200,201]));",
+                  "if ([200,201].includes(pm.response.code)) {",
+                  "  const p=pm.response.json().payment;",
+                  "  pm.test('Transaction de recharge',()=>pm.expect(Boolean(p.transactionId)).to.equal(true));",
+                  "  pm.test('Montant de 1 000 CDF',()=>{pm.expect(p.amount).to.equal(1000);pm.expect(p.currency).to.equal('CDF');});",
+                  "  pm.test('État Zwanga reconnu',()=>pm.expect(p.status).to.be.oneOf(['pending','initiated','succeeded','failed','cancelled']));",
+                  "  pm.environment.set('paymentId',p.transactionId||'');",
+                  "  pm.environment.set('orderNumber',p.orderNumber||'');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Opération soumise · action = attente",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "http://127.0.0.1:5200/api/v1/wallet/topups",
+            "description": "100 jetons = 1 000 CDF. État attendu après rapprochement : pending ou initiated. Conserver attenteKey pour toutes les reprises du même test.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 100,\n  \"method\": \"mobile_money\",\n  \"phone\": \"+243813456129\",\n  \"preferredProvider\": \"pawapay\",\n  \"pawaPayOperator\": \"VODACOM_MPESA_COD\",\n  \"idempotencyKey\": \"{{attenteKey}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// Une intention par exécution. Supprimer la clé uniquement pour une NOUVELLE opération.",
+                  "const mode=JSON.parse(pm.environment.get('modeVerifie')||'{}');",
+                  "if (!pm.environment.get('accessToken') || pm.environment.get('action')!=='attente' || !mode.depot || !(Date.now()-mode.at<900000)) {",
+                  "  console.warn('Vérifier la sandbox, exécuter 02 et 03 puis régler action sur attente.');",
+                  "  pm.execution.skipRequest();",
+                  "} else {",
+                  "  pm.environment.set('action','');",
+                  "  if (!pm.environment.get('attenteKey')) pm.environment.set('attenteKey',pm.variables.replaceIn('{{$guid}}'));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200,201].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200,201]));",
+                  "if ([200,201].includes(pm.response.code)) {",
+                  "  const p=pm.response.json().payment;",
+                  "  pm.test('Transaction de recharge',()=>pm.expect(Boolean(p.transactionId)).to.equal(true));",
+                  "  pm.test('Montant de 1 000 CDF',()=>{pm.expect(p.amount).to.equal(1000);pm.expect(p.currency).to.equal('CDF');});",
+                  "  pm.test('État Zwanga reconnu',()=>pm.expect(p.status).to.be.oneOf(['pending','initiated','succeeded','failed','cancelled']));",
+                  "  pm.environment.set('paymentId',p.transactionId||'');",
+                  "  pm.environment.set('orderNumber',p.orderNumber||'');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Détail local avant vérification active",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": "http://127.0.0.1:5200/api/v1/payments/{{paymentId}}/details",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\",\"paymentId\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "if ([200].includes(pm.response.code)) {",
+                  "  const p=pm.response.json();",
+                  "  pm.test('Dépôt du compte via PawaPay',()=>{pm.expect(p.provider).to.equal('pawapay');pm.expect(p.purpose).to.equal('wallet_top_up');pm.expect(p.id).to.equal(pm.environment.get('paymentId'));});",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Vérifier le statut chez le prestataire",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": "http://127.0.0.1:5200/api/v1/wallet/topups/{{orderNumber}}/status",
+            "description": "Déclenche une vérification du paiement existant. Un succès ici ne prouve pas la livraison du webhook."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\",\"orderNumber\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "if ([200].includes(pm.response.code)) {",
+                  "  const p=pm.response.json().payment;",
+                  "  pm.test('Transaction de recharge',()=>pm.expect(Boolean(p.transactionId)).to.equal(true));",
+                  "  pm.test('Montant de 1 000 CDF',()=>{pm.expect(p.amount).to.equal(1000);pm.expect(p.currency).to.equal('CDF');});",
+                  "  pm.test('État Zwanga reconnu',()=>pm.expect(p.status).to.be.oneOf(['pending','initiated','succeeded','failed','cancelled']));",
+                  "  pm.test('Même transaction',()=>pm.expect(p.transactionId).to.equal(pm.environment.get('paymentId')));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Relire le solde après traitement",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": "http://127.0.0.1:5200/api/v1/wallet/me",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Historique des dix dernières opérations",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": "http://127.0.0.1:5200/api/v1/payments/history/page?limit=10",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 · Retraits de test",
+      "description": "Uniquement sur une base isolée, avec les soldes de recette requis. Le routage des retraits est choisi par le backend. Vérifier le callback payouts dans la sandbox avant ces essais.",
+      "item": [
+        {
+          "name": "Solde conducteur",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": "http://127.0.0.1:5200/api/v1/driver-settlements/me",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Retrait de 1 000 FC · action = conducteur",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "http://127.0.0.1:5200/api/v1/driver-settlements/payouts",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 1000,\n  \"phone\": \"+243813456789\",\n  \"idempotencyKey\": \"{{conducteurKey}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// Une intention par exécution. Supprimer la clé uniquement pour une NOUVELLE opération.",
+                  "const mode=JSON.parse(pm.environment.get('modeVerifie')||'{}');",
+                  "if (!pm.environment.get('accessToken') || pm.environment.get('action')!=='conducteur' || !mode.retrait || !(Date.now()-mode.at<900000)) {",
+                  "  console.warn('Vérifier la sandbox, exécuter 02 et 03 puis régler action sur conducteur.');",
+                  "  pm.execution.skipRequest();",
+                  "} else {",
+                  "  pm.environment.set('action','');",
+                  "  if (!pm.environment.get('conducteurKey')) pm.environment.set('conducteurKey',pm.variables.replaceIn('{{$guid}}'));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200,201].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200,201]));",
+                  "if ([200,201].includes(pm.response.code)) {",
+                  "  pm.environment.set('driverOrder',pm.response.json().orderNumber||'');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Statut du retrait conducteur",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": "http://127.0.0.1:5200/api/v1/driver-settlements/payouts/{{driverOrder}}/status",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\",\"driverOrder\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Solde parrainage",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": "http://127.0.0.1:5200/api/v1/referrals/me",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Retrait de 1 000 jetons · action = parrainage",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "http://127.0.0.1:5200/api/v1/referrals/me/withdrawals",
+            "description": "Compte de test avec KYC approuvé et au moins 1 000 jetons disponibles pour le parrainage.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tokens\": 1000,\n  \"phone\": \"+243813456789\",\n  \"idempotencyKey\": \"{{parrainageKey}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// Une intention par exécution. Supprimer la clé uniquement pour une NOUVELLE opération.",
+                  "const mode=JSON.parse(pm.environment.get('modeVerifie')||'{}');",
+                  "if (!pm.environment.get('accessToken') || pm.environment.get('action')!=='parrainage' || !mode.retrait || !(Date.now()-mode.at<900000)) {",
+                  "  console.warn('Vérifier la sandbox, exécuter 02 et 03 puis régler action sur parrainage.');",
+                  "  pm.execution.skipRequest();",
+                  "} else {",
+                  "  pm.environment.set('action','');",
+                  "  if (!pm.environment.get('parrainageKey')) pm.environment.set('parrainageKey',pm.variables.replaceIn('{{$guid}}'));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200,201].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200,201]));",
+                  "if ([200,201].includes(pm.response.code)) {",
+                  "  const w=pm.response.json();",
+                  "  pm.environment.set('referralPaymentId',w.paymentTransactionId||'');",
+                  "  pm.environment.set('referralOrder','');",
+                  "  pm.environment.set('referralId',w.id||'');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Détail du retrait de parrainage",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": "http://127.0.0.1:5200/api/v1/referrals/me/withdrawals/{{referralId}}",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\",\"referralId\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Obtenir la référence du paiement de parrainage",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": "http://127.0.0.1:5200/api/v1/payments/{{referralPaymentId}}/details",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\",\"referralPaymentId\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "if ([200].includes(pm.response.code)) {",
+                  "  const p=pm.response.json();",
+                  "  pm.test('Versement PawaPay de parrainage',()=>{pm.expect(p.provider).to.equal('pawapay');pm.expect(p.purpose).to.equal('referral_payout');});",
+                  "  pm.environment.set('referralOrder',p.orderNumber||'');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Statut du retrait de parrainage",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": "http://127.0.0.1:5200/api/v1/referrals/withdrawals/{{referralOrder}}/status",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\",\"referralOrder\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 · Réservation et abonnement facultatifs",
+      "description": "Ne pas réémettre ces demandes en cas de réponse incertaine. Consulter l’historique et la réservation ou l’abonnement.",
+      "item": [
+        {
+          "name": "Réservation arrivée et impayée · action = trajet",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "http://127.0.0.1:5200/api/v1/bookings/{{bookingId}}/pay",
+            "description": "Renseigner bookingId avec une réservation de test du compte connecté. Le serveur détermine le montant.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"method\": \"mobile_money\",\n  \"phone\": \"+243813456789\",\n  \"preferredProvider\": \"pawapay\",\n  \"pawaPayOperator\": \"VODACOM_MPESA_COD\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\",\"bookingId\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// Une intention par exécution. Supprimer la clé uniquement pour une NOUVELLE opération.",
+                  "const mode=JSON.parse(pm.environment.get('modeVerifie')||'{}');",
+                  "if (!pm.environment.get('accessToken') || pm.environment.get('action')!=='trajet' || !mode.depot || !(Date.now()-mode.at<900000)) {",
+                  "  console.warn('Vérifier la sandbox, exécuter 02 et 03 puis régler action sur trajet.');",
+                  "  pm.execution.skipRequest();",
+                  "} else {",
+                  "  pm.environment.set('action','');",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200,201].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200,201]));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Abonnement Pro · action = pro",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "http://127.0.0.1:5200/api/v1/subscriptions/subscribe",
+            "description": "Réservé à un compte de recette éligible au pack Pro.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"plan\": \"pro\",\n  \"paymentMethod\": \"mobile_money\",\n  \"phone\": \"+243813456789\",\n  \"preferredProvider\": \"pawapay\",\n  \"pawaPayOperator\": \"VODACOM_MPESA_COD\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"accessToken\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// Une intention par exécution. Supprimer la clé uniquement pour une NOUVELLE opération.",
+                  "const mode=JSON.parse(pm.environment.get('modeVerifie')||'{}');",
+                  "if (!pm.environment.get('accessToken') || pm.environment.get('action')!=='pro' || !mode.depot || !(Date.now()-mode.at<900000)) {",
+                  "  console.warn('Vérifier la sandbox, exécuter 02 et 03 puis régler action sur pro.');",
+                  "  pm.execution.skipRequest();",
+                  "} else {",
+                  "  pm.environment.set('action','');",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200,201].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200,201]));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 · Retours web et refus des callbacks non signés",
+      "description": "Lancer zwanga-web sur le port 3001. Pour une confirmation signée, laisser PawaPay envoyer son callback à la bonne URL HTTPS du backend de recette.",
+      "item": [
+        {
+          "name": "Page success",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [],
+            "url": "http://localhost:3001/payments/return/success",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "if ([200].includes(pm.response.code)) {",
+                  "  pm.test('Ouverture sans transmission de statut',()=>pm.expect(pm.response.text()).to.include('href=\"zwanga://payment-history\"'));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Page pending",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [],
+            "url": "http://localhost:3001/payments/return/pending",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "if ([200].includes(pm.response.code)) {",
+                  "  pm.test('Ouverture sans transmission de statut',()=>pm.expect(pm.response.text()).to.include('href=\"zwanga://payment-history\"'));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Page failed",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [],
+            "url": "http://localhost:3001/payments/return/failed",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "if ([200].includes(pm.response.code)) {",
+                  "  pm.test('Ouverture sans transmission de statut',()=>pm.expect(pm.response.text()).to.include('href=\"zwanga://payment-history\"'));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "La page web refuse un POST",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "http://localhost:3001/payments/return/success",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [405].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([405]));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Callback sans signature refusé · deposits",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "http://127.0.0.1:5200/api/v1/payments/pawapay/deposits/callback",
+            "description": "Corps vide, sans identifiant de paiement. La signature doit être obligatoire.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [401].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([401]));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Callback sans signature refusé · payouts",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "http://127.0.0.1:5200/api/v1/payments/pawapay/payouts/callback",
+            "description": "Corps vide, sans identifiant de paiement. La signature doit être obligatoire.",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [401].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([401]));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "06 · Administration facultative",
+      "description": "Renseigner adminToken avec un JWT Zwanga administrateur local. Aucune clé PawaPay dans Postman.",
+      "item": [
+        {
+          "name": "Solde marchand sandbox",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": "http://127.0.0.1:5200/api/v1/payments/pawapay/wallet-balances",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"adminToken\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Rapprocher le dépôt existant · action = verifier",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": "http://127.0.0.1:5200/api/v1/payments/pawapay/transactions/{{paymentId}}/check",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"adminToken\",\"paymentId\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// Une intention par exécution. Supprimer la clé uniquement pour une NOUVELLE opération.",
+                  "const mode=JSON.parse(pm.environment.get('modeVerifie')||'{}');",
+                  "if (!pm.environment.get('accessToken') || pm.environment.get('action')!=='verifier' || !mode.depot || !(Date.now()-mode.at<900000)) {",
+                  "  console.warn('Vérifier la sandbox, exécuter 02 et 03 puis régler action sur verifier.');",
+                  "  pm.execution.skipRequest();",
+                  "} else {",
+                  "  pm.environment.set('action','');",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200,201].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200,201]));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        },
+        {
+          "name": "Redemander le callback du dépôt · action = renvoi",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "header": [],
+            "url": "http://127.0.0.1:5200/api/v1/payments/pawapay/transactions/{{paymentId}}/resend-callback",
+            "description": "Uniquement après vérification du domaine HTTPS de recette dans la sandbox, sur une transaction de test finalisée."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const required=[\"adminToken\",\"paymentId\"];",
+                  "if (required.some(key=>!pm.environment.get(key))) {",
+                  "  console.warn('Variables à renseigner ou à obtenir dans la requête précédente : '+required.join(', '));",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// Une intention par exécution. Supprimer la clé uniquement pour une NOUVELLE opération.",
+                  "const mode=JSON.parse(pm.environment.get('modeVerifie')||'{}');",
+                  "if (!pm.environment.get('accessToken') || pm.environment.get('action')!=='renvoi' || !mode.depot || !(Date.now()-mode.at<900000)) {",
+                  "  console.warn('Vérifier la sandbox, exécuter 02 et 03 puis régler action sur renvoi.');",
+                  "  pm.execution.skipRequest();",
+                  "} else {",
+                  "  pm.environment.set('action','');",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP '+ [200,201].join(' ou '), () => pm.expect(pm.response.code).to.be.oneOf([200,201]));"
+                ]
+              }
+            }
+          ],
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          }
+        }
+      ]
+    }
+  ]
+}

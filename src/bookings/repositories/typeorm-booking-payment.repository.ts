@@ -1,3 +1,4 @@
+import { logCommittedReview, requirePaymentReview } from '../../payments/payment-review.repository';
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Not, Repository } from 'typeorm';
@@ -41,11 +42,12 @@ export class TypeOrmBookingPaymentRepository extends BookingPaymentRepository {
     });
   }
 
-  withLockedBooking(
+  async withLockedBooking(
     bookingId: string,
     work: (transaction: BookingPaymentTransaction) => Promise<Booking>,
   ) {
-    return this.dataSource.transaction(async (manager) => {
+    let flaggedPaymentId: string | undefined;
+    const result = await this.dataSource.transaction(async (manager) => {
       const booking = await manager.findOne(Booking, {
         where: { id: bookingId },
         lock: { mode: 'pessimistic_write' },
@@ -54,6 +56,10 @@ export class TypeOrmBookingPaymentRepository extends BookingPaymentRepository {
       return work({
         booking,
         // Preserve the existing lock scope: booking write lock, trip read only.
+        flagPaymentConflict: async (id) => {
+          if (await requirePaymentReview(manager, id, 'BOOKING_PAYMENT_CONFLICT'))
+            flaggedPaymentId = id;
+        },
         findTrip: () =>
           manager.findOne(Trip, { where: { id: booking.tripId } }),
         hasCompletedRide: async () => {
@@ -87,6 +93,8 @@ export class TypeOrmBookingPaymentRepository extends BookingPaymentRepository {
           this.saveWithSubsidyFallback(manager, booking, trip),
       });
     });
+    if (flaggedPaymentId) logCommittedReview(flaggedPaymentId, 'BOOKING_PAYMENT_CONFLICT');
+    return result;
   }
 
   private async saveWithSubsidyFallback(

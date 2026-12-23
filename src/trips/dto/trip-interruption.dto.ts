@@ -53,7 +53,19 @@ export class RequestTripInterruptionDto {
   coordinates?: TripInterruptionCoordinatesDto | null;
 }
 
+export class CancelPassengerTripInterruptionDto {
+  @ApiProperty({ required: false, description: 'Exact pending request shown to the passenger' })
+  @IsUUID()
+  @IsOptional()
+  requestId?: string;
+}
+
 export class ConfirmDriverTripInterruptionDto {
+  @ApiProperty({ required: false })
+  @IsUUID()
+  @IsOptional()
+  requestId?: string;
+
   @ApiProperty({ required: false })
   @IsUUID()
   @IsOptional()
@@ -78,6 +90,11 @@ export class DriverInterruptionDecisionDto extends DriverInterruptionFareQueryDt
 }
 
 export class RejectTripInterruptionDto {
+  @ApiProperty({ required: false })
+  @IsUUID()
+  @IsOptional()
+  requestId?: string;
+
   @ApiProperty({ required: false })
   @IsString()
   @IsOptional()

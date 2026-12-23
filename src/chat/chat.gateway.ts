@@ -54,6 +54,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   async handleConnection(client: Socket) {
     if (await this.sessions.connect(client, this.jwtService, this.configService)) {
       await client.join(`user:${socketUserId(client)}`);
+      client.emit('discovery_ready');
     }
   }
 

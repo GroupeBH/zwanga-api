@@ -54,12 +54,19 @@ describe('Distributed rate limits', () => {
     const increment = jest.fn().mockResolvedValue({ totalHits: 1, timeToExpire: 60 });
     const guard = new IpThrottlerGuard([], { increment }, { getAllAndOverride: () => true } as any);
     const res = { header: jest.fn() };
-    const context = (ip: string, method: string) => ({ getType: () => 'http', getHandler: () => method,
-      getClass: () => 'AuthController', switchToHttp: () => ({ getRequest: () => ({ ip, body: { phone: '+243000000000' } }), getResponse: () => res }) }) as any;
+    const context = (ip: string, method: string, phone: unknown = '+243810000000') => ({ getType: () => 'http', getHandler: () => method,
+      getClass: () => 'AuthController', switchToHttp: () => ({ getRequest: () => ({ ip, body: { phone } }), getResponse: () => res }) }) as any;
     try {
       await guard.canActivate(context('192.0.2.1', 'login'));
-      await guard.canActivate(context('192.0.2.2', 'adminLogin'));
+      await guard.canActivate(context('192.0.2.2', 'adminLogin', '0810000000'));
+      expect(increment.mock.calls[0][0]).toBe(increment.mock.calls[1][0]);
+      await guard.canActivate(context('192.0.2.4', 'login', '00243810000000'));
       expect(increment.mock.calls[0][0]).toBe(increment.mock.calls[2][0]);
+      for (const invalid of [810000000, ['0810000000'], null, {}, undefined]) {
+        await expect(guard.canActivate(context('192.0.2.5', 'login', invalid ?? null))).rejects.toThrow();
+      }
+      expect(increment).toHaveBeenCalledTimes(3);
+      expect(increment.mock.calls.every(([, ttl]) => ttl === 900000)).toBe(true);
       increment.mockResolvedValue({ totalHits: 21, timeToExpire: 300 });
       await expect(guard.canActivate(context('192.0.2.3', 'login'))).rejects.toThrow('tentatives');
       expect(res.header).toHaveBeenCalledWith('Retry-After', 300);

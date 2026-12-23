@@ -8,10 +8,37 @@ import { ProServiceEvent, ProServiceOffering } from './pro-service.entities';
 import { OfferingUpdateDto } from './pro-service.dto';
 import { ProServiceStore } from './pro-service.store';
 import { DOCUMENT_OPTIONS, ServiceCode } from './pro-service.types';
+import { UpdateDocumentPacksDto } from './document-pack.dto';
+import { validateDocumentPacks, calculateDocumentPack } from './document-pack.calculation';
+import { defaultDocumentPacks } from './document-pack.defaults';
+import { documentPackAnalysis } from './document-pack.analysis';
+import { isDeepStrictEqual } from 'node:util';
+import { checkContractConfig } from './document-contract';
 
 @Injectable()
 export class ProServiceConfiguration {
   constructor(private readonly store: ProServiceStore) {}
+  previewDocumentPacks(dto: UpdateDocumentPacksDto) {
+    validateDocumentPacks(dto.config);
+    return { config: dto.config, version: dto.config.version,
+      items: dto.config.packs.map(p => calculateDocumentPack(dto.config, p.code)), analysis: documentPackAnalysis(dto.config) };
+  }
+  updateDocumentPacks(actorId: string, dto: UpdateDocumentPacksDto) {
+    const config = { ...dto.config, version: dto.expectedVersion + 1 };
+    validateDocumentPacks(config);
+    return this.store.db.transaction(async manager => {
+      const offering = await manager.getRepository(ProServiceOffering).createQueryBuilder('offering')
+        .addSelect('offering.documentPackConfig').where('offering.code = :code', { code: 'documents' })
+        .setLock('pessimistic_write').getOne();
+      if (!offering) throw new NotFoundException('Service introuvable.');
+      if ((offering.documentPackConfig ?? defaultDocumentPacks()).version !== dto.expectedVersion || dto.config.version !== dto.expectedVersion)
+        throw new ConflictException('Les packs ont changé. Rechargez la configuration avant de modifier.');
+      offering.documentPackConfig = config;
+      await manager.save(offering);
+      await this.store.audit(manager, null, actorId, 'document_packs_updated', { config });
+      return this.previewDocumentPacks({ config, expectedVersion: config.version });
+    });
+  }
   update(code: string, actorId: string, dto: OfferingUpdateDto) {
     return this.store.db.transaction(async (manager) => {
       const offering = await manager.findOne(ProServiceOffering, {
@@ -42,7 +69,10 @@ export class ProServiceConfiguration {
             'Un code de document autorisé est inconnu.',
           );
         }
+        const documentContract = dto.documentContract ? { ...dto.documentContract } : undefined;
+        if (documentContract) checkContractConfig(documentContract, dto.termsText, dto.custodyCodes);
         const unchanged =
+          isDeepStrictEqual(offering.terms?.documentContract, documentContract) &&
           offering.terms?.version === dto.termsVersion.trim() &&
           offering.terms.text === dto.termsText.trim() &&
           offering.terms.validationReference ===
@@ -63,6 +93,7 @@ export class ProServiceConfiguration {
               'Cette version du contrat existe déjà. Utilisez une nouvelle version.',
             );
           offering.terms = {
+            ...(documentContract && { documentContract }),
             version: dto.termsVersion.trim(),
             text: dto.termsText.trim(),
             validationReference: dto.validationReference.trim(),

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Request } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Param, ParseUUIDPipe, Post, Request } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { Public } from '../common/decorators/public.decorator';
@@ -21,7 +21,7 @@ export class TrackingController {
   })
   async createTripShareLink(
     @Request() req,
-    @Param('tripId') tripId: string,
+    @Param('tripId', ParseUUIDPipe) tripId: string,
     @Body() dto: CreateTripShareLinkDto,
   ) {
     return this.trackingService.createTripShareLink(
@@ -31,7 +31,19 @@ export class TrackingController {
     );
   }
 
+  @Delete('trips/:tripId/share-links/:linkId')
+  @Auth()
+  @SensitiveThrottle(30, 60000)
+  revokeTripShareLink(
+    @Request() req,
+    @Param('tripId', ParseUUIDPipe) tripId: string,
+    @Param('linkId', ParseUUIDPipe) linkId: string,
+  ) {
+    return this.trackingService.revokeTripShareLink(req.user.userId, tripId, linkId);
+  }
+
   @Get('public/:token')
+  @Header('Cache-Control', 'private, no-store')
   @Public()
   @SensitiveThrottle(120, 60000)
   @ApiOperation({

@@ -1,7 +1,16 @@
 import { DataSource, Raw } from 'typeorm';
 import { typeOrmEntities } from '../database/entities';
 import { TripRequest } from './entities/trip-request.entity';
-import { nearbyRequestDriverVisibilitySql } from './request-proximity';
+import { assertRequestDriverProximity, nearbyRequestDriverVisibilitySql } from './request-proximity';
+
+it('distinguishes a retryable location check from a masked unavailable request', async () => {
+  const manager = { query: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{}]) } as unknown as DataSource['manager'];
+  await expect(assertRequestDriverProximity(manager, 'request', 'driver')).rejects.toMatchObject({
+    status: 404,
+    response: { code: 'TRIP_REQUEST_OUT_OF_ZONE', message: expect.stringContaining('Actualisez votre position') },
+  });
+  await expect(assertRequestDriverProximity(manager, 'request', 'driver')).resolves.toBeUndefined();
+});
 
 describe('request proximity ORM aliases', () => {
   let source: DataSource;

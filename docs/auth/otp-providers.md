@@ -1,5 +1,58 @@
 # OTP : Mobishastra pour le téléphone et les opérations PIN
 
+## Correctif local — 17 décembre 2026 — ordre du contrôle PIN (N50)
+
+Le changement de PIN authentifié consomme désormais l'OTP `pin_change` avant
+de comparer l'ancien PIN. Une session volée ne suffit plus à tester librement
+les 10 000 combinaisons. Un ancien PIN incorrect après un OTP valide exige un
+nouveau SMS pour réessayer ; le contrôle de rôle et la mise à jour conditionnelle
+avec révocation des sessions restent actifs. Aucun SMS réel envoyé pendant les tests.
+
+## Correctif local — 15 décembre 2026 — isolation des usages (N21)
+
+Les demandes publiques `phone_verification` et `pin_reset` partagent leurs quotas
+par numéro. Le changement authentifié `pin_change` a ses quotas par numéro ;
+`admin_bootstrap` et `admin_finance` en partagent un troisième ensemble, avec les
+mêmes limites (30 s, 5/heure, 10/jour par défaut). Ces usages sont choisis par le serveur
+après contrôle de la session, du rôle ou du secret de bootstrap ; aucun champ
+public ne permet de demander le budget protégé.
+
+Le **plafond global payant reste unique** : 10 000/jour par défaut. Les envois
+publics et les changements de PIN sont refusés dès que le compteur total atteint
+80 % de cette limite ; seules les opérations administratives peuvent utiliser
+le solde, sans dépasser 10 000. Une session issue d'une inscription sans OTP ne
+donne donc pas accès à cette réserve administrative.
+La réserve vaut `ceil(plafond / 5)` : avec un plafond de 1 SMS, celui-ci est
+entièrement réservé aux opérations administratives. Les compteurs utilisent des
+fenêtres de durée fixe démarrant au premier incrément, pas à minuit civil. Un envoi
+refusé ne prélève aucun des autres budgets ; un timeout fournisseur reste compté.
+Aucune nouvelle variable d'environnement, aucun relèvement du plafond global.
+
+Les OTP locaux Mobishastra et leurs preuves ne sont remplacés que par un renvoi
+du **même usage**. Le code financier reste lié à l'action exacte et utilisable
+une seule fois. Les durées et limites de vérification ne sont pas prolongées.
+Pour Keccel, qui valide par numéro sans distinguer l'usage, un envoi public est
+refusé (409 `OTP_SECURITY_CHECK_IN_PROGRESS`) si un challenge Keccel protégé est
+encore actif. Sinon, les anciens usages Keccel sont invalidés avant l'appel,
+même s'il échoue, sans toucher aux challenges Mobishastra des autres usages.
+Les ambiguïtés Keccel historiques restent refusées à la vérification.
+
+Les anciennes clés de quotas publics et le compteur global sont conservés pour
+ne pas remettre le budget à zéro lors de la livraison. **La protection complète
+exige que toutes les anciennes API soient remplacées** : une ancienne réplique
+peut encore supprimer les autres challenges et utiliser toute la limite globale.
+Ne pas purger Redis pour activer le correctif. La réserve ne restaure pas un
+budget déjà épuisé ; attendre son expiration normale. Les codes et leurs clés
+restent compatibles, mais un retour à l'ancien code réintroduit N21.
+
+La liste des pays autorisés et l'anti-abus des SMS publics restent à traiter :
+ce correctif ne restreint pas silencieusement les numéros internationaux pris en
+charge. Le verrou court par téléphone reste partagé pendant une opération OTP.
+La protection contre les échecs répétés de **connexion PIN** (A1) est distincte
+de la limite des essais de **code SMS**. Le lot suivant est décrit dans
+[la politique de connexion](login-protection.md) ; il ne purge pas les preuves
+OTP et ne bloque pas le parcours de récupération avec son compteur de connexion.
+
 ## Politique actuelle — 5 novembre 2026
 
 Le backend peut maintenant générer lui-même les codes téléphoniques et utiliser
@@ -103,8 +156,8 @@ vérifié en masse. Voir le [diagnostic de reconnexion](phone-verification-relog
 La clé Redis **et le HMAC** distinguent `phone_verification`, `pin_reset` et
 `pin_change`. Les OTP PIN sont supprimés atomiquement après validation et ne
 produisent jamais de preuve d'inscription. Cinq essais maximum, TTL non prolongé,
-budgets d'envoi partagés et suppression des anciens challenges à chaque renvoi
-autorisé restent appliqués. Les anciens challenges Mobishastra sans champ
+budgets d'envoi bornés et remplacement du challenge du même usage à chaque renvoi
+autorisé restent appliqués (isolation du 15 décembre ci-dessus). Les anciens challenges Mobishastra sans champ
 `purpose` ne sont acceptés que pour le téléphone; les codes Keccel déjà émis
 restent validés par Keccel après un changement de configuration.
 
@@ -160,13 +213,14 @@ preuve ne fonctionne qu'avec le numéro validé, même sous un autre format acce
 - Scripts Redis atomiques pour validation, compteur et consommation de preuve;
   conservation du TTL initial à chaque transition. Les verrous par téléphone
   existants sérialisent les opérations (409 si une autre est déjà en cours).
-- Les budgets d'envoi existants s'appliquent : 30 s entre envois, 5 par heure et
-  10 par jour par numéro, plafond global de 10 000/jour par défaut. Variables
+- Les budgets d'envoi s'appliquent : 30 s entre envois, 5 par heure et
+  10 par jour par numéro **dans chaque classe public/compte/admin**, plafond global
+  unique de 10 000/jour par défaut, dont 20 % réservés aux usages admin. Variables
   `OTP_SEND_COOLDOWN_SECONDS`, `OTP_SEND_PHONE_HOURLY_LIMIT`,
   `OTP_SEND_PHONE_DAILY_LIMIT`, `OTP_SEND_GLOBAL_DAILY_LIMIT` inchangées.
-- Un renvoi refusé par ces limites conserve le code précédent. Un renvoi autorisé
-  invalide les anciens challenges et preuves du téléphone, y compris les autres
-  usages (protection du contrat Keccel historique par numéro).
+- Un renvoi refusé conserve le code précédent. Un renvoi Mobishastra autorisé
+  invalide uniquement le challenge et la preuve du même usage ; la règle spéciale
+  Keccel décrite plus haut empêche de confondre les codes validés par numéro.
 - Aucun repli fournisseur ni renvoi automatique en cas de timeout : le SMS peut
   déjà être facturé. Un envoi échoué consomme quand même son budget.
 - Redis indisponible : aucune vérification fictive; pas de SMS si le challenge

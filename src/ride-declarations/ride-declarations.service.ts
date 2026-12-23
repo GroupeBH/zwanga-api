@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { GuestRideEvents } from './guest-ride-events';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { BookingsService } from '../bookings/bookings.service';
 import { RideDeclarationDto } from './ride-declaration.dto';
@@ -15,6 +16,7 @@ export class RideDeclarationsService {
     private readonly reads: RideDeclarationReadsService,
     private readonly effects: RideEffectsService,
     private readonly bookings: BookingsService,
+    @Optional() private readonly guestEvents?: GuestRideEvents,
   ) {}
 
   get(bookingId: string, userId: string) {
@@ -42,6 +44,13 @@ export class RideDeclarationsService {
         `Ride declaration committed; cache refresh pending for booking ${bookingId}`,
       );
     });
+    if (result.isGuestRide && result.actor === 'driver' && result[dto.stage].status === 'confirmed') {
+      try {
+        this.guestEvents?.confirmed(result.tripId, bookingId, dto.stage);
+      } catch {
+        this.logger.warn('Guest tracking refresh unavailable after confirmation');
+      }
+    }
     // Payment/notification work stays durable and asynchronous.
     return result;
   }

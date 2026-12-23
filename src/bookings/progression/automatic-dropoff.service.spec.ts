@@ -12,6 +12,8 @@ function fixture() {
     pickedUp: true,
     pickedUpAt: new Date(now.getTime() - 60_000),
     droppedOff: false,
+    passengerCurrentLocation: { type: 'Point', coordinates: [15, -4] },
+    passengerLastLocationUpdateAt: now,
     trip: {
       status: TripStatus.ACTIVE,
       currentLocation: { type: 'Point', coordinates: [15, -4] },
@@ -46,7 +48,7 @@ function fixture() {
 }
 
 describe('automatic dropoff use case', () => {
-  it('confirms direct GPS arrival without passenger GPS, with effects only after the write', async () => {
+  it('confirms concordant GPS arrival, with effects only after the write', async () => {
     const h = fixture();
     let release!: (value: boolean) => void;
     h.repository.confirmDropoff.mockImplementationOnce(
@@ -108,7 +110,7 @@ describe('automatic dropoff use case', () => {
       'automatic_driver_destination',
       h.effects,
     );
-    expect(h.repository.confirmDropoff).toHaveBeenCalledWith('booking', {
+    expect(h.repository.confirmDropoff).toHaveBeenCalledWith(h.booking, {
       pickedUp: true,
       pickedUpAt: h.booking.pickedUpAt,
       passengerDestinationApproachNotifiedAt: new Date(1),
@@ -125,6 +127,9 @@ describe('automatic dropoff use case', () => {
     'inactive',
     'alreadyDropped',
     'staleDriver',
+    'missingPassenger',
+    'distantPassenger',
+    'stalePassenger',
   ] as const)('does not complete for %s', async (reason) => {
     const h = fixture();
     if (reason === 'notBoarded') {
@@ -136,6 +141,9 @@ describe('automatic dropoff use case', () => {
     if (reason === 'alreadyDropped') h.booking.droppedOff = true;
     if (reason === 'staleDriver')
       h.booking.trip.lastLocationUpdateAt = new Date(0);
+    if (reason === 'missingPassenger') h.booking.passengerCurrentLocation = null;
+    if (reason === 'distantPassenger') h.booking.passengerCurrentLocation = { type: 'Point', coordinates: [15.1, -4] };
+    if (reason === 'stalePassenger') h.booking.passengerLastLocationUpdateAt = new Date(0);
     expect(
       await h.service.tryConfirmAutomaticDropoff(h.booking, h.effects),
     ).toBeNull();
@@ -154,6 +162,42 @@ describe('automatic dropoff use case', () => {
     ).toBeNull();
     expect(h.repository.confirmDropoff).not.toHaveBeenCalled();
     expect(h.assistance.observe).toHaveBeenCalledWith(h.booking, null);
+  });
+
+  it.each(['moving', 'stopped', 'badAccuracy', 'beforeBoarding', 'guest', 'partialPickup'] as const)(
+    'intermediate automatic exit requires evidence of a stop, case %s', async reason => {
+      const h = fixture();
+      h.booking.passengerDestinationPoint = h.booking.trip.currentLocation;
+      h.booking.trip.arrivalPoint = { type: 'Point', coordinates: [15.01, -4] };
+      if (reason === 'guest') h.booking.isGuestRide = true;
+      if (reason === 'partialPickup') {
+        h.booking.pickedUp = false;
+        h.booking.pickedUpConfirmedByPassenger = true;
+      }
+      if (reason === 'beforeBoarding') h.booking.pickedUpAt = h.now;
+      const samples = [6000, 1000].map(age => ({
+        latitude: -4, longitude: 15, recordedAt: new Date(h.now.getTime() - age).toISOString(),
+        accuracyMeters: reason === 'badAccuracy' ? 65 : 5,
+        speedMetersPerSecond: reason === 'moving' ? 10 : 0,
+      }));
+      h.history.getDriverLocationHistory.mockResolvedValue({ samples });
+      const result = await h.service.tryConfirmAutomaticDropoff(h.booking, h.effects);
+      expect(Boolean(result)).toBe(reason === 'stopped');
+      expect(h.effects).toHaveBeenCalledTimes(reason === 'stopped' ? 1 : 0);
+    },
+  );
+
+  it('cannot turn an intermediate drive-by into a dropoff during trip-wide completion', async () => {
+    const h = fixture();
+    h.booking.passengerDestinationPoint = h.booking.trip.currentLocation;
+    h.booking.trip.arrivalPoint = { type: 'Point', coordinates: [15.001, -4] };
+    expect(await h.service.tryConfirmAutomaticDropoff(h.booking, h.effects)).toBeNull();
+    h.booking.trip.currentLocation = h.booking.trip.arrivalPoint;
+    expect(await h.service.completeAutomaticDropoff(
+      h.booking, h.now, 'automatic_trip_destination', h.effects,
+    )).toBeNull();
+    expect(h.repository.confirmDropoff).not.toHaveBeenCalled();
+    expect(h.effects).not.toHaveBeenCalled();
   });
 
   it('propagates follow-up failure instead of announcing a successful event', async () => {

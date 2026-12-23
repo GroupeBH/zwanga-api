@@ -9,10 +9,10 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository, MoreThan, Not, FindOptionsWhere } from 'typeorm';
 import { Message } from './entities/message.entity';
-import { Booking } from '../bookings/entities/booking.entity';
+import { Booking, BookingStatus } from '../bookings/entities/booking.entity';
 import { Conversation, ConversationType } from './entities/conversation.entity';
 import { ConversationParticipant } from './entities/conversation-participant.entity';
-import { User, UserRole } from '../users/entities/user.entity';
+import { User } from '../users/entities/user.entity';
 import { ADMIN_USER_ROLES } from '../users/user-role.policy';
 import {
   CreateConversationDto,
@@ -20,7 +20,7 @@ import {
   CreateSupportConversationDto,
   SendMessageDto,
 } from './dto/conversation.dto';
-import { NotificationService } from '../notifications/notifications.service';
+import { persistChatMessage } from './persist-chat-message';
 import { FileUploadService } from '../common/services/file-upload.service';
 import { loadMessagePage } from './message-page';
 import { messageResponse } from './message-response';
@@ -45,7 +45,6 @@ export class ChatService {
     private readonly bookingRepository: Repository<Booking>,
     @InjectRepository(User)
     private readonly userRepository: Repository<User>,
-    private readonly notificationService: NotificationService,
     private readonly fileUploadService: FileUploadService,
     @Optional() private readonly realtime?: ChatRealtime,
   ) {}
@@ -75,17 +74,11 @@ export class ChatService {
         booking,
       );
       await this.ensureParticipants(conversation.id, participantIds);
-    } else if (participantIds.length === 2 && !dto.title) {
-      await this.ensureUsersExist(participantIds);
-      conversation = await resolveDirectConversation(this.conversationRepository, creatorId, participantIds.find(id => id !== creatorId)!);
     } else {
-      await this.ensureUsersExist(participantIds);
-      conversation = this.conversationRepository.create({
-        title: dto.title,
-        type: ConversationType.GENERAL,
-      });
-      conversation = await this.conversationRepository.save(conversation);
-      await this.ensureParticipants(conversation.id, participantIds);
+      await this.assertDirectPair(participantIds);
+      conversation = await resolveDirectConversation(
+        this.conversationRepository, creatorId, participantIds.find(id => id !== creatorId)!,
+      );
     }
 
     if (dto.initialMessage) {
@@ -129,6 +122,18 @@ export class ChatService {
       .andWhere(
         '(conversation.bookingId IS NULL OR conversationBooking.passengerId = :viewerId OR conversationTrip.driverId = :viewerId)',
         { viewerId: userId },
+      )
+      // Legacy support threads could be opened to additional customers.
+      // Hide both their preview and their count before pagination.
+      .andWhere(
+        `(conversation.type <> :supportType OR NOT EXISTS (
+          SELECT 1 FROM conversation_participants cp
+          LEFT JOIN users u ON u.id = cp."userId"
+          WHERE cp."conversationId" = conversation.id
+            AND (u.id IS NULL OR u.role NOT IN (:...supportRoles))
+          OFFSET 1
+        ))`,
+        { supportType: ConversationType.SUPPORT, supportRoles: [...ADMIN_USER_ROLES] },
       )
       .orderBy('conversation.updatedAt', 'DESC')
       .skip(skip)
@@ -224,36 +229,22 @@ export class ChatService {
       throw new NotFoundException("Conversation introuvable.");
     }
 
-    await this.ensureConversationAccess(conversation, senderId);
-
-    const message = this.messageRepository.create({
-      conversationId,
-      bookingId: conversation.bookingId,
-      senderId,
-      content,
-    });
-
-    const savedMessage = await this.messageRepository.save(message);
-
-    await this.conversationRepository.update(conversationId, {
-      lastMessageAt: savedMessage.createdAt,
-    });
-
-    await this.participantRepository.update(
-      { conversationId, userId: senderId },
-      { lastReadAt: savedMessage.createdAt },
-    );
-
-    const populatedMessage = await this.messageRepository.findOne({
-      where: { id: savedMessage.id },
-      relations: ['sender'],
-    });
-
-    if (populatedMessage) {
-      await this.notifyConversationParticipants(conversation, populatedMessage);
+    this.ensureMembership(conversation.participants, senderId);
+    let recipients = conversation.participants;
+    if (conversation.bookingId) {
+      const booking = await this.ensureUserCanAccessBookingChat(conversation.bookingId, senderId);
+      recipients = recipients.filter(p => p.userId === booking.passengerId || p.userId === booking.trip.driverId);
+    } else if (conversation.type === ConversationType.SUPPORT) {
+      await this.assertSupportParticipants(recipients);
+    } else {
+      await this.assertDirectPair(recipients.map(p => p.userId));
     }
 
-    return populatedMessage ? messageResponse(populatedMessage) : null;
+    const committed = await persistChatMessage(
+      this.messageRepository.manager, conversation, recipients, senderId, content,
+    );
+    this.realtime?.publish(committed.recipients, committed.response);
+    return committed.response;
   }
 
   async addParticipants(
@@ -271,6 +262,8 @@ export class ChatService {
         requestUserId,
       );
       this.assertBookingParticipants(booking, userIds);
+    } else {
+      throw new ForbiddenException('Les participants sont déterminés par Zwanga.');
     }
     await this.ensureUsersExist(userIds);
     await this.ensureParticipants(conversationId, userIds);
@@ -283,6 +276,9 @@ export class ChatService {
     userIdToRemove: string,
   ) {
     await this.ensureUserInConversation(conversationId, requestUserId);
+    if (requestUserId !== userIdToRemove) {
+      throw new ForbiddenException('Vous pouvez uniquement quitter la conversation.');
+    }
 
     const participant = await this.participantRepository.findOne({
       where: { conversationId, userId: userIdToRemove },
@@ -610,8 +606,7 @@ export class ChatService {
     }
 
     this.ensureConversationType(conversation, ConversationType.SUPPORT);
-    await this.ensureUserInConversation(conversationId, userId);
-
+    // The common send path rechecks membership and the support roster.
     return this.sendConversationMessage(conversationId, userId, dto.content);
   }
 
@@ -679,6 +674,15 @@ export class ChatService {
     this.ensureMembership(conversation.participants, userId);
     if (conversation.bookingId) {
       await this.ensureUserCanAccessBookingChat(conversation.bookingId, userId);
+    } else if (conversation.type === ConversationType.SUPPORT) {
+      await this.assertSupportParticipants(conversation.participants);
+    }
+  }
+
+  private async assertSupportParticipants(participants: ConversationParticipant[]) {
+    const agents = new Set((await this.getSupportAgents()).map(agent => agent.id));
+    if (participants.filter(p => !agents.has(p.userId)).length > 1) {
+      throw new ForbiddenException('Veuillez ouvrir une nouvelle conversation avec le support.');
     }
   }
 
@@ -743,7 +747,7 @@ export class ChatService {
   private async getSupportAgents(): Promise<User[]> {
     return this.userRepository.find({
       where: { role: In([...ADMIN_USER_ROLES]) },
-      select: ['id', 'firstName', 'lastName', 'fcmToken'],
+      select: ['id'],
     });
   }
 
@@ -756,105 +760,18 @@ export class ChatService {
     }
   }
 
-  private async notifyConversationParticipants(
-    conversation: Conversation,
-    message: Message,
-  ) {
-    try {
-      let participants = await this.participantRepository.find({
-        where: { conversationId: conversation.id },
-        relations: ['user'],
-      });
-
-      if (conversation.bookingId) {
-        const booking = await this.ensureUserCanAccessBookingChat(
-          conversation.bookingId,
-          message.senderId,
-        );
-        const allowedIds = new Set([booking.passengerId, booking.trip?.driverId]);
-        participants = participants.filter((participant) =>
-          allowedIds.has(participant.userId),
-        );
-      }
-
-      // Persisted HTTP messages and legacy socket messages use the same channel.
-      // Delivery does not depend on a push token; booking members were rechecked above.
-      this.realtime?.publish(
-        [...participants.map(participant => participant.userId), message.senderId],
-        messageResponse(message),
-      );
-
-      const tokens = Array.from(
-        new Set(
-          participants
-            .filter(
-              (participant) =>
-                participant.userId !== message.senderId &&
-                participant.user?.fcmToken,
-            )
-            .map((participant) => participant.user!.fcmToken as string),
-        ),
-      );
-
-      if (tokens.length === 0) {
-        return;
-      }
-
-      const senderName = message.sender
-        ? `${message.sender.firstName ?? ''} ${message.sender.lastName ?? ''}`.trim() ||
-          'Un utilisateur'
-        : 'Un utilisateur';
-
-      const title =
-        conversation.title ||
-        (conversation.bookingId ? 'Discussion de trajet' : 'Nouveau message');
-
-      const snippet =
-        message.content.length > 80
-          ? `${message.content.slice(0, 80)}…`
-          : message.content;
-
-      const body = `${senderName}: ${snippet}`;
-
-      const data = {
-        conversationId: conversation.id,
-        messageId: message.id,
-        bookingId: conversation.bookingId ?? '',
-      };
-
-      if (tokens.length === 1) {
-        const recipient = participants.find(
-          (p) => p.userId !== message.senderId && p.user?.fcmToken === tokens[0],
-        );
-        await this.notificationService.sendNotification(
-          tokens[0],
-          title,
-          body,
-          data,
-          recipient?.userId,
-        );
-      } else {
-        const recipientIds = participants
-          .filter(
-            (p) =>
-              p.userId !== message.senderId &&
-              p.user?.fcmToken &&
-              tokens.includes(p.user.fcmToken),
-          )
-          .map((p) => p.userId);
-        await this.notificationService.sendToMultiple(
-          tokens,
-          title,
-          body,
-          data,
-          recipientIds,
-        );
-      }
-    } catch (error) {
-      this.logger.error(
-        `Failed to send message notification: ${error.message}`,
-        error.stack,
-      );
+  private async assertDirectPair(ids: string[]) {
+    const [a, b] = ids;
+    if (ids.length !== 2 || !a || !b || a === b) {
+      throw new ForbiddenException('La discussion privée nécessite une réservation commune.');
     }
+    const status = In([BookingStatus.PENDING, BookingStatus.ACCEPTED, BookingStatus.COMPLETED]);
+    const shared = await this.bookingRepository.exists({
+      where: [
+        { passengerId: a, trip: { driverId: b }, status },
+        { passengerId: b, trip: { driverId: a }, status },
+      ],
+    });
+    if (!shared) throw new ForbiddenException('La discussion privée nécessite une réservation commune.');
   }
 }

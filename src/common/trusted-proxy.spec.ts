@@ -4,6 +4,12 @@ import { trustedProxyCidrs } from './trusted-proxy';
 
 describe('explicit trusted proxy topology', () => {
   it('defaults to no trust', () => expect(trustedProxyCidrs()).toBe(false));
+  it('refuses production startup without a declared proxy topology', () => {
+    expect(() => trustedProxyCidrs(undefined, 'production')).toThrow('TRUSTED_PROXY_CIDRS');
+    expect(() => trustedProxyCidrs(' , ', 'production')).toThrow('TRUSTED_PROXY_CIDRS');
+    expect(trustedProxyCidrs(undefined, 'test')).toBe(false);
+    expect(trustedProxyCidrs('10.1.0.0/24', 'production')).toEqual(['10.1.0.0/24']);
+  });
   it.each([
     'true',
     '*',

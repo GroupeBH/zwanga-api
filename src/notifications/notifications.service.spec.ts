@@ -797,10 +797,16 @@ describe('NotificationService critical push reliability', () => {
       { id: 'driver-1', fcmToken: token },
       { fcmToken: null },
     );
-    expect(notificationRepository.save).toHaveBeenCalledWith(
+    expect(notificationRepository.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'notification-receipt', messageId: 'expo-ticket:receipt-1',
+        status: NotificationStatus.SENT,
+        errorMessage: expect.stringMatching(/^EXPO_RECEIPT_CHECKING:/),
+      }),
       expect.objectContaining({
         status: NotificationStatus.FAILED,
         errorMessage: 'Device is no longer registered',
+        pushPermanentFailure: true,
       }),
     );
   });
@@ -833,11 +839,26 @@ describe('NotificationService inbox scopes', () => {
   const conditions = (queryBuilder: { andWhere: jest.Mock }) =>
     queryBuilder.andWhere.mock.calls.map((call) => String(call[0])).join(' | ');
 
+  it('keeps delivery credentials and diagnostics out of every bounded page', async () => {
+    const { service, queryBuilder } = buildService();
+    queryBuilder.getManyAndCount.mockResolvedValue([[{
+      id: 'item', title: 'title', data: { type: 'test' }, fcmToken: 'private',
+      messageId: 'private', eventKey: 'private', errorMessage: 'private',
+    }], 600]);
+    const result = await service.findAllByUser('owner', { limit: 5000, offset: -1 });
+    expect(queryBuilder.take).toHaveBeenCalledWith(100);
+    expect(queryBuilder.skip).toHaveBeenCalledWith(0);
+    expect(result.notifications[0]).toMatchObject({ id: 'item', title: 'title' });
+    expect(JSON.stringify(result)).not.toContain('private');
+    expect(result.total).toBe(600);
+  });
+
   it('keeps every active notification when no scope is requested', async () => {
     const { service, queryBuilder } = buildService();
 
     await service.findAllByUser('admin-1');
 
+    expect(queryBuilder.take).toHaveBeenCalledWith(50);
     expect(conditions(queryBuilder)).not.toContain('routineTypes');
   });
 

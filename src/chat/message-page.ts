@@ -10,7 +10,8 @@ export function decodeMessageCursor(value?: string) {
     if (typeof cursor.at !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}$/.test(cursor.at)
       || !Number.isFinite(Date.parse(cursor.at)) || typeof cursor.id !== 'string'
       || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cursor.id)) throw Error();
-    return cursor as { at: string; id: string };
+    // Only forward the keyset values. Extra JSON keys must never override SQL parameters.
+    return { at: cursor.at as string, id: cursor.id as string };
   } catch { throw new BadRequestException('La page de messages demandée est invalide.'); }
 }
 

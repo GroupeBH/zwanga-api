@@ -23,16 +23,26 @@ export class FieldRequestsController {
   create(@Request() req, @Param('id', ParseUUIDPipe) id: string, @Body() dto: CreateFieldRequestDto) { return this.requests.create(req.user.userId, id, dto); }
 }
 
+/** Le responsable marketing suit les demandes ; seul un admin les tranche (un parrainage ouvre des commissions). */
+/** Le filleul réclamé est un utilisateur : le responsable n'en voit que le prénom et l'initiale. */
+function withoutTargetSurname<T extends { items: { targetLastName?: string | null }[] }>(page: T): T {
+  return { ...page, items: page.items.map((item) => ({ ...item, targetLastName: item.targetLastName ? `${item.targetLastName[0]}.` : item.targetLastName })) };
+}
+
 @Controller('partners/admin/organizations/:id/field/requests')
 @UseGuards(RolesGuard)
 @Auth()
-@Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+@Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETING_MANAGER)
 export class AdminFieldRequestsController {
   constructor(private readonly requests: FieldRequestsService) {}
   @Get()
   @Header('Cache-Control', 'private, no-store')
-  list(@Param('id', ParseUUIDPipe) id: string, @Query() query: FieldRequestsQuery) { return this.requests.read(id, query); }
+  list(@Request() req: { user: { role: string } }, @Param('id', ParseUUIDPipe) id: string, @Query() query: FieldRequestsQuery) {
+    const items = this.requests.read(id, query);
+    return req.user.role === UserRole.MARKETING_MANAGER ? items.then(withoutTargetSurname) : items;
+  }
   @Put(':requestId')
+  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   @SensitiveThrottle(20, 60000)
   review(@Request() req, @Param('id', ParseUUIDPipe) id: string, @Param('requestId', ParseUUIDPipe) requestId: string, @Body() dto: ReviewFieldRequestDto) { return this.requests.review(req.user.userId, id, requestId, dto); }
 }

@@ -472,6 +472,10 @@ describe('DriverSettlementsService', () => {
       orderNumber: 'PAYOUT123',
       providerMessage: 'Transaction envoyee',
       paidAt: null,
+      callbackUrl: 'https://api.invalid/callback',
+      rawInitiationResponse: { code: '0' },
+      rawCallbackPayload: { code: '0' },
+      rawCheckResponse: { code: '0' },
     };
     const existing = {
       id: 'payout-1',
@@ -506,6 +510,9 @@ describe('DriverSettlementsService', () => {
     expect(paymentsService.initiatePayout).not.toHaveBeenCalled();
     expect(payout.id).toBe('payout-1');
     expect(payout.orderNumber).toBe('PAYOUT123');
+    expect(payout.paymentTransaction).toMatchObject({ orderNumber: 'PAYOUT123' });
+    for (const key of ['callbackUrl', 'rawInitiationResponse', 'rawCallbackPayload', 'rawCheckResponse'])
+      expect(payout.paymentTransaction).not.toHaveProperty(key);
   });
 
   it('releases an orphan reservation only when no payment transaction was created', async () => {

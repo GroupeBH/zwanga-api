@@ -123,7 +123,7 @@ locals {
     # AWS_S3_BUCKET_NAME is always Terraform-owned. Keep it reserved even when
     # application_s3_bucket_name is null so a parameter scheduled for deletion
     # cannot be rediscovered as an external secret in the same plan.
-    ["AWS_S3_BUCKET_NAME", "BULLMQ_REDIS_URL"],
+    ["AWS_S3_BUCKET_NAME", "BULLMQ_REDIS_URL", "TRUSTED_PROXY_CIDRS"],
     keys(local.generated_secret_parameter_arns_by_env),
     keys(local.ecs_environment_parameter_arns_by_env),
     keys(local.generated_runtime_environment_parameter_arns_by_env),
@@ -146,6 +146,7 @@ locals {
     for name in sort(tolist(var.external_runtime_environment_variable_names)) :
     name => "arn:${data.aws_partition.current.partition}:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${local.ssm_prefix}/env/${name}"
     if !contains(local.retired_runtime_environment_variable_names, name)
+    && name != "TRUSTED_PROXY_CIDRS"
   }
 
   external_runtime_environment_parameter_arns_by_env = merge(

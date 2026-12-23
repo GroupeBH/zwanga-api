@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Put,
@@ -33,6 +34,7 @@ import {
   CreateSupportTicketDto,
   ListAdminSupportTicketsQueryDto,
   ListSupportTicketsQueryDto,
+  TicketMessagesQueryDto,
   UpdateSupportTicketStatusDto,
 } from './dto/support-ticket.dto';
 import { SupportService } from './support.service';
@@ -182,8 +184,8 @@ export class SupportController {
   @Auth()
   @SensitiveThrottle(30, 60000)
   @ApiOperation({ summary: 'Récupérer un ticket de support' })
-  async getMyTicket(@Request() req, @Param('id') id: string) {
-    return this.supportService.getUserTicket(req.user.userId, id);
+  async getMyTicket(@Request() req, @Param('id', ParseUUIDPipe) id: string, @Query() query: TicketMessagesQueryDto) {
+    return this.supportService.getUserTicket(req.user.userId, id, query);
   }
 
   @Post('tickets/:id/messages')
@@ -232,8 +234,8 @@ export class SupportController {
   @Roles(UserRole.ADMIN)
   @SensitiveThrottle(60, 60000)
   @ApiOperation({ summary: 'Récupérer un ticket (Admin)' })
-  async getAdminTicket(@Param('id') id: string) {
-    return this.supportService.getAdminTicket(id);
+  async getAdminTicket(@Param('id', ParseUUIDPipe) id: string, @Query() query: TicketMessagesQueryDto) {
+    return this.supportService.getAdminTicket(id, query);
   }
 
   @Post('admin/tickets/:id/messages')

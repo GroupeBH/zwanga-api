@@ -60,9 +60,7 @@ export class AutomaticBoardingService {
   ): Promise<AutomaticRideProgressEvent | null> {
     if (
       !this.canEvaluateAutomaticPickupProgress(booking) ||
-      (booking.pickedUp &&
-        booking.pickupDetectionMethod === 'manual_driver_confirmation') ||
-      (booking.pickedUp && booking.pickedUpConfirmedByPassenger)
+      booking.pickedUp || booking.droppedOff
     ) {
       return null;
     }
@@ -120,6 +118,8 @@ export class AutomaticBoardingService {
       );
     }
 
+    // A remote booker's location never proves that a guest has boarded.
+    if (booking.isGuestRide || !this.hasFreshGpsPair(booking, now)) return null;
     const driverId = booking.trip?.driverId;
     if (!driverId) {
       return null;
@@ -173,22 +173,24 @@ export class AutomaticBoardingService {
         ? 'automatic_shared_movement_late_recovery'
         : 'automatic_shared_movement';
     const paymentAmount = Number(booking.paymentAmount ?? 0);
+    const preservePayment = booking.paymentStatus === BookingPaymentStatus.SUCCEEDED ||
+      booking.paymentStatus === BookingPaymentStatus.INITIATED;
     const paymentStatusAfterPickup =
-      booking.paymentStatus === BookingPaymentStatus.SUCCEEDED
-        ? BookingPaymentStatus.SUCCEEDED
+      preservePayment
+        ? booking.paymentStatus
         : paymentAmount > 0 &&
             [TripPaymentMode.ELECTRONIC, TripPaymentMode.POINTS].includes(
               booking.paymentMode,
             )
           ? BookingPaymentStatus.PENDING
           : BookingPaymentStatus.NOT_REQUIRED;
-    const updated = await this.repository.confirmPickup(booking.id, {
+    const updated = await this.repository.confirmPickup(booking, {
       status: BookingStatus.ACCEPTED,
       pickedUp: true,
       pickedUpAt,
       pickupDetectionMethod: detectionMethod,
       rejectionReason: null,
-      ...(paymentStatusAfterPickup !== BookingPaymentStatus.SUCCEEDED
+      ...(!preservePayment
         ? {
             paymentStatus: paymentStatusAfterPickup,
             paidAt: null,
@@ -199,16 +201,9 @@ export class AutomaticBoardingService {
     });
 
     if (!updated) {
-      if (detection.candidate) {
-        await this.locationHistoryService.saveBoardingCandidate(
-          booking.tripId,
-          driverId,
-          booking.passengerId,
-          detection.candidate,
-        );
-      }
+      // A stale evaluation or a full vehicle must not cache a successful transition.
       this.logger.debug(
-        `Automatic pickup already confirmed for booking ${booking.id}`,
+        `Automatic pickup skipped after a concurrent change for booking ${booking.id}`,
       );
       return null;
     }
@@ -219,7 +214,7 @@ export class AutomaticBoardingService {
     booking.pickupDetectionMethod = detectionMethod;
     booking.rejectionReason = null;
     booking.paymentStatus = paymentStatusAfterPickup;
-    if (paymentStatusAfterPickup !== BookingPaymentStatus.SUCCEEDED) {
+    if (!preservePayment) {
       booking.paidAt = null;
       booking.paymentReference = null;
       booking.paymentTransactionId = null;

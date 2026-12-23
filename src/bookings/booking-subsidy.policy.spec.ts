@@ -59,7 +59,7 @@ describe('shared booking subsidy eligibility and snapshots', () => {
       { mixedPaymentAt: new Date(), mixedTokenAmount: 1000 },
       { interruptionFareLocked: true },
     ]) {
-      const b = Object.assign(
+      const b: Booking = Object.assign(
         booking(),
         { grossPaymentAmount: 5000, paymentAmount: 2000 },
         patch,

@@ -87,7 +87,8 @@ export class DriverSettlementsController {
   @SensitiveThrottle(120, 60000)
   @ApiOperation({ summary: 'Receive FlexPay callback for driver payouts' })
   async handlePayoutCallback(@Body() dto: FlexPayCallbackDto) {
-    return this.driverSettlementsService.handlePayoutCallback(dto);
+    await this.driverSettlementsService.handlePayoutCallback(dto);
+    return { received: true };
   }
 
   @Get('payouts/:orderNumber/status')

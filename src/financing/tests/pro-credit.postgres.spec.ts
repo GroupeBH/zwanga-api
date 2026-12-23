@@ -14,6 +14,7 @@ import { CreditLedgerService } from '../ledger/credit-ledger.service';
 import { EquipmentStockService } from '../fulfilment/equipment-stock.service';
 import { VehicleDocumentsService } from '../fulfilment/vehicle-documents.service';
 import { CreditDeliveryService } from '../fulfilment/credit-delivery.service';
+import { CreditRefundReviewRepository } from '../refunds/credit-refund-review.repository';
 import { CreditEvidenceService } from '../evidence/credit-evidence.service';
 import { TripCreditRepaymentWorker } from '../repayments/trip-credit-repayment.worker';
 import { CreditSchedulesService } from '../schedules/credit-schedules.service';
@@ -153,7 +154,12 @@ const bin = process.env.PRO_CREDIT_TEST_POSTGRES_BIN;
       new ConfigService({ PRO_CREDIT_IDENTITY_KEY: 'a'.repeat(64) }),
     );
     documents = new VehicleDocumentsService();
-    delivery = new CreditDeliveryService(store, equipment, documents);
+    delivery = new CreditDeliveryService(
+      store,
+      equipment,
+      documents,
+      new CreditRefundReviewRepository(store),
+    );
     evidence = new CreditEvidenceService(store, {} as unknown as S3Service);
     [admin, driver] = await Promise.all(
       ['super_admin', 'driver'].map(async (role) => {
@@ -980,6 +986,191 @@ const bin = process.env.PRO_CREDIT_TEST_POSTGRES_BIN;
       /888888888888888|encryptedIdentity|serialHash/,
     );
   }, 20000);
+  async function activationFootprint(id: string) {
+    return {
+      credit: await db.query<Record<string, unknown>[]>(
+        'SELECT status,"principalMinor","paidMinor","activatedAt" FROM asset_credits WHERE id=$1',
+        [id],
+      ),
+      contract: await db.query<Record<string, unknown>[]>(
+        'SELECT "deliveryState","depositPaidMinor","mandateUntil" FROM pro_credit_contracts WHERE "creditId"=$1',
+        [id],
+      ),
+      installments: await db.query<Record<string, unknown>[]>(
+        'SELECT * FROM pro_credit_installments WHERE "creditId"=$1 ORDER BY version,ordinal',
+        [id],
+      ),
+      journals: await db.query<Record<string, unknown>[]>(
+        'SELECT * FROM pro_credit_journals WHERE "creditId"=$1 ORDER BY id',
+        [id],
+      ),
+      audit: await db.query<Record<string, unknown>[]>(
+        'SELECT * FROM pro_credit_audit WHERE "creditId"=$1 ORDER BY id',
+        [id],
+      ),
+      notifications: await db.query<Record<string, unknown>[]>(
+        "SELECT * FROM notifications WHERE data->>'creditId'=$1 ORDER BY id",
+        [id],
+      ),
+    };
+  }
+
+  async function documentAdvanceLoan(kind: 'phone' | 'document' = 'document') {
+    const advancePolicy = await policies.policy(admin, {
+      ...policy,
+      version: `advance-${randomUUID()}`,
+      rules: { ...policy.rules, allowBeforeDelivery: true },
+    });
+    const l = await loan(kind, false, advancePolicy.id);
+    await finance.wallet(l.actor.userId, l.id, {
+      mutationId: randomUUID(),
+      amountMinor: '10000',
+      purpose: 'deposit',
+    });
+    return l;
+  }
+
+  it.each(['pending', 'processing'] as const)(
+    'N44: preserves explicitly authorized document advances in %s, including replay',
+    async (state) => {
+      const l = await documentAdvanceLoan();
+      if (state === 'processing')
+        await delivery.execution(admin, l.id, {
+          mutationId: randomUUID(),
+          status: state,
+          reason: 'Traitement de test',
+        });
+      const mutation = randomUUID();
+      expect(await contracts.activate(admin, l.id, mutation)).toMatchObject({
+        status: 'active',
+      });
+      const before = await activationFootprint(l.id);
+      expect(before.installments).toHaveLength(3);
+      expect(
+        before.journals.some((j) =>
+          String(j.sourceKey).startsWith(`activation:${l.id}:`),
+        ),
+      ).toBe(true);
+      await contracts.activate(admin, l.id, mutation);
+      expect(await activationFootprint(l.id)).toEqual(before);
+    },
+  );
+
+  it.each([
+    ['document', 'rejected'],
+    ['document', 'returned'],
+    ['phone', 'pending'],
+    ['phone', 'returned'],
+  ] as const)(
+    'N44: refuses activation of %s/%s even with advance permission, without financial effects',
+    async (kind, state) => {
+      const l = await documentAdvanceLoan(kind);
+      if (state === 'returned') await deliver(l);
+      if (state !== 'pending')
+        await delivery.execution(admin, l.id, {
+          mutationId: randomUUID(),
+          status: state,
+          reason: 'Retour/refus local contrôlé',
+        });
+      const before = await activationFootprint(l.id);
+      const mutation = randomUUID();
+      for (let retry = 0; retry < 2; retry++)
+        await expect(contracts.activate(admin, l.id, mutation)).rejects.toThrow(
+          'Livraison',
+        );
+      expect(await activationFootprint(l.id)).toEqual(before);
+      expect(before.credit[0].status).toBe('accepted');
+      expect(before.installments).toHaveLength(0);
+      expect(
+        before.journals.some((j) =>
+          String(j.sourceKey).startsWith('activation:'),
+        ),
+      ).toBe(false);
+      expect(
+        await db.query<Record<string, unknown>[]>(
+          'SELECT id FROM pro_credit_mutations WHERE id=$1',
+          [mutation],
+        ),
+      ).toHaveLength(0);
+    },
+  );
+
+  it('N44: a committed return wins over activation started from an older delivered read', async () => {
+    const l = await documentAdvanceLoan();
+    await deliver(l);
+    let releaseReturn!: () => void,
+      returnLocked!: () => void,
+      activationWaiting!: () => void;
+    const release = new Promise<void>((resolve) => {
+      releaseReturn = resolve;
+    });
+    const locked = new Promise<void>((resolve) => {
+      returnLocked = resolve;
+    });
+    const waiting = new Promise<void>((resolve) => {
+      activationWaiting = resolve;
+    });
+    const authorize = store.authorize.bind(store),
+      driverLock = store.driverLock.bind(store);
+    let lockedReads = 0,
+      deliveryAuthChecks = 0;
+    const contractSpy = jest
+      .spyOn(store, 'driverLock')
+      .mockImplementation(async (m, driverId) => {
+        if (driverId === l.actor.userId && ++lockedReads === 2)
+          activationWaiting();
+        return driverLock(m, driverId);
+      });
+    const authSpy = jest
+      .spyOn(store, 'authorize')
+      .mockImplementation(async (m, actor, roles, organization) => {
+        await authorize(m, actor, roles, organization);
+        if (roles.includes('documents') && ++deliveryAuthChecks === 2) {
+          returnLocked();
+          await release;
+        }
+      });
+    const returning = delivery.execution(admin, l.id, {
+      mutationId: randomUUID(),
+      status: 'returned',
+      reason: 'Retour concurrent local',
+    });
+    const returnOutcome = returning.then(
+      () => null,
+      (e: unknown) => e,
+    );
+    let activationOutcome: Promise<unknown> | undefined;
+    try {
+      await locked;
+      activationOutcome = contracts.activate(admin, l.id, randomUUID()).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      await waiting;
+      releaseReturn();
+      expect(await returnOutcome).toBeNull();
+      expect(await activationOutcome).toMatchObject({ status: 409 });
+      const state = await activationFootprint(l.id);
+      expect(state.credit[0].status).toBe('accepted');
+      expect(state.contract[0].deliveryState).toBe('returned');
+      expect(state.installments).toHaveLength(0);
+      expect(
+        state.journals.some((j) =>
+          String(j.sourceKey).startsWith('activation:'),
+        ),
+      ).toBe(false);
+      expect(state.audit.some((a) => a.action === 'financing_activated')).toBe(
+        false,
+      );
+    } finally {
+      releaseReturn();
+      await returnOutcome;
+      await activationOutcome;
+      authSpy.mockRestore();
+      contractSpy.mockRestore();
+    }
+  });
+
   it('keeps document rejection separate from the financing and requires financial review', async () => {
     const l = await loan('document');
     const r = await delivery.execution(admin, l.id, {

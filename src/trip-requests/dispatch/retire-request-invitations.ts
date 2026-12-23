@@ -29,7 +29,8 @@ export const RETIRE_REQUEST_INVITATIONS_SQL = `WITH cancelled AS (
 ), counteroffer_notices AS (
   ${retireCounterofferNotifications('IN (SELECT id::text FROM closed)')} RETURNING n.id
 ), retired AS (
-  UPDATE trip_request_dispatch_offers SET status=CASE WHEN $2 THEN 'cancelled' ELSE 'expired' END
+  UPDATE trip_request_dispatch_offers SET status=CASE
+    WHEN $2 AND "expiresAt">clock_timestamp() THEN 'cancelled' ELSE 'expired' END
     WHERE "requestId"=$1 AND status='pending' AND ($2 OR "expiresAt"<=clock_timestamp()) RETURNING id, "driverId"
 ), request_notices AS (
   ${RETIRE_REQUEST_NOTIFICATIONS_SQL} RETURNING n.id

@@ -1,6 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import { DataSource, EntitySchema } from 'typeorm';
 import { Queue } from 'bullmq';
+import Redis from 'ioredis';
 import { randomUUID } from 'node:crypto';
 import { IsolatedPostgres } from '../../../test/isolated-postgres';
 import { Notification } from '../../notifications/entities/notification.entity';
@@ -250,7 +251,7 @@ const NOW = new Date('2026-11-30T10:00:00Z');
           throw Error('Disposable loopback Redis required');
         await user();
         const settings = jobsSettings(
-          new ConfigService({
+          new ConfigService<Record<string | symbol, unknown>>({
             NODE_ENV: 'test',
             BULLMQ_REDIS_URL: url.toString(),
             BULLMQ_PREFIX: `profile-test-${randomUUID()}`,
@@ -264,11 +265,13 @@ const NOW = new Date('2026-11-30T10:00:00Z');
           'app-updates-v1': async () => {},
           'ongoing-trip-expiry-v1': async () => {},
           'kyc-review-sync-v1': async () => {},
+          'store-imports-v1': async () => {},
         };
         const a = new JobsRuntime(settings, handlers, () => {}),
           b = new JobsRuntime(settings, handlers, () => {});
+        const client = new Redis({ ...settings.connection, maxRetriesPerRequest: 1 });
         const queue = new Queue('profile-name-review-v1', {
-          connection: settings.connection,
+          connection: client,
           prefix: settings.prefix,
         });
         try {
@@ -297,6 +300,7 @@ const NOW = new Date('2026-11-30T10:00:00Z');
         } finally {
           await Promise.all([a.stop(), b.stop()]);
           await queue.close();
+          client.disconnect();
         }
       },
     );

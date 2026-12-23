@@ -41,6 +41,7 @@ import { SCHEDULE_CRON_OPTIONS } from '@nestjs/schedule/dist/schedule.constants'
 import { BackgroundJobHandlers } from './jobs.handlers';
 import { OngoingTripExpiryService } from '../trips/ongoing-expiry/ongoing-trip-expiry.service';
 import { AppUpdateJobsService } from '../app-updates/app-update-jobs.service';
+import { StoreWorker } from '../store-management/store.worker';
 
 it('boots only background services, with no controllers/cron or schema synchronization', async () => {
   const database = {
@@ -59,6 +60,12 @@ it('boots only background services, with no controllers/cron or schema synchroni
     expect(module.get(KycEvidenceService)).toBeInstanceOf(KycEvidenceService);
     expect(module.get(ProfileNameReviewService)).toBeInstanceOf(ProfileNameReviewService);
     expect(module.get(BackgroundJobHandlers)).toBeInstanceOf(BackgroundJobHandlers);
+    const stores = module.get(StoreWorker);
+    const schedule = jest.spyOn(stores, 'schedule').mockResolvedValue(undefined);
+    const tick = jest.spyOn(stores, 'tick').mockResolvedValue(undefined);
+    await module.get(BackgroundJobHandlers).handlers()['store-imports-v1']();
+    expect(schedule).toHaveBeenCalledTimes(1);
+    expect(tick).toHaveBeenCalledWith('bullmq');
     expect(database.subscribers).toContain(module.get(TransactionalNotificationsSubscriber));
     expect(module.get(OngoingTripExpiryService)).toBeInstanceOf(OngoingTripExpiryService);
     expect(module.get(AppUpdateJobsService)).toBeInstanceOf(AppUpdateJobsService);

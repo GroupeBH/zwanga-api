@@ -12,6 +12,8 @@ import {
   UpdateCreditDeliveryDto,
 } from './credit-delivery.dto';
 import type { IdRow } from '../shared/credit.rows';
+import { CreditRefundReviewRepository } from '../refunds/credit-refund-review.repository';
+import { reviewReason } from '../refunds/credit-refund-review.policy';
 
 @Injectable()
 export class CreditDeliveryService {
@@ -19,6 +21,7 @@ export class CreditDeliveryService {
     private readonly store: CreditStore,
     private readonly stock: EquipmentStockService,
     private readonly documents: VehicleDocumentsService,
+    private readonly reviews: CreditRefundReviewRepository,
   ) {}
 
   async deliver(actor: CreditActor, id: string, dto: DeliverCreditProductDto) {
@@ -85,12 +88,27 @@ export class CreditDeliveryService {
     id: string,
     dto: UpdateCreditDeliveryDto,
   ) {
+    const reason = reviewReason(dto.reason);
+    await this.store.read(async (m) => {
+      const c = await this.store.contract(m, id);
+      await this.store.authorize(
+        m,
+        actor,
+        c.snapshot.product.kind === 'document'
+          ? ['documents', 'supplier']
+          : ['stock', 'supplier'],
+        c.snapshot.product.supplierId,
+      );
+    });
     return this.store.mutation(
       actor.userId,
       dto.mutationId,
       'execution',
       { id, ...dto },
       async (m) => {
+        const owner = await this.store.contract(m, id);
+        await this.store.driverLock(m, owner.driverId);
+        await this.store.creditLock(m, owner.driverId);
         const c = await this.store.contract(m, id, undefined, true);
         await this.store.authorize(
           m,
@@ -118,6 +136,10 @@ export class CreditDeliveryService {
             [id],
           );
         // A return/rejection suspends future automatic collection, never invents a refund or erases the debt.
+        const review =
+          dto.status === 'processing'
+            ? null
+            : await this.reviews.open(m, c, actor.userId, reason, 'execution');
         await this.store.audit(
           m,
           actor.userId,
@@ -135,6 +157,7 @@ export class CreditDeliveryService {
           id,
           deliveryState: dto.status,
           financialReviewRequired: dto.status !== 'processing',
+          financialReviewId: review?.id ?? null,
         };
       },
     );

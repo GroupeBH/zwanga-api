@@ -93,6 +93,20 @@ test('CI refuses cutover to a stopped worker', async () => {
   await assert.rejects(deployJobs(s.options), /active jobs worker/);
   assert.equal(s.calls.some(args => args[1] === 'update-service'), false);
 });
+test('Stores-only cutover requires its worker even while other crons run on the API', async () => {
+  for (const settings of [{ missing: true }, { desired: 0 }]) {
+    const s = scenario(settings);
+    const aws = s.options.aws;
+    s.options.aws = async args => {
+      const result = await aws(args);
+      if (args[1] === 'describe-task-definition' && args[3] === 'api:2')
+        result.taskDefinition.containerDefinitions[0].environment.push({ name: 'STORE_IMPORTS_BULLMQ_ENABLED', value: 'true' });
+      return result;
+    };
+    await assert.rejects(deployJobs(s.options), /missing|active jobs worker/);
+    assert.equal(s.calls.some(args => args[1] === 'register-task-definition'), false);
+  }
+});
 test('CI pins exactly the API digest without changing scale and verifies rollout', async () => {
   const s = scenario({ enabled: true }); await deployJobs(s.options);
   const registration = s.calls.find(args => args[1] === 'register-task-definition');

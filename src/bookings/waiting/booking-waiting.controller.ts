@@ -1,9 +1,24 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Request } from '@nestjs/common';
+import { Body, Controller, Get, Header, Param, ParseUUIDPipe, Post, Put, Request } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Auth } from '../../auth/decorators/auth.decorator';
 import { SensitiveThrottle } from '../../common/decorators/sensitive-throttle.decorator';
 import { BookingWaitingService } from './booking-waiting.service';
 import { DeclineBookingStopDto, RequestBookingStopDto } from './waiting.dto';
+
+@ApiTags('Bookings')
+@Controller('bookings/trip')
+export class DriverRideActionsController {
+  constructor(private readonly waiting: BookingWaitingService) {}
+
+  @Get(':tripId/driver-actions')
+  @Auth()
+  @SensitiveThrottle(30, 60_000)
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: 'Read open waiting and destination actions for the current driver' })
+  read(@Request() req, @Param('tripId', ParseUUIDPipe) tripId: string) {
+    return this.waiting.readDriverActions(tripId, req.user.userId);
+  }
+}
 
 @ApiTags('Bookings')
 @Controller('bookings/:id')

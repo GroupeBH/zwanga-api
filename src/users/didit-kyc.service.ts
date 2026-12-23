@@ -26,6 +26,7 @@ import {
 } from './entities/kyc-document.entity';
 import { User, UserStatus } from './entities/user.entity';
 import { normalizeLegalName } from './legal-identity.util';
+import { configuredDiditWorkflow, matchesDiditWorkflow, requiresIdentityReview } from './didit-decision.policy';
 import { activateRequestedDriver } from './driver-activation';
 import { LATEST_IDENTITY_ORDER } from './profile-state';
 import { KycEvidenceRepository } from './kyc-evidence/kyc-evidence.repository';
@@ -577,7 +578,7 @@ export class DiditKycService {
           "Le service de vérification d'identité a retourné une décision incomplète. Votre statut est inchangé. Réessayez dans quelques instants.",
       });
     }
-    const mappedStatus = this.mapDiditStatus(statusText);
+    let mappedStatus = this.mapDiditStatus(statusText);
     const now = new Date();
 
     if (diditVendorData && diditVendorData !== input.userId) {
@@ -599,44 +600,54 @@ export class DiditKycService {
         throw new NotFoundException('Utilisateur non trouve');
       }
 
-      let kycDocument: KycDocument | null = null;
-
-      // A delayed Didit callback must never overwrite a newer AWS dossier or its account status.
-      const latest = await kycRepository.findOne({ where: { userId: input.userId }, order: { createdAt: 'DESC' } });
-      if (input.source === 'session_created' && latest?.status === KycStatus.APPROVED) {
+      const latest = await kycRepository.findOne({
+        where: { userId: input.userId },
+        order: LATEST_IDENTITY_ORDER,
+        lock: { mode: 'pessimistic_write' },
+      });
+      const creating = input.source === 'session_created';
+      if (creating && latest?.status === KycStatus.APPROVED) {
         throw new ConflictException({ code: 'KYC_ALREADY_APPROVED', message: 'Votre identité est déjà vérifiée.' });
       }
-      if (latest?.provider === KycProvider.AWS && input.source !== 'session_created') return latest;
+      if (
+        !creating && latest &&
+        (latest.provider !== KycProvider.DIDIT ||
+          !sessionId || latest.diditSessionId !== sessionId ||
+          (input.existingKyc?.id && input.existingKyc.id !== latest.id))
+      ) return latest;
       if (latest?.provider === KycProvider.AWS && latest.status !== KycStatus.REJECTED)
         throw new ConflictException('Une vérification AWS est déjà en cours ou approuvée.');
 
-      // A delayed session must not replace the current session pointer, even if
-      // its first delivery leaves the status unchanged. Otherwise its retry
-      // appears current and can undo a newer approval.
-      if (input.source !== 'session_created' && latest?.diditSessionId &&
-          sessionId && latest.diditSessionId !== sessionId) return latest;
-
-      if (input.existingKyc?.id) {
-        kycDocument = await kycRepository.findOne({
-          where: { id: input.existingKyc.id },
-          lock: { mode: 'pessimistic_write' },
-        });
+      const returnedSessionId = this.extractSessionId(diditPayload);
+      if (!sessionId || (returnedSessionId && returnedSessionId !== sessionId)) {
+        throw new BadGatewayException('Session de vérification incohérente.');
+      }
+      // Two calls to the provider can return out of order while reusing the
+      // same KYC row. Its id alone does not identify the session we started from.
+      const snapshotChanged =
+        input.existingKyc !== undefined &&
+        (latest?.id !== input.existingKyc?.id ||
+          latest?.diditSessionId !== input.existingKyc?.diditSessionId);
+      if (
+        (!latest && input.existingKyc) ||
+        (creating && snapshotChanged) ||
+        (creating && latest && latest.provider !== KycProvider.DIDIT && latest.status !== KycStatus.REJECTED)
+      ) {
+        throw new ConflictException('Le dossier de vérification a changé.');
       }
 
-      if (!kycDocument && sessionId) {
-        kycDocument = await kycRepository.findOne({
-          where: { diditSessionId: sessionId },
-          lock: { mode: 'pessimistic_write' },
-        });
+      // Reuse the locked row. A different session must not already belong to
+      // another user or to a superseded dossier.
+      const boundSession = latest?.diditSessionId === sessionId
+        ? latest
+        : await kycRepository.findOne({
+            where: { diditSessionId: sessionId },
+            lock: { mode: 'pessimistic_write' },
+          });
+      if (latest && boundSession && boundSession.id !== latest.id) {
+        throw new ConflictException('Session de vérification déjà rattachée à un autre dossier.');
       }
-
-      if (!kycDocument) {
-        kycDocument = await kycRepository.findOne({
-          where: { userId: input.userId },
-          order: { createdAt: 'DESC' },
-          lock: { mode: 'pessimistic_write' },
-        });
-      }
+      let kycDocument = latest ?? boundSession;
 
       if (kycDocument && kycDocument.userId !== input.userId) {
         throw new ForbiddenException(
@@ -644,7 +655,7 @@ export class DiditKycService {
         );
       }
 
-      if (!kycDocument || kycDocument.provider === KycProvider.AWS) {
+      if (!kycDocument || kycDocument.provider !== KycProvider.DIDIT) {
         kycDocument = kycRepository.create({
           userId: input.userId,
           user,
@@ -671,22 +682,43 @@ export class DiditKycService {
         return kycDocument;
       }
 
+      const sameSession = kycDocument.diditSessionId === sessionId;
+      const configured = configuredDiditWorkflow(this.configService);
+      const binding = creating ? configured : sameSession ? kycDocument.diditWorkflowId : null;
+      if ((creating || mappedStatus === KycStatus.APPROVED) &&
+          !matchesDiditWorkflow(this.configService, input.payload, binding)) {
+        throw new BadGatewayException({
+          code: 'KYC_PROVIDER_WORKFLOW_MISMATCH',
+          message: 'Le parcours de vérification ne correspond pas au dossier attendu.',
+        });
+      }
+      const metadata = this.sanitizeDiditPayloadForStorage(diditPayload, input.source);
+      const reviewRequired = (sameSession && kycDocument.providerMetadata?.reviewRequired === true) ||
+        requiresIdentityReview(input.payload, user, this.extractDiditWarningCodes(diditPayload));
+      if (reviewRequired) {
+        metadata.reviewRequired = true;
+        if (mappedStatus === KycStatus.APPROVED &&
+            !(sameSession && kycDocument.reviewedBy && kycDocument.status === KycStatus.APPROVED)) {
+          mappedStatus = KycStatus.PENDING;
+        }
+      }
+      if (!sameSession) {
+        kycDocument.reviewedBy = null;
+        kycDocument.reviewedAt = null;
+        kycDocument.diditSessionNumber = null;
+      }
       kycDocument.provider = KycProvider.DIDIT;
       kycDocument.diditSessionId = sessionId ?? kycDocument.diditSessionId;
       kycDocument.diditSessionNumber =
         this.extractSessionNumber(diditPayload) ??
         kycDocument.diditSessionNumber ??
         null;
-      kycDocument.diditWorkflowId =
-        this.extractWorkflowId(diditPayload) ?? kycDocument.diditWorkflowId;
+      kycDocument.diditWorkflowId = binding ?? this.extractWorkflowId(diditPayload);
       kycDocument.diditVendorData =
         diditVendorData ?? kycDocument.diditVendorData;
       kycDocument.diditSessionStatus = statusText;
       kycDocument.diditLastSyncedAt = now;
-      kycDocument.providerMetadata = this.sanitizeDiditPayloadForStorage(
-        diditPayload,
-        input.source,
-      );
+      kycDocument.providerMetadata = metadata;
 
       if (kycDocument.status !== mappedStatus) {
         // A provider decision must not be attributed to an earlier admin.

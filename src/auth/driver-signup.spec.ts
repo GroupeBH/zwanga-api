@@ -11,7 +11,7 @@ function fixture() {
       ...value,
       id: 'new-account',
     })),
-    update: jest.fn(),
+    update: jest.fn().mockResolvedValue({ affected: 1 }),
     manager: { transaction: jest.fn(), query: jest.fn().mockResolvedValue([]) },
   };
   users.manager.transaction.mockImplementation((callback) =>
@@ -57,6 +57,7 @@ function fixture() {
           googleId: 'google-test',
           email: 'test@example.invalid',
           profilePicture: null,
+          emailVerified: true,
         },
         '+243900000000',
         null,
@@ -135,17 +136,20 @@ describe.each(['phone', 'google', 'apple'])('%s registration phone proof', provi
     expect(f.users.save).not.toHaveBeenCalled();
   });
   if (provider !== 'phone') {
-    it('does not overwrite phone verification when linking an existing account by email', async () => {
+    it('refuses implicit linking by email even with a verified provider identity', async () => {
       const f = fixture();
       f.config.get.mockImplementation(key => key === 'REGISTRATION_PHONE_OTP_REQUIRED' ? 'true' : undefined);
       f.users.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce({
         id: 'existing', phone: '+243900000000', isPhoneVerified: false,
         isActive: true, status: UserStatus.ACTIVE, role: UserRole.PASSENGER,
       } as any);
-      await f.signup(provider, UserRole.PASSENGER, false);
+      await expect(f.signup(provider, UserRole.PASSENGER, false)).rejects.toMatchObject({
+        response: { code: 'OAUTH_ACCOUNT_LINK_REQUIRED' },
+      });
       expect(f.users.create).not.toHaveBeenCalled();
       expect(f.otp.consumePhoneVerificationProof).not.toHaveBeenCalled();
-      for (const [, update] of f.users.update.mock.calls) expect(update).not.toHaveProperty('isPhoneVerified');
+      expect(f.users.update).not.toHaveBeenCalled();
+      expect(f.jwt.signAsync).not.toHaveBeenCalled();
     });
   }
 });

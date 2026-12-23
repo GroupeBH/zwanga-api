@@ -158,6 +158,26 @@ describe('automatic boarding decisions', () => {
     expect(h.after).not.toHaveBeenCalled();
   });
 
+  it.each(['alreadyBoarded', 'guest', 'stale'] as const)('avoids obsolete GPS work for %s', async reason => {
+    const h = fixture();
+    if (reason === 'alreadyBoarded') h.booking.pickedUp = true;
+    if (reason === 'guest') h.booking.isGuestRide = true;
+    if (reason === 'stale') h.booking.passengerLastLocationUpdateAt = new Date(0);
+    expect(await h.boarding.tryConfirmAutomaticPickup(h.booking, h.after)).toBeNull();
+    expect(h.history.getDriverLocationHistory).not.toHaveBeenCalled();
+    expect(h.repository.confirmPickup).not.toHaveBeenCalled();
+  });
+
+  it('keeps an initiated payment intact on automatic pickup', async () => {
+    confirmed();
+    const h = fixture();
+    h.booking.paymentStatus = BookingPaymentStatus.INITIATED;
+    h.booking.paymentReference = 'ongoing-payment';
+    await h.boarding.tryConfirmAutomaticPickup(h.booking, h.after);
+    expect(h.repository.confirmPickup.mock.calls[0][1]).not.toHaveProperty('paymentStatus');
+    expect(h.booking.paymentReference).toBe('ongoing-payment');
+  });
+
   it('keeps late recovery distinct from a fresh pickup', async () => {
     confirmed();
     const h = fixture();

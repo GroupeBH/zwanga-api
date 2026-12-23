@@ -47,7 +47,7 @@ export class LoggingInterceptor implements NestInterceptor {
 
     return next.handle().pipe(
       tap({
-        next: (data) => {
+        next: () => {
           const response = context.switchToHttp().getResponse();
           const { statusCode } = response;
           const responseTime = Date.now() - now;
@@ -62,21 +62,31 @@ export class LoggingInterceptor implements NestInterceptor {
             userId: user?.userId || 'anonymous',
           };
 
+          // Nest appends the textual context. Winston expects metadata in the
+          // first argument, not in warn's context or error's trace argument.
           if (statusCode >= 400) {
-            this.logger.warn(`HTTP ${method} ${url}`, logData);
+            this.logger.warn({ message: `HTTP ${method} ${url}`, ...logData });
           } else {
-            this.logger.log(`HTTP ${method} ${url}`, logData);
+            this.logger.log({ message: `HTTP ${method} ${url}`, ...logData });
           }
         },
         error: (error: unknown) => {
           // The global filter already coalesces these warnings and never writes
           // to a closed socket. Do not invent a 500 or log the same abort twice.
           if (isHttpRequestAborted(error)) return;
-          const candidate = error instanceof HttpException ? error.getStatus() :
-            (error as { status?: unknown; statusCode?: unknown } | null)?.status ??
-            (error as { statusCode?: unknown } | null)?.statusCode;
-          const statusCode = typeof candidate === 'number' && Number.isInteger(candidate) &&
-            candidate >= 400 && candidate <= 599 ? candidate : 500;
+          const candidate =
+            error instanceof HttpException
+              ? error.getStatus()
+              : ((error as { status?: unknown; statusCode?: unknown } | null)
+                  ?.status ??
+                (error as { statusCode?: unknown } | null)?.statusCode);
+          const statusCode =
+            typeof candidate === 'number' &&
+            Number.isInteger(candidate) &&
+            candidate >= 400 &&
+            candidate <= 599
+              ? candidate
+              : 500;
           const responseTime = Date.now() - now;
           const logData = {
             method,
@@ -86,12 +96,20 @@ export class LoggingInterceptor implements NestInterceptor {
             ip,
             userAgent,
             userId: user?.userId || 'anonymous',
-            error: error instanceof Error ? safeRequestError(error.message, request) : 'Unknown error',
-            stack: statusCode >= 500 && error instanceof Error ? safeRequestError(error.stack, request) : undefined,
+            error:
+              error instanceof Error
+                ? safeRequestError(error.message, request)
+                : 'Unknown error',
+            stack:
+              statusCode >= 500 && error instanceof Error
+                ? safeRequestError(error.stack, request)
+                : undefined,
           };
 
-          if (statusCode >= 500) this.logger.error(`HTTP ${method} ${url}`, logData);
-          else this.logger.warn(`HTTP ${method} ${url}`, logData);
+          if (statusCode >= 500)
+            this.logger.error({ message: `HTTP ${method} ${url}`, ...logData });
+          else
+            this.logger.warn({ message: `HTTP ${method} ${url}`, ...logData });
         },
       }),
     );
@@ -114,7 +132,8 @@ export class LoggingInterceptor implements NestInterceptor {
             return;
           }
 
-          this.logger.log('Socket.IO event handled', {
+          this.logger.log({
+            message: 'Socket.IO event handled',
             event,
             namespace: client.nsp?.name,
             socketId: client.id,
@@ -127,7 +146,8 @@ export class LoggingInterceptor implements NestInterceptor {
           });
         },
         error: (error) => {
-          this.logger.error('Socket.IO event failed', {
+          this.logger.error({
+            message: 'Socket.IO event failed',
             event,
             namespace: client.nsp?.name,
             socketId: client.id,
@@ -180,4 +200,3 @@ export class LoggingInterceptor implements NestInterceptor {
     return undefined;
   }
 }
-

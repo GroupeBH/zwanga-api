@@ -5,6 +5,25 @@ import { FieldPerformanceBonuses1780000160000 } from './1780000160000-FieldPerfo
 import { FieldReferralSms1780000161000 } from './1780000161000-FieldReferralSms';
 import { AdminWebPush1780000163000 } from './1780000163000-AdminWebPush';
 import { DestinationRecovery1780000164000 } from './1780000164000-DestinationRecovery';
+import { DocumentPackEstimates1780000165000 } from './1780000165000-DocumentPackEstimates';
+import { DriverInterruptionLocationEvidence1780000166000 } from './1780000166000-DriverInterruptionLocationEvidence';
+import { PaymentReconciliationReview1780000167000 } from './1780000167000-PaymentReconciliationReview';
+import { CreditRefundReviews1780000168000 } from './1780000168000-CreditRefundReviews';
+import { ValidatePaymentReviewConstraint1780000169000 } from './1780000169000-ValidatePaymentReviewConstraint';
+import { DestinationExitQuotes1780000170000 } from './1780000170000-DestinationExitQuotes';
+import { MarketingManager1780000172000 } from './1780000172000-MarketingManager';
+import { ScheduledTaskLeases1780000173000 } from './1780000173000-ScheduledTaskLeases';
+import { RequestDispatchRenewal1780000180000 } from './1780000180000-RequestDispatchRenewal';
+import { ValidateGuestBookings1780000181000 } from './1780000181000-ValidateGuestBookings';
+import { RideOnlineIndexes1780000182000 } from './1780000182000-RideOnlineIndexes';
+import { TripExpiryTransition1780000183000 } from './1780000183000-TripExpiryTransition';
+import { RescueSupport1780000179000 } from './1780000179000-RescueSupport';
+import { RideRescueOffers1780000178000 } from './1780000178000-RideRescueOffers';
+import { GuestRideAccess1780000177000 } from './1780000177000-GuestRideAccess';
+import { GuestBookings1780000176000 } from './1780000176000-GuestBookings';
+import { GuestTripRequests1780000175000 } from './1780000175000-GuestTripRequests';
+import { MarketingDateIndexes1780000174000 } from './1780000174000-MarketingDateIndexes';
+import { TripLifecycleGuards1780000171000 } from './1780000171000-TripLifecycleGuards';
 import { FieldReportRevisions1780000162000 } from './1780000162000-FieldReportRevisions';
 import { AssetCredits1780000124000 } from './1780000124000-AssetCredits';
 import { SmsMarketing1780000149000 } from './1780000149000-SmsMarketing';
@@ -335,4 +354,23 @@ export const databaseMigrations = [
   FieldReportRevisions1780000162000,
   AdminWebPush1780000163000,
   DestinationRecovery1780000164000,
+  DocumentPackEstimates1780000165000,
+  DriverInterruptionLocationEvidence1780000166000,
+  PaymentReconciliationReview1780000167000,
+  CreditRefundReviews1780000168000,
+  ValidatePaymentReviewConstraint1780000169000,
+  DestinationExitQuotes1780000170000,
+  TripLifecycleGuards1780000171000,
+  MarketingManager1780000172000,
+  ScheduledTaskLeases1780000173000,
+  MarketingDateIndexes1780000174000,
+  GuestTripRequests1780000175000,
+  GuestBookings1780000176000,
+  GuestRideAccess1780000177000,
+  RideRescueOffers1780000178000,
+  RescueSupport1780000179000,
+  RequestDispatchRenewal1780000180000,
+  ValidateGuestBookings1780000181000,
+  RideOnlineIndexes1780000182000,
+  TripExpiryTransition1780000183000,
 ];

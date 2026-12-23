@@ -23,6 +23,7 @@ import {
 } from './store-operations.entities';
 import { STORE_CADENCES } from './store-cadences';
 import { StoreAccess } from './store.permissions';
+import { StoreExecutor, StoreSourceIssue, storeSourceIssue } from './store-source-status';
 
 @Injectable()
 export class StoreWorker implements OnModuleDestroy {
@@ -79,7 +80,7 @@ export class StoreWorker implements OnModuleDestroy {
     }
   }
 
-  async tick() {
+  async tick(executor: StoreExecutor = 'api_cron') {
     if (!this.config.enabled || this.stopping) return;
     // Separate promises: a Google failure must not prevent Apple work or vice versa.
     await Promise.all(
@@ -100,7 +101,7 @@ export class StoreWorker implements OnModuleDestroy {
           );
           if (!job || this.stopping) return;
           const controller = new AbortController();
-          const work = this.run(job, controller);
+          const work = this.run(job, controller, executor);
           this.active.set(controller, work);
           try {
             await work;
@@ -114,7 +115,8 @@ export class StoreWorker implements OnModuleDestroy {
     );
   }
 
-  private async run(job: StoreSyncJob, controller: AbortController) {
+  private async run(job: StoreSyncJob, controller: AbortController, executor: StoreExecutor) {
+    const issues: StoreSourceIssue[] = [];
     const timer = setTimeout(() => controller.abort(), 120000);
     let error: StoreProviderError | undefined;
     let externalWriteStarted = false;
@@ -231,7 +233,11 @@ export class StoreWorker implements OnModuleDestroy {
           if (signal.aborted)
             throw new StoreProviderError('SYNC_DEADLINE_EXCEEDED', true);
           await this.repository.apply(job, batch);
-          if (batch.sourceError) sourceErrors.push(batch.sourceError);
+          if (batch.sourceError) {
+            sourceErrors.push(batch.sourceError);
+            if (issues.length < 24)
+              issues.push(storeSourceIssue(batch.sourceError.source ?? batch.items?.[0]?.externalId, batch.sourceError.code));
+          }
           if (
             batch.integrationCheck &&
             Object.values(batch.integrationCheck).some(
@@ -262,12 +268,12 @@ export class StoreWorker implements OnModuleDestroy {
       )
         error = new StoreProviderError(error.code, false, 0, true);
       this.logger.warn(
-        `Store task ended: job=${job.id}, platform=${job.platform}, code=${error.code}`,
+        `Store task ended: job=${job.id}, platform=${job.platform}, code=${error.code}, task=${job.task}, executor=${executor}, issues=${JSON.stringify(issues)}`,
       );
     } finally {
       clearTimeout(timer);
     }
-    await this.repository.finish(job, error);
+    await this.repository.finish(job, error, { executor, issues });
   }
 
   async onModuleDestroy() {

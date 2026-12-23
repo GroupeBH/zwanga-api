@@ -20,6 +20,8 @@ const enabled = Boolean(
     const phone = '243900000000';
     const key = `otp:challenge:v1:phone_verification:${createHash('sha256').update(phone).digest('hex')}`;
     const budgetKey = `otp:{send-budget}:cooldown:${createHash('sha256').update(phone).digest('hex')}`;
+    const protectedBudgetKey = budgetKey.replace(':cooldown:', ':protected:cooldown:');
+    const accountBudgetKey = budgetKey.replace(':cooldown:', ':account:cooldown:');
     const client = createClient({
       socket: {
         host: '127.0.0.1',
@@ -67,6 +69,21 @@ const enabled = Boolean(
       jest.clearAllMocks();
       sms.sendCode.mockResolvedValue(undefined);
     });
+    it('shares the public cooldown and distinct-number cap before lookup without consuming paid SMS', async () => {
+      const service = new OtpService(
+        new ConfigService({ OTP_PUBLIC_IP_DISTINCT_HOURLY_LIMIT: '2' }), redis, keccel as any, local,
+      );
+      const ip = '192.0.2.10';
+      const results = await Promise.allSettled(['0900000000', '+243900000000', '00243900000000']
+        .map(number => service.reservePublicRequest(number, ip)));
+      expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+      await service.reservePublicRequest('0900000001', ip);
+      await expect(service.reservePublicRequest('0900000002', ip)).rejects.toMatchObject({ status: 429 });
+      await service.reservePublicRequest('0900000002', '192.0.2.11');
+      expect(await client.exists('otp:{send-budget}:global-day')).toBe(0);
+      expect(sms.sendCode).not.toHaveBeenCalled();
+    });
+
     afterAll(async () => {
       if (client.isOpen) await client.quit();
     });
@@ -193,7 +210,7 @@ const enabled = Boolean(
             expect(await client.pTTL(pinKey)).toBeLessThanOrEqual(30000);
         }
         expect(await client.exists(pinKey)).toBe(0);
-        await client.del(budgetKey);
+        await client.del(purpose === 'pin_change' ? accountBudgetKey : budgetKey);
         await otp.sendOtp(phone, purpose);
         await client.pExpire(pinKey, 0);
         expect(await otp.verifyOtp(phone, lastCode(), purpose)).toEqual({
@@ -232,7 +249,7 @@ const enabled = Boolean(
         if (attempt < 4) expect(await client.pTTL(financeKey)).toBeLessThanOrEqual(30000);
       }
       expect(await client.exists(financeKey)).toBe(0);
-      await client.del(budgetKey);
+      await client.del(protectedBudgetKey);
       await otp.sendOtp(phone, 'admin_finance', binding);
       await client.pExpire(financeKey, 0);
       expect(await otp.verifyOtp(phone, lastCode(), 'admin_finance', binding)).toMatchObject({ valid: false });

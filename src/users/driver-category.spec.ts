@@ -121,7 +121,7 @@ describe.each(['phone', 'google', 'apple'])('%s registration category', method =
     const options = { ...common, driverCategory };
     if (method === 'phone') await service.register({ ...options, pin: '1234' });
     else if (method === 'google') await service.validateGoogleUser(
-      { googleId: 'test-google', email: 'test@example.invalid', firstName: 'Test', lastName: 'Example', profilePicture: null },
+      { googleId: 'test-google', email: 'test@example.invalid', firstName: 'Test', lastName: 'Example', profilePicture: null, emailVerified: true },
       common.phone, undefined, options,
     );
     else await (service as any).validateAppleUser(

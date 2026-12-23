@@ -348,6 +348,14 @@ node --test test/ci-integration-policy.test.cjs
 
 ## Limites et suites nécessaires avant lancement
 
+**Avancement local du 15 décembre 2026 :** le module `refunds` dispose maintenant
+d'une file de revue durable, de propositions motivées et d'une seconde validation
+indépendante. Les approbations restent `approved_pending_execution` : aucun
+remboursement ou effacement de dette n'est exécuté. L'admin est désormais raccordé
+localement (file, historique, propositions et décisions) ; sa recette visuelle,
+l'exécution compensatoire et les règlements partenaires restent à finaliser. Voir le
+[contrat de revue financière](finance/credit-refund-reviews.md).
+
 Cette livraison est un socle backend testé avec une première supervision admin, **pas la réalisation complète de tous les parcours du cahier des charges**.
 
 Décisions confirmées pour les prochains modules : les remboursements aux clients seront décidés dossier par dossier, motivés, avec un montant explicite et validation par un second responsable. Aucun retour ne déclenchera seul un remboursement ou un effacement de dette. Les règlements fournisseurs/financeurs concerneront des virements effectués hors de Zwanga, avec preuve et rapprochement ; aucun ordre bancaire ne sera envoyé depuis l'administration. Ces circuits doivent être implémentés dans des modules dédiés `refunds` et `partner-settlements`, sans les ajouter aux services de remboursement de crédit ou de livraison. Leur validation métier n'est pas une autorisation de mouvement financier réel.

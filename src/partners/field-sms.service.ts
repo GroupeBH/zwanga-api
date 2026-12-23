@@ -123,6 +123,16 @@ export function fieldSmsPrefix(firstName: string | null | undefined): string {
   return name ? `${name} (agent Zwanga) : ` : 'Votre agent Zwanga : ';
 }
 
+// Review signals only. Never write the message or the recipient to the logs.
+export function fieldMessageSignals(text: string): string[] {
+  const normalized = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const signals: string[] = [];
+  if (/\b(?:pin|otp|code|mot de passe|password)\b/.test(normalized)) signals.push('credentials');
+  if (/(?:\d\s*(?:fc|cdf|usd|dollars?|francs?)\b|\d\s*\$|\$\s*\d)/.test(normalized))
+    signals.push('amount');
+  return signals;
+}
+
 export function validateFieldMessage(message: string): void {
   if (!message.trim()) smsError('SMS_INVALID_MESSAGE', 'Saisissez un message.');
   if (/[{}]/.test(message.replace(/\{prenom\}/gi, '')))
@@ -239,6 +249,7 @@ export class FieldSmsService {
     await this.partners.fieldMember(userId, organizationId, true);
     const message = dto.message.replace(/\r\n?/g, '\n').trim();
     validateFieldMessage(message);
+    const signals = fieldMessageSignals(message);
     const ids = [
       ...new Set(dto.referralIds.map((id) => id.toLowerCase())),
     ].sort((a, b) => a.localeCompare(b));
@@ -385,9 +396,14 @@ export class FieldSmsService {
       await this.repository.audit(m, userId, 'field_send', campaign.id, {
         organizationId,
         ...summary,
+        ...(signals.length ? { signals } : {}),
       });
       return { ...summary, campaignId: campaign.id, replayed: false };
     });
+    if (result.campaignId && !result.replayed && signals.length)
+      this.logger.warn(
+        `FIELD_SMS_REVIEW campaign=${result.campaignId} signals=${signals.join(',')}`,
+      );
     if (result.campaignId && !result.replayed)
       this.logger.log(
         `Field SMS queued: agent=${userId} organization=${organizationId} campaign=${result.campaignId} recipients=${result.recipients}`,

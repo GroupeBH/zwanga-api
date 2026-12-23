@@ -8,7 +8,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomBytes } from 'crypto';
-import { Point, Repository } from 'typeorm';
+import { IsNull, MoreThan, Point, Repository } from 'typeorm';
 import { Booking, BookingStatus } from '../bookings/entities/booking.entity';
 import { Trip, TripStatus } from '../trips/entities/trip.entity';
 import { CreateTripShareLinkDto } from './dto/trip-share.dto';
@@ -53,6 +53,7 @@ export class TrackingService {
       throw new NotFoundException('Trajet non trouvé');
     }
 
+    this.checkShareableTrip(trip);
     const booking = await this.resolveShareBooking(trip, userId, dto.bookingId);
     const expiresInHours =
       dto.expiresInHours ?? this.DEFAULT_SHARE_EXPIRY_HOURS;
@@ -95,6 +96,26 @@ export class TrackingService {
     };
   }
 
+  private checkShareableTrip(trip: Trip) {
+    if (![TripStatus.PENDING, TripStatus.ACTIVE].includes(trip.status)) {
+      throw new GoneException('Le suivi de ce trajet est terminé');
+    }
+  }
+
+  private isShareableBooking(booking: Booking) {
+    return booking.status === BookingStatus.ACCEPTED && !booking.droppedOff && !booking.droppedOffAt;
+  }
+
+  async revokeTripShareLink(ownerId: string, tripId: string, id: string) {
+    if (!ownerId || !tripId || !id) throw new ForbiddenException();
+    const result = await this.tripShareLinkRepository.update(
+      { id, tripId, ownerId, revokedAt: IsNull() },
+      { revokedAt: new Date() },
+    );
+    if (result.affected !== 1) throw new NotFoundException('Lien de suivi introuvable');
+    return { revoked: true };
+  }
+
   async getPublicTripTracking(token: string) {
     const shareLink = await this.tripShareLinkRepository.findOne({
       where: { token },
@@ -124,9 +145,21 @@ export class TrackingService {
       throw new NotFoundException('Trajet introuvable');
     }
 
-    await this.tripShareLinkRepository.update(shareLink.id, {
-      lastAccessedAt: new Date(),
-    });
+    this.checkShareableTrip(trip);
+    const authorized = shareLink.bookingId === null
+      ? !booking && shareLink.ownerId === trip.driverId
+      : booking && booking.id === shareLink.bookingId && booking.tripId === trip.id &&
+        booking.passengerId === shareLink.ownerId && this.isShareableBooking(booking);
+    if (!authorized || trip.id !== shareLink.tripId) {
+      throw new GoneException('Ce lien de suivi est désactivé');
+    }
+
+    const now = new Date();
+    const access = await this.tripShareLinkRepository.update(
+      { id: shareLink.id, revokedAt: IsNull(), expiresAt: MoreThan(now) },
+      { lastAccessedAt: now },
+    );
+    if (access.affected !== 1) throw new GoneException('Ce lien de suivi est désactivé');
 
     return {
       share: {
@@ -141,8 +174,8 @@ export class TrackingService {
         startedAt: trip.startedAt,
         estimatedArrivalDate: trip.estimatedArrivalDate,
         completedAt: trip.completedAt,
-        currentLocation: this.pointToPublicCoordinate(trip.currentLocation),
-        lastLocationUpdateAt: trip.lastLocationUpdateAt,
+        currentLocation: trip.status === TripStatus.ACTIVE ? this.pointToPublicCoordinate(trip.currentLocation) : null,
+        lastLocationUpdateAt: trip.status === TripStatus.ACTIVE ? trip.lastLocationUpdateAt : null,
         route: {
           departure: this.buildTripLocation(
             trip.departureLocation,
@@ -256,10 +289,7 @@ export class TrackingService {
       );
     }
 
-    if (
-      booking.status !== BookingStatus.ACCEPTED &&
-      booking.status !== BookingStatus.COMPLETED
-    ) {
+    if (!this.isShareableBooking(booking)) {
       throw new BadRequestException(
         'Le suivi public est disponible uniquement pour une réservation acceptée',
       );

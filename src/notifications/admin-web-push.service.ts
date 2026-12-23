@@ -8,6 +8,7 @@ import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { DataSource } from 'typeorm';
 import { ECDH, randomUUID } from 'node:crypto';
+import { rescueSupportPushAllowed } from '../support/rescue-support-notifications';
 
 export function validatePushEndpoint(endpoint: string): void {
   let url: URL;
@@ -120,6 +121,11 @@ export class AdminWebPushService {
           AND n."createdAt">now()-interval '1 day' AND n."createdAt">=s."createdAt"
           AND u.role IN ('admin','super_admin') AND u."isActive" AND u.status='active' AND r.status='PENDING'
         ON CONFLICT("notificationId","subscriptionId") DO NOTHING`);
+      await this.db.query(`INSERT INTO admin_web_push_deliveries("notificationId","subscriptionId")
+        SELECT n.id,s.id FROM notifications n JOIN admin_web_push_subscriptions s ON s."userId"=n."userId"
+        WHERE n.data->>'type'='rescue_support_alert' AND n."isActive" AND NOT n."isRead"
+          AND n."createdAt">now()-interval '30 minutes' AND n."createdAt">=s."createdAt"
+        ON CONFLICT("notificationId","subscriptionId") DO NOTHING`);
       const token = randomUUID();
       const rows: { id: string }[] = await this.db.query(
         `WITH due AS (
@@ -139,20 +145,23 @@ export class AdminWebPushService {
 
   private async deliver(id: string, token: string) {
     const [row] = await this.db.query(
-      `SELECT d.attempts,s.endpoint,s.p256dh,s.auth,s.id AS "subscriptionId",n.id AS "notificationId",n.data->>'requestId' AS "requestId"
+      `SELECT d.attempts,s.endpoint,s.p256dh,s.auth,s.id AS "subscriptionId",n.id AS "notificationId",n."userId",n.data,n.data->>'requestId' AS "requestId"
       FROM admin_web_push_deliveries d JOIN admin_web_push_subscriptions s ON s.id=d."subscriptionId"
       JOIN notifications n ON n.id=d."notificationId" AND n."userId"=s."userId"
-      JOIN users u ON u.id=s."userId" JOIN partner_field_requests r ON r.id::text=n.data->>'requestId'
+      JOIN users u ON u.id=s."userId" LEFT JOIN partner_field_requests r
+        ON n.data->>'type'='field_request_created' AND r.id::text=n.data->>'requestId'
       WHERE d.id=$1 AND d."leaseToken"=$2 AND d.status='pending' AND d.attempts<=6
         AND n."createdAt">now()-interval '1 day' AND n."isActive" AND NOT n."isRead"
-        AND u.role IN ('admin','super_admin') AND u."isActive" AND u.status='active' AND r.status='PENDING'`,
+        AND u.role IN ('admin','super_admin') AND u."isActive" AND u.status='active'
+        AND (r.status='PENDING' OR n.data->>'type'='rescue_support_alert')`,
       [id, token],
     );
-    if (!row) {
+    if (!row || !await rescueSupportPushAllowed(this.db.manager, row)) {
       await this.finish(id, token, 'suppressed');
       return;
     }
     try {
+      const rescue = row.data?.type === 'rescue_support_alert';
       validatePushEndpoint(row.endpoint);
       // Node 24 supports this synchronous ESM package; load only when sending.
       const webPush: typeof import('web-push') = require('web-push');
@@ -161,15 +170,17 @@ export class AdminWebPushService {
           endpoint: row.endpoint,
           keys: { p256dh: row.p256dh, auth: row.auth },
         },
-        JSON.stringify({
+        JSON.stringify(rescue ? {
+          type: 'rescue_support_alert', ticketId: row.data.ticketId, notificationId: row.notificationId,
+        } : {
           title: 'Nouvelle demande d’un agent',
           body: 'Une demande attend votre décision dans Zwanga Admin.',
           requestId: row.requestId,
           notificationId: row.notificationId,
         }),
         {
-          TTL: 900,
-          urgency: 'normal',
+          TTL: rescue ? 60 : 900,
+          urgency: rescue ? 'high' : 'normal',
           timeout: 10000,
           vapidDetails: {
             subject: this.config.getOrThrow('ADMIN_WEB_PUSH_SUBJECT'),

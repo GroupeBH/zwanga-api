@@ -12,6 +12,8 @@ import { KeccelOtpService } from '../keccel-otp/keccel-otp.service';
 import { OTP_SMS_MESSAGES } from '../keccel-otp/otp-messages';
 import { normalizeOtpPhone } from './otp-phone.util';
 import { reserveOtpSend } from './otp-send-budget';
+import { assertPublicDestination, reservePublicOtpRequest } from './public-otp.policy';
+import { assertOtpPurpose, invalidatedOtpPurposes, OTP_PURPOSES } from './otp-purpose.policy';
 import {
   MobishastraOtpService,
   MOBISHASTRA_OTP_TTL_SECONDS,
@@ -24,13 +26,6 @@ import {
 } from './otp.types';
 
 const DEFAULT_OTP_TTL_SECONDS = 300;
-const OTP_PURPOSES: OtpPurpose[] = [
-  'phone_verification',
-  'pin_reset',
-  'pin_change',
-  'admin_bootstrap',
-  'admin_finance',
-];
 // Exceeds the provider's bounded request duration, including Redis bookkeeping.
 const OPERATION_LOCK_SECONDS = 120;
 
@@ -43,22 +38,35 @@ export class OtpService {
     @Optional() private readonly mobishastraOtpService?: MobishastraOtpService,
   ) {}
 
+  async reservePublicRequest(phone: string, ip: string) {
+    await reservePublicOtpRequest(this.redisService, this.configService, this.normalizePhone(phone), ip);
+  }
+
   async sendOtp(
     phone: string,
     purpose: OtpPurpose = 'phone_verification',
     context?: string,
   ): Promise<SendOtpResponse> {
+    assertOtpPurpose(purpose);
     if (purpose === 'admin_finance' && !/^[a-f0-9]{64}$/.test(context || ''))
       throw new BadRequestException('Contexte financier requis.');
     const normalizedPhone = this.normalizePhone(phone);
+    if (purpose === 'pin_reset' || purpose === 'phone_verification')
+      assertPublicDestination(this.configService, normalizedPhone);
     return this.withPhoneLock(normalizedPhone, async () => {
       const useMobishastra = this.usesMobishastra(purpose);
       if (useMobishastra) this.mobishastra().assertConfigured();
+      const challenges = useMobishastra ? [] : await Promise.all(OTP_PURPOSES.map(async previousPurpose => ({
+        purpose: previousPurpose,
+        challenge: await this.redisService.get<OtpChallenge>(this.challengeKey(normalizedPhone, previousPurpose)),
+      })));
+      const invalidated = invalidatedOtpPurposes(purpose, useMobishastra, challenges);
       // A denied resend must not invalidate the still-usable previous code.
       await reserveOtpSend(
         this.redisService,
         this.configService,
         normalizedPhone,
+        purpose,
       );
       // PIN flows can use Mobishastra independently of registration activation.
       // Admin bootstrap and legacy Didit values retain Keccel.
@@ -71,7 +79,7 @@ export class OtpService {
       const length = purpose === 'phone_verification' ? 5 : 6;
       // Invalidate before contacting Keccel: a timeout can happen after it has
       // generated a code. Never leave that new code bound to an older purpose.
-      for (const previousPurpose of OTP_PURPOSES) {
+      for (const previousPurpose of invalidated) {
         await this.redisService.del(
           this.challengeKey(normalizedPhone, previousPurpose),
         );
@@ -117,6 +125,7 @@ export class OtpService {
     purpose: OtpPurpose = 'phone_verification',
     context?: string,
   ): Promise<VerifyOtpResponse> {
+    assertOtpPurpose(purpose);
     if (purpose === 'admin_finance' && !/^[a-f0-9]{64}$/.test(context || ''))
       return { valid: false, status: 'INVALID' };
     if (!otp || !/^\d{4,8}$/.test(otp.trim())) {

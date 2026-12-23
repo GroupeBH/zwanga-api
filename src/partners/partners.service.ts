@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository, EntityManager } from 'typeorm';
@@ -125,8 +125,11 @@ export class PartnersService {
     });
   }
 
-  async listAdminOrganizations(scope?: string) {
-    if (scope && !['PARTNER', 'FIELD', 'COMPANY'].includes(scope)) throw new BadRequestException('Périmètre invalide');
+  /** `fieldOnly` : le responsable marketing ne voit que les équipes terrain. */
+  async listAdminOrganizations(requested?: string, fieldOnly = false) {
+    if (requested && !['PARTNER', 'FIELD', 'COMPANY'].includes(requested)) throw new BadRequestException('Périmètre invalide');
+    if (fieldOnly && requested && requested !== 'FIELD') throw new ForbiddenException('Seules les équipes terrain sont accessibles.');
+    const scope = fieldOnly ? 'FIELD' : requested;
     const query = this.organizations.createQueryBuilder('organization');
     const fieldCategory = JSON.stringify([{ type: 'FIELD_MARKETING' }]);
     if (scope === 'FIELD') query.andWhere('organization.partnerTypes @> CAST(:fieldCategory AS jsonb)', { fieldCategory });
@@ -136,11 +139,15 @@ export class PartnersService {
     return { items: organizations.map((organization) => ({ id: organization.id, displayName: organization.displayName, legalName: organization.legalName, legalType: organization.legalType, status: organization.status, partnerTypes: organization.partnerTypes, createdAt: organization.createdAt })), total };
   }
 
-  async listAdminMembers(organizationId: string, requestedPeriod?: string) {
-    if (!await this.organizations.exists({ where: { id: organizationId } })) throw new NotFoundException('Espace inconnu');
+  /** `fieldOnly` : équipe terrain seulement, sans les gestionnaires d'autres espaces. */
+  async listAdminMembers(organizationId: string, requestedPeriod?: string, fieldOnly = false) {
+    const known = fieldOnly
+      ? (await this.organizations.findOne({ where: { id: organizationId } }))?.partnerTypes.some((type) => type.type === 'FIELD_MARKETING')
+      : await this.organizations.exists({ where: { id: organizationId } });
+    if (!known) throw new NotFoundException('Espace inconnu');
     if (requestedPeriod && !/^\d{4}-(0[1-9]|1[0-2])$/.test(requestedPeriod)) throw new BadRequestException('Mois invalide');
     const period = requestedPeriod ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kinshasa', year: 'numeric', month: '2-digit' }).format(new Date());
-    const members = await this.members.find({ where: { organizationId, status: 'ACTIVE' }, relations: { user: true }, order: { createdAt: 'ASC' } });
+    const members = await this.members.find({ where: { organizationId, status: 'ACTIVE', ...(fieldOnly ? { role: In(['FIELD_AGENT', 'FIELD_SUPERVISOR']) } : {}) }, relations: { user: true }, order: { createdAt: 'ASC' } });
     const targets = members.length ? await this.targets.findBy({ organizationId, period, agentId: In(members.map((member) => member.userId)) }) : [];
     const targetByAgent = new Map(targets.map((target) => [target.agentId, target.goal]));
     return { items: members.map((member) => ({ userId: member.userId, name: [member.user?.firstName, member.user?.lastName].filter(Boolean).join(' '), phone: member.user?.phone ?? null, role: member.role, target: targetByAgent.get(member.userId) ?? null, zones: member.zones ?? [], coverage: member.coverage ?? null })) };
@@ -189,7 +196,7 @@ export class PartnersService {
             password, role: UserRole.PASSENGER,
             status: UserStatus.ACTIVE, isActive: true, isDriver: false, isPhoneVerified: false,
           }));
-        } else if (!user.isActive || [UserStatus.SUSPENDED, UserStatus.INACTIVE].includes(user.status) || [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETER].includes(user.role)) {
+        } else if (!user.isActive || [UserStatus.SUSPENDED, UserStatus.INACTIVE].includes(user.status) || [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETER, UserRole.MARKETING_MANAGER].includes(user.role)) {
           throw new ForbiddenException('Ce compte ne peut pas être agent terrain');
         } else if (!user.password) {
           throw new BadRequestException('Ce compte doit définir un PIN avant son affectation');
@@ -275,7 +282,7 @@ export class PartnersService {
             password, role: UserRole.PASSENGER,
             status: UserStatus.ACTIVE, isActive: true, isDriver: false, isPhoneVerified: false,
           }));
-        } else if (!user.isActive || [UserStatus.SUSPENDED, UserStatus.INACTIVE].includes(user.status) || [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETER].includes(user.role)) {
+        } else if (!user.isActive || [UserStatus.SUSPENDED, UserStatus.INACTIVE].includes(user.status) || [UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.MARKETER, UserRole.MARKETING_MANAGER].includes(user.role)) {
           throw new ForbiddenException('Ce compte ne peut pas gérer un espace partenaire');
         } else if (!user.password) {
           throw new BadRequestException('Ce compte doit définir un PIN avant son rattachement');
@@ -362,8 +369,7 @@ export class PartnersService {
     });
   }
 
-  private async *fieldProgressPages(userId: string, organizationId: string, team: boolean, options: FieldLeadPageQuery = {}) {
-    const deadline = Date.now() + 10000;
+  private fieldLeadsQuery(userId: string, organizationId: string, team: boolean, options: FieldLeadPageQuery) {
     const base = this.leads.createQueryBuilder('lead').where('lead."organizationId" = :organizationId', { organizationId })
       .andWhere('lead."createdAt" <= :cutoff', { cutoff: new Date() });
     if (!team) base.andWhere('lead."agentId" = :userId', { userId });
@@ -377,6 +383,12 @@ export class PartnersService {
         [`term${index}`]: `%${term.replace(/[!%_]/g, '!$&')}%`, [`digits${index}`]: digits, [`phone${index}`]: `%${digits}%`,
       });
     });
+    return base;
+  }
+
+  private async *fieldProgressPages(userId: string, organizationId: string, team: boolean, options: FieldLeadPageQuery = {}) {
+    const deadline = Date.now() + 10000;
+    const base = this.fieldLeadsQuery(userId, organizationId, team, options);
     let cursor: { at: string; id: string } | undefined;
     do {
       if (Date.now() >= deadline) throw new ServiceUnavailableException('Statistiques terrain temporairement indisponibles. Réessayez.');
@@ -400,9 +412,21 @@ export class PartnersService {
   async fieldLeadsPage(userId: string, organizationId: string, options: FieldLeadPageQuery = {}) {
     const member = await this.fieldMember(userId, organizationId);
     const page = options.page ?? 1, limit = Math.min(100, options.limit ?? 25);
+    const team = member.role !== 'FIELD_AGENT';
+    if (!options.status && (!options.filter || options.filter === 'all')) {
+      // Name, phone and ownership filters are all SQL predicates. Enrich only this page.
+      return this.leads.manager.transaction('REPEATABLE READ', async manager => {
+        await manager.query("SET LOCAL statement_timeout='2500ms'; SET LOCAL lock_timeout='500ms'");
+        const [rows, total] = await this.fieldLeadsQuery(userId, organizationId, team, options)
+          .setQueryRunner(manager.queryRunner!).orderBy('lead.createdAt', 'DESC').addOrderBy('lead.id', 'DESC')
+          .skip((page - 1) * limit).take(limit).getManyAndCount();
+        const progress = await this.leadProgress(rows, manager);
+        return { items: progress.map(({ firstTripAt: _firstTripAt, ...lead }) => lead), total, page, limit };
+      });
+    }
     const items: Awaited<ReturnType<PartnersService['leadProgress']>> = [];
     let total = 0;
-    for await (const batch of this.fieldProgressPages(userId, organizationId, member.role !== 'FIELD_AGENT', options)) {
+    for await (const batch of this.fieldProgressPages(userId, organizationId, team, options)) {
       for (const lead of batch) {
         if (options.status ? lead.status !== options.status : options.filter === 'done' ? lead.status !== 'FIRST_TRIP' : options.filter === 'progress' && lead.status === 'FIRST_TRIP') continue;
         if (total >= (page - 1) * limit && items.length < limit) items.push(lead);
@@ -449,13 +473,19 @@ export class PartnersService {
       return { target: target ? { period: summary.period, goal: target.goal, achieved } : null,
         zones: member.zones ?? [], leads: [], summary: { ...summary, achieved } };
     }
-    const leads = await this.leads.find({ where: team ? { organizationId } : { organizationId, agentId: userId }, order: { createdAt: 'DESC' } });
-    const progress = await this.leadProgress(leads);
-    const period = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kinshasa', year: 'numeric', month: '2-digit' }).format(new Date()).slice(0, 7);
+    // Bound the legacy preview while retaining the goal across all pages.
+    const progress: Awaited<ReturnType<PartnersService['leadProgress']>> = [];
+    const accumulator = fieldSummaryAccumulator(userId);
+    for await (const batch of this.fieldProgressPages(userId, organizationId, team)) {
+      for (const lead of batch) accumulator.add(lead);
+      if (progress.length < 100) progress.push(...batch.slice(0, 100 - progress.length));
+    }
+    const { period, achieved, total } = accumulator.result();
     const target = await this.targets.findOneBy({ organizationId, agentId: userId, period });
-    const achieved = progress.filter((lead) => lead.agentId === userId && lead.firstTripAt && new Date(lead.firstTripAt).getTime() >= new Date(lead.createdAt).getTime() && new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kinshasa', year: 'numeric', month: '2-digit' }).format(new Date(lead.firstTripAt)).startsWith(period)).length;
     const referred = target ? await this.referralFirstTrips(organizationId, [userId], period) : 0;
-    return { target: target ? { period, goal: target.goal, achieved: achieved + referred } : null, zones: member.zones ?? [], leads: progress.map(({ firstTripAt: _firstTripAt, ...lead }) => lead) };
+    return { target: target ? { period, goal: target.goal, achieved: achieved + referred } : null,
+      zones: member.zones ?? [], leads: progress.map(({ firstTripAt: _firstTripAt, ...lead }) => lead),
+      total, hasMore: total > progress.length };
   }
 
   async fieldTeam(userId: string, organizationId: string) {
@@ -516,17 +546,21 @@ export class PartnersService {
       await manager.query("SELECT set_config('statement_timeout','4000ms',true)");
       return fieldZoneDrivers(manager, userId, coverage);
     }) : [];
-    return { coverage, zones: member.zones ?? [], drivers, generatedAt: new Date().toISOString(), maxAgeSeconds: FIELD_LOCATION_MAX_AGE_SECONDS };
+    Logger.log(`FIELD_ZONE_READ agent=${userId} organization=${organizationId} count=${drivers.length}`, 'PartnersService');
+    return { coverage, zones: member.zones ?? [], drivers, generatedAt: new Date().toISOString(),
+      maxAgeSeconds: FIELD_LOCATION_MAX_AGE_SECONDS, coordinateDecimals: 2 };
   }
 
-  async setFieldZones(organizationId: string, agentId: string, dto: SetFieldZonesDto) {
+  async setFieldZones(organizationId: string, agentId: string, dto: SetFieldZonesDto, managerId?: string) {
     const member = await this.members.findOne({ where: { organizationId, userId: agentId, status: 'ACTIVE' }, relations: { organization: true } });
     if (!member || !['FIELD_AGENT', 'FIELD_SUPERVISOR'].includes(member.role) || member.organization.status !== 'ACTIVE' || !member.organization.partnerTypes.some((type) => type.type === 'FIELD_MARKETING' && type.status === 'ACTIVE')) throw new NotFoundException('Agent terrain inconnu');
     const zones = dto.zones.map((zone) => zone.trim()).filter(Boolean);
     if (zones.length !== dto.zones.length || new Set(zones.map((zone) => zone.toLocaleLowerCase('fr-FR'))).size !== zones.length) throw new BadRequestException('Zones invalides ou en double');
     member.zones = zones;
     if (dto.coverage !== undefined) member.coverage = fieldCoverage(dto.coverage);
-    await this.members.save(member);
+    if (managerId) await this.managerWrite(managerId, (manager) => manager.getRepository(PartnerMember).save(member),
+      { action: 'field.zones', target: agentId, detail: { organizationId, zones, coverage: dto.coverage !== undefined } });
+    else await this.members.save(member);
     return { agentId, zones, ...(dto.coverage !== undefined ? { coverage: member.coverage } : {}) };
   }
 
@@ -538,13 +572,32 @@ export class PartnersService {
     return (await this.leadProgress([lead]))[0];
   }
 
-  async setTarget(organizationId: string, agentId: string, dto: SetFieldTargetDto) {
+  async setTarget(organizationId: string, agentId: string, dto: SetFieldTargetDto, managerId?: string) {
     const member = await this.members.findOne({ where: { organizationId, userId: agentId, status: 'ACTIVE' }, relations: { organization: true } });
     if (!member || !['FIELD_AGENT', 'FIELD_SUPERVISOR'].includes(member.role) || member.organization.status !== 'ACTIVE' || !member.organization.partnerTypes.some((type) => type.type === 'FIELD_MARKETING' && type.status === 'ACTIVE')) throw new NotFoundException('Agent terrain inconnu');
-    let target = await this.targets.findOneBy({ organizationId, agentId, period: dto.period });
-    target ??= this.targets.create({ organizationId, agentId, period: dto.period });
-    target.goal = dto.goal;
-    return this.targets.save(target);
+    const save = async (targets: Repository<PartnerFieldTarget>) => {
+      let target = await targets.findOneBy({ organizationId, agentId, period: dto.period });
+      target ??= targets.create({ organizationId, agentId, period: dto.period });
+      target.goal = dto.goal;
+      return targets.save(target);
+    };
+    if (!managerId) return save(this.targets);
+    return this.managerWrite(managerId, (manager) => save(manager.getRepository(PartnerFieldTarget)),
+      { action: 'field.target', target: agentId, detail: { organizationId, period: dto.period, goal: dto.goal } });
+  }
+
+  /**
+   * Écriture du responsable marketing : compte revérifié en base, puis la
+   * modification et sa trace dans le journal marketing réussissent ensemble.
+   */
+  private managerWrite<T>(managerId: string, write: (manager: EntityManager) => Promise<T>, audit: { action: string; target: string; detail: object }) {
+    return this.members.manager.transaction(async (manager) => {
+      const [user] = await manager.query(`SELECT role,status,"isActive","passwordChangeRequired" FROM users WHERE id=$1 AND "deletedAt" IS NULL FOR SHARE`, [managerId]);
+      if (user?.role !== UserRole.MARKETING_MANAGER || !user.isActive || user.status !== 'active' || user.passwordChangeRequired !== false) throw new ForbiddenException('Responsable marketing inactif.');
+      const result = await write(manager);
+      await manager.query(`INSERT INTO marketing_audit ("actorId",action,"targetId",detail) VALUES ($1,$2,$3,$4)`, [managerId, audit.action, audit.target, JSON.stringify(audit.detail)]);
+      return result;
+    });
   }
 
   private ticketView(ticket: PartnerFieldTicket) {

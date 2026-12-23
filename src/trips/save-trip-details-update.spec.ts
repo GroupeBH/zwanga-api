@@ -166,19 +166,32 @@ describe('save trip details with schedule policy', () => {
     expect(f.manager.query).toHaveBeenCalledTimes(1);
   });
 
-  it('also checks a trip made upcoming again without changing its date', async () => {
+  it.each([TripStatus.COMPLETED, TripStatus.CANCELLED, TripStatus.EXPIRED])('rejects reopening a %s trip before any SQL', async (status) => {
     const f = fixture();
-    f.before.status = f.current.status = TripStatus.COMPLETED;
-    f.manager.query
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ busy: true }]);
+    f.before.status = f.current.status = status;
     await expect(
       saveTripDetailsUpdate(f.repository, f.before, {
         ...f.before,
         status: TripStatus.PENDING,
       }),
-    ).rejects.toMatchObject({ response: { code: 'DRIVER_SCHEDULE_CONFLICT' } });
+    ).rejects.toMatchObject({ response: { code: 'TRIP_NOT_EDITABLE' } });
+    expect(f.transaction).not.toHaveBeenCalled();
     expect(f.trips.save).not.toHaveBeenCalled();
+  });
+
+  it.each([TripStatus.COMPLETED, TripStatus.CANCELLED, TripStatus.EXPIRED])('rejects a stale edit when the current trip became %s', async (status) => {
+    const f = fixture();
+    f.current.status = status;
+    await expect(saveTripDetailsUpdate(f.repository, f.before, { ...f.before, description: 'After' }))
+      .rejects.toMatchObject({ response: { code: 'TRIP_NOT_EDITABLE' } });
+    expect(f.trips.save).not.toHaveBeenCalled();
+  });
+
+  it('never changes lifecycle status through the details repository', async () => {
+    const f = fixture();
+    await expect(saveTripDetailsUpdate(f.repository, f.before, { ...f.before, status: TripStatus.ACTIVE }))
+      .rejects.toMatchObject({ status: 400 });
+    expect(f.transaction).not.toHaveBeenCalled();
   });
 
   it('does not recreate a removed trip', async () => {

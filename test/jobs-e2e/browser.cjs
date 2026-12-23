@@ -11,6 +11,7 @@ class IsolatedBrowser {
   pending = new Map();
   counter = 0;
   errors = [];
+  serverErrors = [];
   blocked = 0;
   requests = [];
   async start(executable, origin, allowPort = () => {}) {
@@ -84,7 +85,9 @@ class IsolatedBrowser {
         ).catch(() => {});
       } else if (data.method === 'Runtime.exceptionThrown')
         this.errors.push(data.params.exceptionDetails.text);
-      else if (data.method === 'Network.requestWillBeSent') {
+      else if (data.method === 'Network.responseReceived' && data.params.response.status >= 500) {
+        this.serverErrors.push(data.params.response.status);
+      } else if (data.method === 'Network.requestWillBeSent') {
         const { url, method, postData } = data.params.request;
         this.requests.push({ url, method, postData }); // Synthetic request bodies only, never headers/tokens.
       }

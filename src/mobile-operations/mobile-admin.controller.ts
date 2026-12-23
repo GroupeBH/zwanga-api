@@ -40,7 +40,7 @@ type Actor = {
 @ApiTags('Admin Mobile Operations')
 @ApiBearerAuth()
 @Controller('admin/mobile-operations')
-@Roles(UserRole.ADMIN, UserRole.MARKETER)
+@Roles(UserRole.ADMIN, UserRole.MARKETER, UserRole.MARKETING_MANAGER)
 @SensitiveThrottle(60, 60000)
 export class MobileAdminController {
   constructor(
@@ -164,14 +164,14 @@ export class MobileAdminController {
   @Get('campaigns')
   @StorePermission('mobile.campaigns.read')
   @ApiOperation({ summary: 'Campaign state and scheduling' })
-  listCampaigns(@Query() q: MobilePageDto) {
-    return this.campaigns.list(q);
+  listCampaigns(@Query() q: MobilePageDto, @Request() req: Actor) {
+    return this.campaigns.list(q, req.user.role);
   }
   @Post('campaigns')
   @StorePermission('mobile.campaigns.create')
   @ApiOperation({ summary: 'Create draft; never sends from HTTP' })
   campaign(@Request() req: Actor, @Body() dto: MobileCampaignDto) {
-    return this.campaigns.save(req.user.userId, dto);
+    return this.campaigns.save(req.user.userId, dto, undefined, req.user.role);
   }
   @Put('campaigns/:id')
   @StorePermission('mobile.campaigns.create')
@@ -184,7 +184,7 @@ export class MobileAdminController {
     @Body() dto: MobileCampaignEditDto,
   ) {
     if (id !== dto.id) throw new BadRequestException('Identifiant incohérent.');
-    return this.campaigns.save(req.user.userId, dto, dto.revision);
+    return this.campaigns.save(req.user.userId, dto, dto.revision, req.user.role);
   }
   @Get('campaigns/:id/preview')
   @StorePermission('mobile.campaigns.read')
@@ -192,8 +192,8 @@ export class MobileAdminController {
     summary:
       'Preview content and bounded-time audience estimate; not an immutable recipient list',
   })
-  preview(@Param('id', ParseUUIDPipe) id: string) {
-    return this.campaigns.preview(id);
+  preview(@Param('id', ParseUUIDPipe) id: string, @Request() req: Actor) {
+    return this.campaigns.preview(id, req.user.role);
   }
   @Get('campaigns/:id/stats')
   @StorePermission('mobile.campaigns.read')
@@ -201,8 +201,8 @@ export class MobileAdminController {
     summary:
       'Provider acceptance, failures, instrumented opens; no invented conversion',
   })
-  stats(@Param('id', ParseUUIDPipe) id: string) {
-    return this.campaigns.stats(id);
+  stats(@Param('id', ParseUUIDPipe) id: string, @Request() req: Actor) {
+    return this.campaigns.stats(id, req.user.role);
   }
   @Post('campaigns/:id/approve')
   @StorePermission('mobile.campaigns.approve')
@@ -214,7 +214,7 @@ export class MobileAdminController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: MobileRevisionDto,
   ) {
-    return this.campaigns.action(req.user.userId, id, 'approve', dto);
+    return this.campaigns.action(req.user.userId, id, 'approve', dto, req.user.role);
   }
   @Post('campaigns/:id/launch')
   @StorePermission('mobile.campaigns.launch')
@@ -226,7 +226,7 @@ export class MobileAdminController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: MobileLaunchDto,
   ) {
-    return this.campaigns.action(req.user.userId, id, 'launch', dto);
+    return this.campaigns.action(req.user.userId, id, 'launch', dto, req.user.role);
   }
   @Post('campaigns/:id/cancel')
   @StorePermission('mobile.campaigns.launch')
@@ -239,7 +239,7 @@ export class MobileAdminController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: MobileRevisionDto,
   ) {
-    return this.campaigns.action(req.user.userId, id, 'cancel', dto);
+    return this.campaigns.action(req.user.userId, id, 'cancel', dto, req.user.role);
   }
   @Get('audit-logs')
   @StorePermission('mobile.audit.read')
