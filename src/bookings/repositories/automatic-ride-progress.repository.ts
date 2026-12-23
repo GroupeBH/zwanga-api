@@ -15,7 +15,7 @@ export abstract class AutomaticRideProgressRepository {
   abstract findBookings(tripId: string): Promise<Booking[]>;
   abstract enqueue(tripId: string): Promise<void>;
   abstract confirmDropoff(
-    bookingId: string,
+    booking: Pick<Booking, 'id' | 'tripId' | 'numberOfSeats'>,
     patch: AutomaticDropoffPatch,
     expectedDestination: Booking['passengerDestinationPoint'],
   ): Promise<boolean>;

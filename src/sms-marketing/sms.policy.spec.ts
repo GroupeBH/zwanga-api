@@ -283,7 +283,14 @@ describe('Mobishastra marketing result and confidentiality', () => {
       expect(http.get).toHaveBeenCalledTimes(1);
       expect(http.get.mock.calls[0][1]).toMatchObject({
         maxRedirects: 0,
-        proxy: false,
+        proxy: undefined,
+        httpsAgent: expect.objectContaining({
+          options: expect.objectContaining({
+            proxyEnv: { https_proxy: 'http://127.0.0.1:13128' },
+            lookup: expect.any(Function),
+            rejectUnauthorized: true,
+          }),
+        }),
         timeout: 10000,
       });
     } finally {

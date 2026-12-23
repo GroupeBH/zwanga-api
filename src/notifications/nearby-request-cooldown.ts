@@ -174,7 +174,30 @@ export async function prepareNearbyRequestRinging(
     }
     // Expired quiet backups do not create an invitation. The existing delivery policy
     // still decides whether the informational notification is useful.
-    if (deadline <= now) return true;
+    if (deadline <= now) return notification.data?.requestReissued !== true;
+    // Keep retries of the same invitation idempotent. Only the current offer
+    // can replace a previous ring, even if an old outbox worker resumes late.
+    if (notification.data?.requestReissued === true) {
+      const current: unknown[] = await tx.query(`WITH valid AS MATERIALIZED (
+        SELECT 1 FROM trip_requests r JOIN trip_request_dispatch_offers o ON o."requestId"=r.id
+        JOIN notifications n ON n.id=$3 AND n."userId"=$1 AND n."isActive" AND n.data->>'offerId'=o.id::text
+        WHERE r.id=$2 AND r."dispatchRenewedAt" IS NOT NULL AND r.status IN ('pending','offers_received')
+          AND r."selectedDriverId" IS NULL AND r."tripId" IS NULL AND r."departureDateMax">clock_timestamp()
+          AND o.id=$5 AND o."driverId"=$1 AND o.status='pending' AND o.phase='driver' AND o."expiresAt">clock_timestamp()
+      ), renewed AS (
+        INSERT INTO nearby_driver_ring_events AS e ("driverId","requestId","notificationId","responseDeadline")
+        SELECT $1,$2,$3,$4::timestamptz FROM valid
+        ON CONFLICT ("driverId","requestId") DO UPDATE SET
+          "notificationId"=EXCLUDED."notificationId","responseDeadline"=EXCLUDED."responseDeadline",
+          "createdAt"=clock_timestamp(),"receivedAt"=NULL,"processedAt"=NULL,outcome=NULL
+        WHERE e."notificationId"<>EXCLUDED."notificationId" AND e."declinedAt" IS NULL
+        RETURNING 1
+      ) SELECT 1 FROM renewed UNION ALL SELECT 1 FROM nearby_driver_ring_events e, valid
+        WHERE e."driverId"=$1 AND e."requestId"=$2 AND e."notificationId"=$3
+          AND e."declinedAt" IS NULL AND e."processedAt" IS NULL`,
+        [driverId, requestId, notification.id, new Date(deadline), notification.data.offerId]);
+      return current.length > 0;
+    }
     // An explicit passenger selection is a new invitation, not a retry of an old
     // expired ring. Fence it to the current offer ID; never revive an old push.
     if (notification.data?.mapDriverPriority === true) await tx.query(`UPDATE nearby_driver_ring_events e

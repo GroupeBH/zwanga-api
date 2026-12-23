@@ -110,7 +110,10 @@ describe('Driver-only order alerts', () => {
       driverId: 'recipient', ringAlert: 'nearby-request-v1', alertExpiresAt: new Date(Date.now() + 60000).toISOString() } };
     expect(await (f.service as any).isCriticalNotificationStillDeliverable(notification)).toBe(true);
     expect(f.ownerQuery).toHaveBeenCalledWith(expect.stringContaining('r."passengerId" <> $2'),
-      [type === 'driver_dispatch_offer' ? 'offer' : 'order', 'recipient']);
+      type === 'driver_dispatch_offer' ? ['offer', 'recipient'] : ['order', 'recipient', 'offer']);
+    if (type === 'trip_request_nearby') {
+      expect(f.ownerQuery.mock.calls[0][0]).toContain('active.id::text=$3');
+    }
     expect(notification.data).toMatchObject({ passengerId: 'author' });
     f.ownerQuery.mockResolvedValueOnce([]);
     expect(await (f.service as any).isCriticalNotificationStillDeliverable(notification)).toBe(false);

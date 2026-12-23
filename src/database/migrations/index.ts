@@ -13,6 +13,12 @@ import { ValidatePaymentReviewConstraint1780000169000 } from './1780000169000-Va
 import { DestinationExitQuotes1780000170000 } from './1780000170000-DestinationExitQuotes';
 import { MarketingManager1780000172000 } from './1780000172000-MarketingManager';
 import { ScheduledTaskLeases1780000173000 } from './1780000173000-ScheduledTaskLeases';
+import { RequestDispatchRenewal1780000180000 } from './1780000180000-RequestDispatchRenewal';
+import { ValidateGuestBookings1780000181000 } from './1780000181000-ValidateGuestBookings';
+import { RideOnlineIndexes1780000182000 } from './1780000182000-RideOnlineIndexes';
+import { RescueSupport1780000179000 } from './1780000179000-RescueSupport';
+import { RideRescueOffers1780000178000 } from './1780000178000-RideRescueOffers';
+import { GuestRideAccess1780000177000 } from './1780000177000-GuestRideAccess';
 import { GuestBookings1780000176000 } from './1780000176000-GuestBookings';
 import { GuestTripRequests1780000175000 } from './1780000175000-GuestTripRequests';
 import { MarketingDateIndexes1780000174000 } from './1780000174000-MarketingDateIndexes';
@@ -359,4 +365,10 @@ export const databaseMigrations = [
   MarketingDateIndexes1780000174000,
   GuestTripRequests1780000175000,
   GuestBookings1780000176000,
+  GuestRideAccess1780000177000,
+  RideRescueOffers1780000178000,
+  RescueSupport1780000179000,
+  RequestDispatchRenewal1780000180000,
+  ValidateGuestBookings1780000181000,
+  RideOnlineIndexes1780000182000,
 ];

@@ -64,6 +64,11 @@ export class ConfirmDriverTripInterruptionDto {
   @ApiProperty({ required: false })
   @IsUUID()
   @IsOptional()
+  requestId?: string;
+
+  @ApiProperty({ required: false })
+  @IsUUID()
+  @IsOptional()
   bookingId?: string;
 }
 
@@ -85,6 +90,11 @@ export class DriverInterruptionDecisionDto extends DriverInterruptionFareQueryDt
 }
 
 export class RejectTripInterruptionDto {
+  @ApiProperty({ required: false })
+  @IsUUID()
+  @IsOptional()
+  requestId?: string;
+
   @ApiProperty({ required: false })
   @IsString()
   @IsOptional()

@@ -85,9 +85,9 @@ export class DriverDispatchService {
   // Compatibility/freshness metadata only. Durable positions do not expire.
   private get positionSeconds() { return boundedInteger(this.config.get('DRIVER_DISPATCH_POSITION_SECONDS'), 300, 300, 900); }
 
-  async notifyScheduledRequest(requestId: string, immediate = false): Promise<boolean> {
+  async notifyScheduledRequest(requestId: string, immediate = false, afterEdit = false): Promise<boolean> {
     if (!this.enabled) return false;
-    if (this.sequential) return this.sequential.advance(requestId);
+    if (this.sequential) return afterEdit ? this.sequential.advance(requestId, true) : this.sequential.advance(requestId);
     // Preserve the legacy immediate allocator when this optional relay is not installed.
     const queued = immediate ? await this.allocate(requestId) : await this.db.transaction(manager => enqueueScheduledRequestAlert(
       manager, requestId, this.radiusMeters, driverId => this.isBusy(manager, driverId)));
@@ -110,7 +110,8 @@ export class DriverDispatchService {
       AND COALESCE(to_jsonb(o)->>'phase','driver')='driver'
       AND r.status = 'pending' AND ${requestDriverProximitySql('r.id', '$1')} LIMIT 1`, [driverId]);
     const available = Boolean(presence) && !(await this.isBusy(this.db.manager, driverId));
-    return { enabled: true, available, presence: presence ?? null,
+    // The driver's choice survives network loss and temporary schedule conflicts.
+    return { enabled: true, driverOnline: Boolean(presence), available, presence: presence ?? null,
       pendingOfferId: offer?.id ?? null, responseSeconds: this.responseSeconds,
       automatic: true, positionFreshSeconds: this.positionSeconds,
       needsLocationRefresh: presence?.alertLocationFresh !== true,
@@ -118,34 +119,49 @@ export class DriverDispatchService {
       locationPolicy: 'last_known', positionExpires: presence?.discoveryEnabled !== true };
   }
 
-  /** Keep the latest known GPS fix, regardless of age, without re-enabling an opt-out. */
-  async recordPosition(driverId: string, body: DriverPositionDto) {
+  /** Only the explicit online action may reverse a previous opt-out. */
+  async recordPosition(driverId: string, body: DriverPositionDto, activate = false, liveOnly = false) {
     if (!this.enabled) return this.status(driverId);
     const recordedAt = new Date(body.recordedAt);
     const age = Date.now() - recordedAt.getTime();
     if (!Number.isFinite(age) || age < -5000)
       throw new BadRequestException({ code: 'DRIVER_POSITION_TIMESTAMP_INVALID',
         message: 'La date de la position est invalide ou dans le futur. Vérifiez l’heure du téléphone.' });
+    if (liveOnly && (age > 30_000 || body.accuracy > 100)) {
+      throw new BadRequestException('Position trop ancienne ou imprécise.');
+    }
+    if (activate && (age > 20_000 || body.accuracy > 100)) {
+      throw new BadRequestException('Une position GPS récente et précise est nécessaire pour passer en ligne.');
+    }
     const newlyLocated = await this.db.transaction(async manager => {
       const driver = await manager.getRepository(User).findOneBy({ id: driverId });
       if (!driver) throw new NotFoundException('Conducteur introuvable.');
       await assertDriverCanOperate(manager, driver);
       const [previous] = await manager.query('SELECT * FROM driver_dispatch_presence WHERE "driverId" = $1 FOR UPDATE', [driverId]);
+      if (previous?.discoveryEnabled === false && !activate) return false;
+      if (liveOnly && previous?.discoveryEnabled !== true) return false;
       // Preserve the proposed vehicle while an invitation is awaiting a reply.
       const vehicle = (previous && await manager.getRepository(Vehicle).findOneBy({
         id: previous.vehicleId, ownerId: driverId, isActive: true,
       })) || await manager.getRepository(Vehicle).findOne({ where: { ownerId: driverId, isActive: true }, order: { updatedAt: 'DESC', id: 'ASC' } });
-      if (!vehicle) return;
+      if (!vehicle) {
+        if (activate) throw new BadRequestException('Ajoutez un véhicule actif pour passer en ligne.');
+        return false;
+      }
       await manager.query(`INSERT INTO driver_dispatch_presence
         ("driverId", "vehicleId", seats, position, "expiresAt", "leaseId", "updatedAt", "discoveryEnabled")
         VALUES ($1,$2,$3,ST_SetSRID(ST_MakePoint($4,$5),4326)::geography,$6,$7,$8,true)
         ON CONFLICT ("driverId") DO UPDATE SET "vehicleId" = EXCLUDED."vehicleId", seats = EXCLUDED.seats,
           position = EXCLUDED.position, "expiresAt" = EXCLUDED."expiresAt", "updatedAt" = EXCLUDED."updatedAt",
-          "discoveryEnabled" = COALESCE(driver_dispatch_presence."discoveryEnabled", true),
+          "discoveryEnabled" = true,
+          "leaseId" = CASE WHEN $9 THEN EXCLUDED."leaseId" ELSE driver_dispatch_presence."leaseId" END,
           "locationReminderSentAt" = NULL
-        WHERE driver_dispatch_presence."updatedAt" <= EXCLUDED."updatedAt"`,
+        WHERE ($9 OR driver_dispatch_presence."discoveryEnabled" IS DISTINCT FROM false)
+          AND (driver_dispatch_presence."updatedAt" <= EXCLUDED."updatedAt" OR
+            ($9 AND driver_dispatch_presence."discoveryEnabled" = false))`,
         [driverId, vehicle.id, getVehicleMaxSeats(vehicle.type) ?? 4, body.longitude, body.latitude,
-          new Date(recordedAt.getTime() + this.positionSeconds * 1000), randomUUID(), recordedAt]);
+          new Date(recordedAt.getTime() + this.positionSeconds * 1000), randomUUID(), recordedAt, activate]);
+      if (activate && previous?.discoveryEnabled !== true) return true;
       const freshSince = Date.now() - DRIVER_ALERT_LOCATION_MAX_AGE_HOURS * 3600_000;
       return previous?.discoveryEnabled !== false && recordedAt.getTime() >= freshSince &&
         (!previous || new Date(previous.updatedAt).getTime() < freshSince);
@@ -190,7 +206,27 @@ export class DriverDispatchService {
   async setPresence(driverId: string, body: DriverPresenceDto) {
     if (!this.enabled) throw new BadRequestException('Les propositions de proximité ne sont pas encore activées.');
     if (!body.available) {
-      await this.db.query(`UPDATE driver_dispatch_presence SET "expiresAt" = now(), "discoveryEnabled" = false WHERE "driverId" = $1`, [driverId]);
+      // Same driver lock as sequential allocation. Neither an unanswered invitation nor
+      // withdrawing from discovery is a refusal. Leave accepted trips and negotiations alone.
+      const retired = await this.db.transaction(async manager => {
+        await setDispatchTransactionTimeouts(manager);
+        await manager.query('SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE', [driverId]);
+        await manager.query(`UPDATE driver_dispatch_presence SET "expiresAt"=now(), "discoveryEnabled"=false
+          WHERE "driverId"=$1`, [driverId]);
+        return manager.query<{ requestId: string }[]>(`WITH retired AS (
+          UPDATE trip_request_dispatch_offers SET status='cancelled'
+          WHERE "driverId"=$1 AND status='pending' AND phase='driver'
+          RETURNING "requestId"
+        ), notices AS (
+          UPDATE notifications SET "isActive"=false WHERE "userId"=$1 AND "isActive"
+            AND data->>'type' IN ('driver_dispatch_offer','trip_request_nearby','trip_request','new_trip_request')
+          RETURNING id
+        ) SELECT "requestId" FROM retired`, [driverId]);
+      });
+      for (const { requestId } of retired) {
+        this.rideChanges?.enqueue({ kind: 'request', id: requestId, terminal: false });
+        await this.sequential?.advance(requestId).catch(() => this.logger.warn('Request will resume on the next dispatch scan.'));
+      }
       return this.status(driverId);
     }
     const newlyAvailable = await this.db.transaction(async (manager) => {

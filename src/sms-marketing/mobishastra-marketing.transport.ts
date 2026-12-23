@@ -4,7 +4,7 @@ import { firstValueFrom } from 'rxjs';
 import { Agent, AgentOptions } from 'node:https';
 import { context } from '@opentelemetry/api';
 import { suppressTracing } from '@opentelemetry/core';
-import { mobishastraProxy } from '../otp/mobishastra-proxy';
+import { mobishastraProxy, rejectDirectSmsLookup } from '../otp/mobishastra-proxy';
 import { SmsMarketingConfig } from './sms.config';
 import { smsLength } from './sms.policy';
 
@@ -66,6 +66,7 @@ export function marketingResult(status: number, body: unknown): SmsResult {
 @Injectable()
 export class MobishastraMarketingTransport implements OnModuleDestroy {
   private agent?: Agent;
+  private agentProxyKey?: string;
   constructor(
     private readonly config: SmsMarketingConfig,
     private readonly http: HttpService,
@@ -111,7 +112,9 @@ export class MobishastraMarketingTransport implements OnModuleDestroy {
       return { accepted: false, code: 'SMS_ENCODING_UNCONFIRMED' };
     try {
       const s = this.settings();
-      if (!this.agent) {
+      const key = s.proxy ? `http://${s.proxy.host}:${s.proxy.port}` : '';
+      if (!this.agent || key !== this.agentProxyKey) {
+        this.agent?.destroy();
         const options: AgentOptions & { proxyEnv: Record<string, string> } = {
           keepAlive: true,
           maxSockets: 2,
@@ -121,11 +124,11 @@ export class MobishastraMarketingTransport implements OnModuleDestroy {
           rejectUnauthorized: true,
           // Empty proxyEnv also prevents ambient HTTP(S)_PROXY from selecting
           // an unapproved third-party proxy for the explicitly direct local mode.
-          proxyEnv: s.proxy
-            ? { https_proxy: `http://${s.proxy.host}:${s.proxy.port}` }
-            : {},
+          proxyEnv: key ? { https_proxy: key } : {},
+          lookup: s.proxy ? rejectDirectSmsLookup : undefined,
         };
         this.agent = new Agent(options);
+        this.agentProxyKey = key;
       }
       const response = await context.with(
         suppressTracing(context.active()),
@@ -143,7 +146,8 @@ export class MobishastraMarketingTransport implements OnModuleDestroy {
                 ShowError: 'C',
               },
               adapter: 'http',
-              proxy: false,
+              // Preserve native CONNECT. Axios forces a direct agent for false.
+              proxy: s.proxy ? undefined : false,
               httpsAgent: this.agent,
               signal: AbortSignal.timeout(10000),
               timeout: 10000,

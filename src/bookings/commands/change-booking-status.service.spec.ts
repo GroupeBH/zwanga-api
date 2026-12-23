@@ -310,6 +310,7 @@ describe('booking decision facade post-commit effects', () => {
         refundPointsPaymentIfNeeded: jest.fn(),
         settlePaymentAfterArrival: jest.fn(),
         invalidateBookingCaches: jest.fn(),
+        cacheService: { del: jest.fn() },
       });
       const work = service.updateStatus('booking', 'driver', { status });
       await Promise.resolve();
@@ -330,6 +331,7 @@ describe('booking decision facade post-commit effects', () => {
         status === BookingStatus.COMPLETED ? 1 : 0,
       );
       expect(service.invalidateBookingCaches).toHaveBeenCalledWith(booking);
+      expect(service.cacheService.del).toHaveBeenCalledTimes(status === BookingStatus.ACCEPTED ? 1 : 0);
       for (const method of [
         'refundPointsPaymentIfNeeded',
         'settlePaymentAfterArrival',

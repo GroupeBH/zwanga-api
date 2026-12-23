@@ -51,6 +51,7 @@ describe('booking price proposals', () => {
     }) };
     const orm: any = { findOne: async () => booking, manager: { transaction: async work => work(manager) } };
     const service: any = Object.assign(Object.create(BookingsService.prototype), {
+      cacheService: { del: jest.fn() },
       decisions: new ChangeBookingStatusService(new TypeOrmBookingDecisionRepository(orm), { get: () => undefined } as any),
       invalidateBookingCaches: jest.fn(), refundPointsPaymentIfNeeded: jest.fn(),
       logger: { log() {}, warn() {} },
@@ -66,6 +67,7 @@ describe('booking price proposals', () => {
     await f.service.acceptBooking('booking', 'driver', 2500);
     expect(f.trip.availableSeats).toBe(2);
     expect(f.insert.execute).toHaveBeenCalledTimes(1);
+    expect(f.service.cacheService.del).toHaveBeenCalled();
   });
   it.each(['screen', 'status', 'native', 'wrong-price'])('rejects unacknowledged acceptance through %s', async source => {
     const f = fixture();

@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
-import { Booking } from '../../bookings/entities/booking.entity';
+import { Booking, BookingStatus } from '../../bookings/entities/booking.entity';
+import { releaseDropoffSeats } from '../../bookings/release-dropoff-seats';
 import { Trip } from '../../trips/entities/trip.entity';
 import { User } from '../../users/entities/user.entity';
 import { KycStatus } from '../../users/entities/kyc-document.entity';
@@ -100,6 +101,10 @@ export class TypeOrmRideDeclarationRepository extends RideDeclarationRepository 
               'UPDATE bookings SET "arrivalPrompt"=$2::jsonb WHERE id=$1',
               [booking.id, JSON.stringify(acceptedPrompt)],
             );
+          }
+          if (stage === 'dropoff' && booking.status === BookingStatus.ACCEPTED &&
+              patch.status === BookingStatus.COMPLETED && patch.droppedOff) {
+            await releaseDropoffSeats(manager, trip, booking.numberOfSeats);
           }
         },
       });

@@ -51,7 +51,7 @@ export class AutomaticDropoffService {
   ): Promise<AutomaticRideProgressEvent | null> {
     if (
       !this.canEvaluateAutomaticProgress(booking) ||
-      !this.hasBookingBeenPickedUpForRideProgress(booking) ||
+      !booking.pickedUp || booking.isGuestRide ||
       booking.droppedOff
     ) {
       return null;
@@ -84,12 +84,12 @@ export class AutomaticDropoffService {
         booking.pickedUpConfirmedAt ??
         booking.trip.startedAt,
     );
-    if (
-      passage ||
-      (driverDistanceToDestination !== null &&
-        driverDistanceToDestination <=
-          this.AUTO_DROPOFF_DIRECT_CONFIRM_THRESHOLD_METERS)
-    ) {
+    const near = driverDistanceToDestination !== null &&
+      driverDistanceToDestination <= this.AUTO_DROPOFF_DIRECT_CONFIRM_THRESHOLD_METERS;
+    // At an intermediate stop both phones may pass a nearby road together.
+    // Wait for a stop, or let the independent passenger separation rule below decide.
+    if ((passage || near) && (!this.isIntermediate(booking) ||
+        this.observedStop(destinationHistory, dropoffPoint, booking.pickedUpAt, now))) {
       const completed = await this.completeAutomaticDropoff(
         booking,
         now,
@@ -154,6 +154,40 @@ export class AutomaticDropoffService {
     );
   }
 
+  private isIntermediate(booking: Booking): boolean {
+    const gap = this.calculatePointDistanceMeters(this.getDropoffPoint(booking), booking.trip.arrivalPoint);
+    return gap === null || gap > this.AUTO_DROPOFF_PASSENGER_STAY_THRESHOLD_METERS;
+  }
+
+  private observedStop(
+    history: LocationHistorySnapshot | null, destination: Point, boarded: Date | null, now: Date,
+  ): boolean {
+    const samples = history?.samples?.length ? history.samples : [history?.previous, history?.current];
+    let last: TrackedLocationPoint | undefined;
+    for (const sample of samples) {
+      if (!sample) continue;
+      const at = Date.parse(sample.recordedAt);
+      const distance = this.calculatePointDistanceMeters(this.buildPointFromTrackedLocation(sample), destination);
+      if (!Number.isFinite(at) || at > now.getTime() + 5000 || now.getTime() - at > 30000 ||
+          (boarded && at < new Date(boarded).getTime()) || distance === null || distance > 25 ||
+          sample.accuracyMeters == null || sample.accuracyMeters < 0 || sample.accuracyMeters > 35 ||
+          (sample.speedMetersPerSecond ?? 0) > 2) {
+        last = undefined;
+        continue;
+      }
+      if (last) {
+        const elapsed = at - Date.parse(last.recordedAt);
+        const moved = this.calculatePointDistanceMeters(
+          this.buildPointFromTrackedLocation(last), this.buildPointFromTrackedLocation(sample),
+        );
+        if (elapsed >= 3000 && elapsed <= 20000 && moved !== null && moved <= 10) return true;
+        if (elapsed >= 0 && elapsed < 3000) continue;
+      }
+      last = sample;
+    }
+    return false;
+  }
+
   private async observeAssistedArrival(
     booking: Booking,
     history: LocationHistorySnapshot | null,
@@ -178,17 +212,22 @@ export class AutomaticDropoffService {
     const passengerDistance = this.calculatePointDistanceMeters(
       booking.passengerCurrentLocation, this.getDropoffPoint(booking),
     );
-    if (!this.hasFreshGpsPair(booking, now) || passengerDistance === null ||
+    if (!booking.pickedUp || booking.isGuestRide || booking.droppedOff ||
+        !this.canEvaluateAutomaticProgress(booking) ||
+        !this.hasFreshGpsPair(booking, now) || passengerDistance === null ||
         passengerDistance > this.AUTO_DROPOFF_PASSENGER_STAY_THRESHOLD_METERS) {
       return null;
     }
+    // Individual stops have already been evaluated for a halt or separation.
+    // Trip-wide completion must never bypass that check on a recent drive-by.
+    if (detectionMethod === 'automatic_trip_destination' && this.isIntermediate(booking)) return null;
     const pickedUpAt = booking.pickedUpAt ?? now;
     const passengerDestinationApproachNotifiedAt =
       booking.passengerDestinationApproachNotifiedAt ?? now;
     const droppedOffAt = booking.droppedOffAt ?? now;
     const dropoffDetectionMethod =
       booking.dropoffDetectionMethod ?? detectionMethod;
-    const updated = await this.repository.confirmDropoff(booking.id, {
+    const updated = await this.repository.confirmDropoff(booking, {
       pickedUp: true,
       pickedUpAt,
       passengerDestinationApproachNotifiedAt,
@@ -422,15 +461,6 @@ export class AutomaticDropoffService {
     return (
       booking.status === BookingStatus.ACCEPTED &&
       booking.trip?.status === TripStatus.ACTIVE
-    );
-  }
-
-  private hasBookingBeenPickedUpForRideProgress(booking: Booking): boolean {
-    return Boolean(
-      booking.pickedUp ||
-      booking.pickedUpConfirmedByPassenger ||
-      booking.pickedUpAt ||
-      booking.pickedUpConfirmedAt,
     );
   }
 

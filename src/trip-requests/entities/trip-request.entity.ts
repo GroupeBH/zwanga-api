@@ -57,6 +57,10 @@ export class TripRequest {
   @Column({ type: 'timestamptz', nullable: true })
   dispatchCheckedAt: Date | null;
 
+  // Internal edit boundary. Routine status changes and delivery receipts must not renew alerts.
+  @Column({ type: 'timestamptz', nullable: true, select: false })
+  dispatchRenewedAt?: Date | null;
+
   @Column({ default: false })
   immediateDispatch: boolean;
 

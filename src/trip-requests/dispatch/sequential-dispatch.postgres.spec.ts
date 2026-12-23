@@ -1,3 +1,5 @@
+import { RequestDispatchRenewal1780000180000 } from '../../database/migrations/1780000180000-RequestDispatchRenewal';
+import { prepareNearbyRequestRinging } from '../../notifications/nearby-request-cooldown';
 import { DriverApproachDispatch1780000153000 } from '../../database/migrations/1780000153000-DriverApproachDispatch';
 import { sequentialMobileFlow } from '../../../test/sequential-mobile-flow';
 import { bookingCreationFixture } from '../../../test/booking-creation-fixture';
@@ -53,6 +55,7 @@ import { KycDocument, KycStatus } from '../../users/entities/kyc-document.entity
 import { Vehicle, VehicleType } from '../../vehicles/entities/vehicle.entity';
 import { TripRequest, TripRequestStatus } from '../entities/trip-request.entity';
 import { TripRequestsService } from '../trip-requests.service';
+import { homeRequestCandidates } from '../home-request-ids';
 import { Trip } from '../../trips/entities/trip.entity';
 import { saveRequestTrip } from '../../trips/save-request-trip';
 import { Notification } from '../../notifications/entities/notification.entity';
@@ -104,7 +107,7 @@ const redisPort = Number(process.env.DISPATCH_TEST_REDIS_PORT);
     await db.initialize(); await db.query('CREATE EXTENSION IF NOT EXISTS postgis'); await db.synchronize();
     await db.query('ALTER TABLE trip_requests DROP COLUMN "immediateDispatch", DROP COLUMN "sequentialDispatch"');
     await db.query('ALTER TABLE trip_requests DROP COLUMN "targetDriverPriorityUntil"');
-    await db.query('ALTER TABLE trip_requests DROP COLUMN "vehicleTypes"');
+    await db.query('ALTER TABLE trip_requests DROP COLUMN "vehicleTypes", DROP COLUMN "dispatchRenewedAt"');
     const runner = db.createQueryRunner();
     try {
       for (const migration of [new AddDriverDispatch1780000048000(), new BroadcastDriverRequests1780000074000(),
@@ -131,6 +134,7 @@ const redisPort = Number(process.env.DISPATCH_TEST_REDIS_PORT);
     await db.transaction(manager => new ReceiptResponseWindow1780000110000().up(manager.queryRunner!));
     await db.transaction(manager => new FourDriverDispatchWaves1780000123000().up(manager.queryRunner!));
     await db.transaction(manager => new DriverApproachDispatch1780000153000().up(manager.queryRunner!));
+    await db.transaction(manager => new RequestDispatchRenewal1780000180000().up(manager.queryRunner!));
     redis = createClient({ socket: { host: '127.0.0.1', port: redisPort, connectTimeout: 3000, reconnectStrategy: false },
       password: process.env.DISPATCH_TEST_REDIS_PASSWORD });
     redis.on('error', () => undefined); await redis.connect();
@@ -190,6 +194,91 @@ const redisPort = Number(process.env.DISPATCH_TEST_REDIS_PORT);
   };
   const offers = (id: string) => db.query('SELECT * FROM trip_request_dispatch_offers WHERE "requestId" = $1 ORDER BY "createdAt", id', [id]);
   const notices = (id: string) => db.getRepository(Notification).createQueryBuilder('n').where("n.data ->> 'tripRequestId' = :id", { id }).getMany();
+
+  const editing = (): TripRequestsService => Object.assign(Object.create(TripRequestsService.prototype), {
+    tripRequestRepository: db.getRepository(TripRequest), driverDispatch: dispatch,
+    logger: { log: jest.fn(), warn: jest.fn() }, ensurePassengerKycForExtraSeatsById: jest.fn(), findOne: jest.fn(),
+  });
+  const futureWindow = () => ({
+    departureDateMin: new Date(Date.now() + 120000).toISOString(),
+    departureDateMax: new Date(Date.now() + 2700000).toISOString(),
+  });
+
+  it('edited request renews elapsed unanswered invitations once, retaining refusals and cancelling live invitations', async () => {
+    config.set('DRIVER_DISPATCH_WAVE_SIZE', '4');
+    const missed = await driver(), refused = await driver(15.311), active = await driver(15.312);
+    const r = await request();
+    expect(await relay.advance(r.id)).toBe(true);
+    const previous = await notices(r.id);
+    expect(previous).toHaveLength(3);
+    const original = previous.find(n => n.userId === missed.id)!;
+    expect(await prepareNearbyRequestRinging(db.manager, original)).toBe(true);
+    await db.transaction(tx => recordRequestRefusal(tx, refused.id, r.id, previous.find(n => n.userId === refused.id)!.data!.offerId));
+    await db.query(`UPDATE trip_request_dispatch_offers SET "expiresAt"=now()-interval '1 second'
+      WHERE "requestId"=$1 AND "driverId"=$2`, [r.id, missed.id]);
+    await editing().update(r.passengerId, r.id, futureWindow());
+    const all = await notices(r.id);
+    expect(all.filter(n => n.isActive)).toHaveLength(1);
+    const current = all.find(n => n.isActive)!;
+    expect(current.userId).toBe(missed.id);
+    expect(current.data!.requestReissued).toBe(true);
+    expect(current.data!.offerId).not.toBe(original.data!.offerId);
+    const home = (id: string) => homeRequestCandidates(db.getRepository(TripRequest), id);
+    expect(await home(missed.id)).toMatchObject([{ id: r.id, renewed: true, invitationId: current.data!.offerId, expiresAt: expect.any(Date) }]);
+    expect(await home(active.id)).toMatchObject([{ id: r.id, renewed: true, invitationId: null }]);
+    expect(await home(refused.id)).toEqual([]);
+    expect((await offers(r.id)).find(o => o.driverId === active.id).status).toBe('cancelled');
+    expect(await prepareNearbyRequestRinging(db.manager, current)).toBe(true);
+    expect(await prepareNearbyRequestRinging(db.manager, current)).toBe(true);
+    expect(await prepareNearbyRequestRinging(db.manager, original)).toBe(false);
+    await db.query(`UPDATE trip_request_dispatch_offers SET "expiresAt"=now()-interval '1 second'
+      WHERE "requestId"=$1 AND status='pending'`, [r.id]);
+    await relay.advance(r.id);
+    await editing().update(r.passengerId, r.id, { description: 'Updated instructions' });
+    expect(await notices(r.id)).toHaveLength(4);
+  });
+
+  it('edited request wakes a newly compatible car and drops stale motorcycle candidates', async () => {
+    const d = await driver(), r = await request(true);
+    await db.query(`UPDATE trip_requests SET "vehicleType"='motorcycle_2_wheels' WHERE id=$1`, [r.id]);
+    await relay.advance(r.id);
+    expect(await notices(r.id)).toHaveLength(0);
+    await editing().update(r.passengerId, r.id, { vehicleType: VehicleType.CAR, vehicleTypes: [VehicleType.CAR] });
+    expect(await notices(r.id)).toMatchObject([{ userId: d.id, data: { type: 'driver_dispatch_offer', requestReissued: true } }]);
+  });
+
+  it('edited request respects passenger exclusions and answered invitations even on a Redis outage', async () => {
+    config.set('DRIVER_DISPATCH_WAVE_SIZE', '4');
+    const excluded = await driver(), replied = await driver(15.311), missed = await driver(15.312);
+    const r = await request();
+    expect(await relay.advance(r.id)).toBe(true);
+    await db.query(`UPDATE trip_request_dispatch_offers SET status='expired',"expiresAt"=now()-interval '1 second'
+      WHERE "requestId"=$1`, [r.id]);
+    await db.query('INSERT INTO trip_request_driver_refusals ("driverId","requestId",reason) VALUES ($1,$2,$3)',
+      [excluded.id, r.id, 'Changement de conducteur']);
+    await db.getRepository(DriverOffer).save({ tripRequestId: r.id, driverId: replied.id,
+      proposedDepartureDate: r.departureDateMin, pricePerSeat: 1000, availableSeats: 1, status: DriverOfferStatus.REJECTED });
+    jest.spyOn(queue, 'claim').mockRejectedValue(new Error('queue offline'));
+    await editing().update(r.passengerId, r.id, futureWindow());
+    expect((await notices(r.id)).filter(n => n.isActive)).toMatchObject([{ userId: missed.id }]);
+  });
+
+  it('edited request moves the pickup into range of a different driver', async () => {
+    const d = await driver(15.42), r = await request();
+    await relay.advance(r.id);
+    expect(await notices(r.id)).toHaveLength(0);
+    await editing().update(r.passengerId, r.id, { departureCoordinates: [15.42, -4.3] });
+    expect(await notices(r.id)).toMatchObject([{ userId: d.id, data: { type: 'trip_request_nearby', requestReissued: true } }]);
+  });
+
+  it('edited request reopens an expired legacy search and invites a nearby driver', async () => {
+    const d = await driver(), r = await request(true);
+    await db.query(`UPDATE trip_requests SET status='expired',"sequentialDispatch"=false,
+      "departureDateMin"=now()-interval '2 hours',"departureDateMax"=now()-interval '1 hour' WHERE id=$1`, [r.id]);
+    await editing().update(r.passengerId, r.id, futureWindow());
+    expect(await notices(r.id)).toMatchObject([{ userId: d.id, data: { type: 'trip_request_nearby', requestReissued: true } }]);
+  });
+
   it('batch release skips a locked request and never erases a newer fallback lease', async () => {
     const rows = [await request(), await request(), await request()];
     const lease = randomUUID(), newer = randomUUID();

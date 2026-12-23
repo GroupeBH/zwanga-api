@@ -15,28 +15,34 @@ type SearchMapResult = {
   vehicles: { id: string; latitude: number; longitude: number; vehicleType: string; positionUpdatedAt: string }[];
 };
 
-/** Owner-only last-known positions. Marker IDs are scoped to this request, not user IDs. */
+// Use the existing discovery grid for every client before assignment.
+// The precise fix stays in PostGIS for matching and distance calculations.
+const discoveryCoordinate = (value: number) => Math.round(value * 200) / 200;
+
+/** Owner-only approximate positions. Marker IDs are scoped to this request. */
 export async function requestSearchMap(manager: EntityManager, passengerId: string, requestId: string): Promise<SearchMapResult> {
-  const request = await manager.getRepository(TripRequest).findOne({ where: { id: requestId, passengerId } });
+  const request = await manager.getRepository(TripRequest).findOne({
+    where: { id: requestId, passengerId },
+    select: { id: true, status: true, selectedDriverId: true, tripId: true, departureDateMax: true, departurePoint: true },
+  });
   if (!request) throw new NotFoundException('Commande introuvable.');
   const base = { requestId, radiusKm: NEARBY_DRIVER_RADIUS_METERS / 1000, generatedAt: new Date().toISOString() };
   const searching = ['pending', 'offers_received'].includes(request.status) && !request.selectedDriverId && !request.tripId &&
     new Date(request.departureDateMax).getTime() > Date.now();
   if (!searching || !request.departurePoint) return { ...base, searching, groups: [], vehicles: [], total: 0, truncated: false };
-  // The shared location policy honors explicit opt-outs and durable last-known positions.
+  // Do not display a historical location as a live car on the passenger map.
   // ST_DWithin retains the geography index; cap native markers without merging vehicles.
   const rows = await requestMapCandidates(manager, passengerId, requestId);
   const vehicles = rows.slice(0, 500).map(row => ({
     id: requestMapMarkerId(requestId, row.markerSeed),
-    latitude: Number(row.latitude), longitude: Number(row.longitude), vehicleType: row.vehicleType,
+    latitude: discoveryCoordinate(row.latitude), longitude: discoveryCoordinate(row.longitude), vehicleType: row.vehicleType,
     positionUpdatedAt: new Date(row.positionUpdatedAt).toISOString(),
   }));
   // Keep the previous contract for old clients, with its original recent-only rule.
   const groups = new Map<string, { id: string; latitude: number; longitude: number; count: number }>();
   for (const vehicle of vehicles) {
     if (Date.parse(base.generatedAt) - Date.parse(vehicle.positionUpdatedAt) > 600000) continue;
-    const latitude = Number((Math.round(vehicle.latitude / 0.005) * 0.005).toFixed(3));
-    const longitude = Number((Math.round(vehicle.longitude / 0.005) * 0.005).toFixed(3));
+    const { latitude, longitude } = vehicle;
     const id = `${latitude}:${longitude}`, group = groups.get(id) ?? { id, latitude, longitude, count: 0 };
     group.count++;
     groups.set(id, group);
@@ -48,7 +54,9 @@ export const requestMapMarkerId = (requestId: string, vehicleId: string) => crea
 
 /** Resolve only a deliberately selected marker with the map's owner/eligibility filters. */
 export async function requestMapDriver(manager: EntityManager, passengerId: string, requestId: string, markerId: string) {
-  const request = await manager.getRepository(TripRequest).findOne({ where: { id: requestId, passengerId } });
+  const request = await manager.getRepository(TripRequest).findOne({
+    where: { id: requestId, passengerId }, select: { id: true },
+  });
   if (!request || !/^[a-f0-9]{64}$/.test(markerId)) throw new NotFoundException('Conducteur introuvable.');
   const rows = await requestMapCandidates(manager, passengerId, requestId);
   const row = rows.slice(0, 500).find(candidate => requestMapMarkerId(requestId, candidate.markerSeed) === markerId);
@@ -70,11 +78,12 @@ export function requestMapCandidates(manager: EntityManager, passengerId: string
       AND (CASE WHEN v.id = p."vehicleId" THEN p.seats WHEN v.type = 'motorcycle_2_wheels' THEN 2
         WHEN v.type = 'motorcycle_3_wheels' THEN 3 ELSE 4 END) >= r."numberOfSeats"
       ORDER BY (v.id = p."vehicleId") DESC, v."updatedAt" DESC, v.id LIMIT 1) v ON true
-    WHERE r.status IN ('pending','offers_received') AND r."selectedDriverId" IS NULL AND r."tripId" IS NULL
+    WHERE r."deletedAt" IS NULL AND r.status IN ('pending','offers_received') AND r."selectedDriverId" IS NULL AND r."tripId" IS NULL
       AND r."departureDateMax" > now()
       AND p."driverId" <> r."passengerId" AND ${USABLE_DRIVER_LOCATION_SQL} AND ${ELIGIBLE_DRIVER_ACCOUNT_SQL}
       AND NOT ${driverRequestConflictSql('p."driverId"', 'r.id')}
-      AND p."updatedAt" <= now() + interval '1 minute'
+      AND p."updatedAt" <= now() + interval '5 seconds'
+      AND ($4::boolean OR p."updatedAt" > now() - interval '60 seconds')
       AND ($4::boolean OR r."targetDriverId" IS NULL OR p."driverId" = r."targetDriverId")
       AND (NOT $4::boolean OR (${PRESENCE_ALERT_LOCATION_SQL}))
       AND ${requestNotRefusedSql('r.id', 'p."driverId"')}

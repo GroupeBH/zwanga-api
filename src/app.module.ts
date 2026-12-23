@@ -27,6 +27,7 @@ import { UsersModule } from './users/users.module';
 import { VehiclesModule } from './vehicles/vehicles.module';
 import { TripsModule } from './trips/trips.module';
 import { BookingsModule } from './bookings/bookings.module';
+import { GuestRidesModule } from './guest-rides/guest-rides.module';
 import { ChatModule } from './chat/chat.module';
 import { RatingsModule } from './ratings/ratings.module';
 import { PaymentsModule } from './payments/payments.module';
@@ -102,6 +103,7 @@ import { AssetCreditModule } from './asset-credit/asset-credit.module';
     VehiclesModule,
     TripsModule,
     BookingsModule,
+    GuestRidesModule,
     ChatModule,
     RatingsModule,
     PaymentsModule,

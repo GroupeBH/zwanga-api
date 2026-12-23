@@ -48,12 +48,7 @@ describe('Editing and reopening requests', () => {
       update: jest.fn(),
     };
     const trips = { exists: jest.fn().mockResolvedValue(false) };
-    const qb = {
-      update: jest.fn().mockReturnThis(),
-      set: jest.fn().mockReturnThis(),
-      where: jest.fn().mockReturnThis(),
-      execute: jest.fn(),
-    };
+    const query = jest.fn().mockResolvedValue([]);
     const repository = {
       findOne: jest.fn(async () => ({ ...request })),
       manager: {
@@ -65,12 +60,12 @@ describe('Editing and reopening requests', () => {
                 : entity === DriverOffer
                   ? offers
                   : trips,
-            createQueryBuilder: () => qb,
+            query,
           }),
         ),
       },
     };
-    const tick = jest.fn().mockResolvedValue(undefined);
+    const notifyScheduledRequest = jest.fn().mockResolvedValue(true);
     const service = new TripRequestsService(
       repository as any,
       {} as any,
@@ -85,12 +80,12 @@ describe('Editing and reopening requests', () => {
       {} as any,
       {} as any,
     );
-    Object.assign(service, { driverDispatch: { tick } });
+    Object.assign(service, { driverDispatch: { enabled: true, notifyScheduledRequest } });
     jest
       .spyOn(service as any, 'ensurePassengerKycForExtraSeatsById')
       .mockResolvedValue(undefined);
     jest.spyOn(service, 'findOne').mockResolvedValue({ id: request.id } as any);
-    return { service, request, repository, locked, offers, trips, qb, tick };
+    return { service, request, repository, locked, offers, trips, query, notifyScheduledRequest };
   }
 
   it('allows the owner and admin delegate to edit an immediate request, invalidating pending offers only', async () => {
@@ -117,13 +112,15 @@ describe('Editing and reopening requests', () => {
       id: 'request',
       description: 'Nouveau repère',
       status: TripRequestStatus.PENDING,
+      dispatchCheckedAt: null,
+      sequentialDispatch: true,
     });
     expect(ctx.offers.update).toHaveBeenCalledWith(
       { tripRequestId: 'request', status: DriverOfferStatus.PENDING },
       { status: DriverOfferStatus.REJECTED, rejectedAt: now },
     );
-    expect(ctx.qb.set).toHaveBeenCalledWith({ status: 'cancelled' });
-    expect(ctx.tick).toHaveBeenCalledTimes(1);
+    expect(ctx.query).toHaveBeenCalledWith(expect.stringContaining('UPDATE trip_request_dispatch_offers'), ['request', true]);
+    expect(ctx.notifyScheduledRequest).toHaveBeenCalledWith('request', true, true);
   });
 
   it.each([TripRequestStatus.EXPIRED, TripRequestStatus.PENDING])(
@@ -143,8 +140,11 @@ describe('Editing and reopening requests', () => {
         status: TripRequestStatus.PENDING,
         immediateDispatch: false,
         expirationNotificationSent: false,
+        dispatchCheckedAt: null,
+        sequentialDispatch: true,
+        dispatchRenewedAt: expect.any(Function),
       });
-      expect(ctx.tick).not.toHaveBeenCalled();
+      expect(ctx.notifyScheduledRequest).toHaveBeenCalledWith('request', false, true);
     },
   );
 
@@ -216,6 +216,8 @@ describe('Editing and reopening requests', () => {
       id: 'request',
       description: 'Updated',
       status: TripRequestStatus.PENDING,
+      dispatchCheckedAt: null,
+      sequentialDispatch: true,
     });
   });
 
@@ -223,6 +225,7 @@ describe('Editing and reopening requests', () => {
     const ctx = build();
     await ctx.service.update('passenger', 'request', { numberOfSeats: 1 });
     expect(ctx.repository.manager.transaction).not.toHaveBeenCalled();
+    expect(ctx.notifyScheduledRequest).not.toHaveBeenCalled();
   });
 
   it('rejects another user before any write', async () => {

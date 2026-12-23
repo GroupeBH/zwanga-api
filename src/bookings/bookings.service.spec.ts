@@ -274,6 +274,7 @@ describe('BookingsService trip payments', () => {
       query: jest.fn().mockResolvedValue([]),
     };
     tripRepository.manager = dataSource;
+    bookingRepository.manager = dataSource;
     const boardingRepository = new TypeOrmAutomaticBoardingRepository(bookingRepository as any, userRepository as any);
     const boarding = new AutomaticBoardingService(boardingRepository, locationHistoryService as any, configService as any);
     const rideNotifications = new RideProgressNotificationsService(
@@ -1676,12 +1677,14 @@ describe('BookingsService trip payments', () => {
       },
     });
 
+    tripRepository.findOne.mockResolvedValue({ ...booking.trip, status: TripStatus.ACTIVE, availableSeats: 0 });
     const result = await service.confirmDropoffByPassenger(
       'booking-1',
       'passenger-1',
       { paymentMode: TripPaymentMode.CASH },
     );
 
+    expect(tripRepository.update).toHaveBeenCalledWith('trip-1', { availableSeats: 2 });
     expect(result.droppedOffConfirmedByPassenger).toBe(true);
     expect(result.droppedOff).toBe(true);
     expect(result.status).toBe(BookingStatus.COMPLETED);
@@ -1773,6 +1776,7 @@ describe('BookingsService trip payments', () => {
       separationStartedAt: null,
       confirmedAt: null,
     });
+    tripRepository.findOne.mockResolvedValue({ ...autoBooking.trip, availableSeats: 2 });
     bookingRepository.find.mockResolvedValue([autoBooking]);
 
     const result = await service.evaluateAutomaticRideProgressForTrip('trip-1');
@@ -1908,6 +1912,7 @@ describe('BookingsService trip payments', () => {
       .mockResolvedValueOnce({ affected: 1 })
       .mockResolvedValueOnce({ affected: 0 });
 
+    tripRepository.findOne.mockResolvedValue(autoBooking.trip);
     const firstEvent = await (service as any).tryConfirmAutomaticPickup(
       autoBooking,
     );
@@ -2033,6 +2038,7 @@ describe('BookingsService trip payments', () => {
       confirmedAt: null,
       origin: 'in_trip_recovery',
     });
+    tripRepository.findOne.mockResolvedValue({ ...noShowBooking.trip, availableSeats: 2 });
     bookingRepository.find.mockResolvedValue([noShowBooking]);
 
     const result = await service.evaluateAutomaticRideProgressForTrip('trip-1');
@@ -2179,6 +2185,7 @@ describe('BookingsService trip payments', () => {
         departurePoint: { type: 'Point', coordinates: pickup },
       },
     };
+    tripRepository.findOne.mockResolvedValue(autoBooking.trip);
     bookingRepository.find.mockResolvedValue([autoBooking]);
 
     const emittedEvents: Array<{ type: string }> = [];
@@ -2579,6 +2586,7 @@ describe('BookingsService trip payments', () => {
       history.previous.recordedAt = new Date(now.getTime() - 8000).toISOString();
       locationHistoryService.getDriverLocationHistory.mockResolvedValue(history);
     }
+    tripRepository.findOne.mockResolvedValue({ ...autoBooking.trip, availableSeats: 0 });
     bookingRepository.find.mockResolvedValue([autoBooking]);
 
     const result = await service.evaluateAutomaticRideProgressForTrip('trip-1');
@@ -2664,6 +2672,7 @@ describe('BookingsService trip payments', () => {
     locationHistoryService.getPassengerLocationHistory.mockResolvedValue(
       buildLocationHistory([15.31, -4.31], [15.31, -4.31], now),
     );
+    tripRepository.findOne.mockResolvedValue({ ...autoBooking.trip, availableSeats: 0 });
     bookingRepository.find.mockResolvedValue([autoBooking]);
 
     const result = await service.evaluateAutomaticRideProgressForTrip('trip-1');
@@ -2929,8 +2938,9 @@ describe('BookingsService trip payments', () => {
     const current = { ...booking, pickedUp: true, droppedOff: false,
       passengerDestinationPoint: arrival, passengerCurrentLocation: arrival,
       passengerLastLocationUpdateAt: new Date(),
-      trip: { ...booking.trip, currentLocation: arrival, lastLocationUpdateAt: new Date() },
+      trip: { ...booking.trip, status: TripStatus.ACTIVE, arrivalPoint: arrival, currentLocation: arrival, lastLocationUpdateAt: new Date() },
     } as Booking;
+    tripRepository.findOne.mockResolvedValue({ ...current.trip, status: TripStatus.ACTIVE, availableSeats: 0 });
     const settled = { ...current, status: BookingStatus.COMPLETED, droppedOff: true };
     bookingRepository.update.mockImplementation(async () => {
       order.push('write');

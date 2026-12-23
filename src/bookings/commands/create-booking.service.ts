@@ -11,7 +11,7 @@ import {
   BookingPaymentStatus,
 } from '../entities/booking.entity';
 import { Trip, TripStatus } from '../../trips/entities/trip.entity';
-import { assertGuestIdentity, guestRecord } from '../../trip-requests/guest-passenger';
+import { assertGuestIdentity, newGuestRecord } from '../../trip-requests/guest-passenger';
 import type { CreateBookingDto } from '../dto/booking.dto';
 import { BookingCreationRepository } from '../repositories/booking-creation.repository';
 import { BookingCreationLocationService } from '../booking-creation-location.service';
@@ -51,7 +51,7 @@ export class CreateBookingService {
       `Creating booking for passenger ${passengerId} on trip ${createBookingDto.tripId} (${createBookingDto.numberOfSeats} seats)`,
     );
 
-    const guest = guestRecord(createBookingDto.guestPassenger);
+    const guest = newGuestRecord(this.config, createBookingDto.guestPassenger);
     const isGuestRide = linkedGuest || !!guest;
     // Validate numberOfSeats input
     if (!createBookingDto.numberOfSeats || createBookingDto.numberOfSeats < 1) {

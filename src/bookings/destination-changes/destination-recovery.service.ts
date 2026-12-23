@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { DataSource } from 'typeorm';
 import { Booking, BookingStatus } from '../entities/booking.entity';
 import { BookingsService } from '../bookings.service';
+import { releaseDropoffSeats } from '../release-dropoff-seats';
 import { Trip, TripStatus } from '../../trips/entities/trip.entity';
 import { PassengerTripInterruptionRequest, TripInterruptionReason, TripInterruptionStatus } from '../../trips/entities/trip-interruption.entity';
 import { enqueueTransactionalNotification } from '../../notifications/transactional-notification';
@@ -97,6 +98,7 @@ export class DestinationRecoveryService {
         booking.passengerCurrentLocation = interruption.requestedLocation;
         booking.passengerLastLocationUpdateAt = new Date(dto.observedAt);
         await manager.save(Booking, booking);
+        await releaseDropoffSeats(manager, trip, booking.numberOfSeats);
         interruption.status = TripInterruptionStatus.COMPLETED;
         interruption.completedAt = now;
         interruption.confirmedAt = null;

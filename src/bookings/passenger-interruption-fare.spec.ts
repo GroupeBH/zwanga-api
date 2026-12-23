@@ -14,7 +14,7 @@ function fixture(original = 10000, passenger = original, travelled = 5000) {
     grossPaymentAmount: original, paymentAmount: passenger, paymentCurrency: 'CDF',
     paymentMode: TripPaymentMode.CASH, paymentStatus: BookingPaymentStatus.NOT_REQUIRED,
     passengerOriginPoint: origin, passengerDestinationPoint: destination,
-    trip: { driverId: 'driver', status: TripStatus.ACTIVE, departurePoint: origin, arrivalPoint: destination,
+    trip: { id: 'trip', totalSeats: 4, availableSeats: 1, driverId: 'driver', status: TripStatus.ACTIVE, departurePoint: origin, arrivalPoint: destination,
       currentLocation: location, lastLocationUpdateAt: new Date(), pricePerSeat: 99999 } };
   service.bookingRepository = { findOne: jest.fn(async () => booking), save: jest.fn(async value => value) };
   service.calculateRouteDistanceMeters = jest.fn(async (_from, to) => to === destination ? 25000 : travelled);
@@ -23,24 +23,32 @@ function fixture(original = 10000, passenger = original, travelled = 5000) {
   service.settlePaymentAfterArrival = jest.fn(async value => value);
   service.touchTripInteraction = jest.fn();
   service.invalidateBookingCaches = jest.fn();
+  service.cacheService = { del: jest.fn() };
   const request = { id: 'request', requestedLocation: origin, status: 'pending' };
   service.passengerTripInterruptionRepository = {
     findOne: jest.fn(async () => request.status === 'pending' ? request : null),
   };
   service.notifyPassengerAboutPassengerInterruptionDecision = jest.fn();
   service.findOne = jest.fn(async () => booking);
-  service.dataSource = { transaction: async work => work({ query: jest.fn(),
+  const update = jest.fn();
+  const sum = jest.fn().mockResolvedValue(1); // One other passenger remains.
+  service.dataSource = { transaction: async work => work({ query: jest.fn(), update, sum,
     findOne: async entity => entity === Booking ? booking : entity === Trip ? booking.trip : request,
     save: async (_entity, value) => value }) };
-  return { service, booking };
+  return { service, booking, sum, update };
 }
 
 describe('passenger emergency dropoff pricing', () => {
   it.each([TripPaymentMode.CASH, TripPaymentMode.ELECTRONIC, TripPaymentMode.POINTS])('driver confirmation returns the reduced fare and preserves the chosen %s payment', async mode => {
-    const { service, booking } = fixture();
+    const { service, booking, update, sum } = fixture();
     booking.paymentMode = mode;
     booking.paymentStatus = mode === TripPaymentMode.CASH ? BookingPaymentStatus.NOT_REQUIRED : BookingPaymentStatus.PENDING;
     const result = await service.confirmPassengerTripInterruption('booking', 'driver');
+    expect(sum).toHaveBeenCalledWith(Booking, 'numberOfSeats', { tripId: 'trip', status: BookingStatus.ACCEPTED });
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith(Trip, 'trip', { availableSeats: 3 });
+    expect(booking.trip.availableSeats).toBe(3);
+    expect(service.cacheService.del).toHaveBeenCalledTimes(1);
     expect(service.calculateRouteDistanceMeters).toHaveBeenCalledWith(origin, location, expect.any(String));
     expect(result).toMatchObject({ paymentAmount: 2000, status: BookingStatus.COMPLETED,
       interruptionFareLocked: true, plannedDistanceMeters: 25000, travelledDistanceMeters: 5000,

@@ -41,6 +41,20 @@ describe('Mobishastra single-message SMS transport (no real SMS)', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
+  it('keeps the guest URL fragment and guest-specific validity, never resubmits an uncertain SMS', async () => {
+    const { service, http } = fixture();
+    const link = 'Zwanga TEST - Suivez votre trajet et repondez aux arrets urgents ici : http://localhost:3100/invite#00000000-0000-4000-8000-000000000000';
+    await service.sendGuestText(phone, link);
+    expect(http.get.mock.calls[0][1].params).toMatchObject({ mobileno: phone, msgtext: link });
+    const text = 'Zwanga - Code de votre trajet invite : 123456. Valable 5 min. Ne le partagez pas.';
+    http.get.mockReturnValue(of({ status: 200, data: '005 - Authorization failed' }));
+    await expect(service.sendGuestText(phone, text)).rejects.toMatchObject({ status: 503 });
+    expect(http.get.mock.calls[1][1].params.msgtext).toEqual(text);
+    await expect(service.sendGuestText(phone, 'a'.repeat(161))).rejects.toMatchObject({ status: 503 });
+    expect(http.get).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(warning.mock.calls)).not.toMatch(/invite#|123456|private-password/);
+  });
+
   it('uses the single-message endpoint and PDF fields in a bounded HTTPS GET', async () => {
     const { service, http } = fixture();
     await service.sendCode(phone, '12345');
@@ -80,8 +94,11 @@ describe('Mobishastra single-message SMS transport (no real SMS)', () => {
     });
     await service.sendCode(phone, '12345');
     const [, options] = http.get.mock.calls[0];
-    expect(options.proxy).toBe(false);
+    expect(options.proxy).toBeUndefined();
     const agent = options.httpsAgent as Agent;
+    const lookup = jest.fn();
+    agent.options.lookup!('mshastra.com', {}, lookup);
+    expect(lookup).toHaveBeenCalledWith(expect.any(Error), '', 4);
     expect((agent.options as { proxyEnv?: unknown }).proxyEnv).toEqual({
       https_proxy: 'http://10.42.0.123:3128',
     });

@@ -32,6 +32,7 @@ export class SequentialDispatchService implements OnModuleDestroy {
   private sqlFallbackWorkers = 0;
   private discoveryWorkers = 0;
   private readonly activeRequests = new Set<string>();
+  private readonly editedWhileActive = new Set<string>();
   private stopped = false;
   private pumping = false;
   private moreDue = false;
@@ -83,7 +84,7 @@ export class SequentialDispatchService implements OnModuleDestroy {
       // Read-only dispatch projection, never save this as a full request. Keep
       // recovery, target-map priority and version checks; omit route/history JSON.
       select: { id: true, status: true, sequentialDispatch: true, selectedDriverId: true,
-        tripId: true, selectedAt: true, passengerId: true, immediateDispatch: true,
+        tripId: true, selectedAt: true, passengerId: true, immediateDispatch: true, dispatchRenewedAt: true,
         departurePoint: true, departureDateMin: true, departureDateMax: true,
         departureLocation: true, arrivalLocation: true, targetDriverId: true,
         targetDriverPriorityUntil: true, paymentMode: true, maxPricePerSeat: true,
@@ -92,7 +93,7 @@ export class SequentialDispatchService implements OnModuleDestroy {
   private queueVersion(request: TripRequest) {
     return createHash('sha256').update(JSON.stringify([request.departurePoint, requestVehicleTypes(request),
       request.numberOfSeats, request.targetDriverId, request.paymentMode, request.maxPricePerSeat,
-      request.departureDateMin, request.departureDateMax])).digest('hex');
+      request.departureDateMin, request.departureDateMax, request.immediateDispatch, request.dispatchRenewedAt])).digest('hex');
   }
   /** Do not repeatedly stall every request during a Redis outage. SQL keeps committed actions safe. */
   private async cache<T>(operation: () => Promise<T>, fallback: T): Promise<T> {
@@ -113,12 +114,16 @@ export class SequentialDispatchService implements OnModuleDestroy {
     return await this.cache(() => this.queue.isDue(id), true) ? this.advance(id) : false;
   }
   /** Redis caches ordering; SQL bounds the wave and commits every invitation with its outbox. */
-  async advance(id: string): Promise<boolean> {
+  async advance(id: string, afterEdit = false): Promise<boolean> {
     if (!this.enabled) { this.diagnostics.record('inactive'); return false; }
     // One budget shared by HTTP creation, expiry cron, fallback scan and hints.
     // Separate per-lane limits otherwise add up and consume the SQL pool during
     // a burst of released drivers. Coalesce same-process duplicates as well.
-    if (this.activeRequests.has(id)) { this.diagnostics.record('duplicate'); return false; }
+    if (this.activeRequests.has(id)) {
+      if (afterEdit) this.editedWhileActive.add(id);
+      this.diagnostics.record('duplicate');
+      return false;
+    }
     if (this.activeRequests.size >= 3) {
       this.diagnostics.record('local_capacity');
       await this.cache(() => this.queue.schedule(id, Date.now() + 1000), undefined);
@@ -292,6 +297,7 @@ export class SequentialDispatchService implements OnModuleDestroy {
             title: 'Nouvelle commande de trajet', body: request.departureLocation + ' → ' + request.arrivalLocation + '. Accepter ou refuser ?',
             data: { type: request.immediateDispatch && !candidate.existingTripId ? 'driver_dispatch_offer' : 'trip_request_nearby',
               ...(candidate.existingTripId ? { sharedTrip: true, existingTripId: candidate.existingTripId } : {}),
+              ...(request.dispatchRenewedAt ? { requestReissued: true } : {}),
               ringAlert: 'nearby-request-v1', tripRequestId: id, offerId, driverId, passengerId: request.passengerId,
               role: 'driver', vehicleType: request.vehicleType, vehicleTypes: JSON.stringify(requestVehicleTypes(request)), expiresAt, alertExpiresAt: expiresAt,
               ...rideSpeechData({ departure: request.departureLocation, arrival: request.arrivalLocation,
@@ -332,6 +338,9 @@ export class SequentialDispatchService implements OnModuleDestroy {
       this.diagnostics.record(reason);
       this.diagnostics.duration('attempt', Date.now() - startedAt);
       this.activeRequests.delete(id);
+      // A committed edit must not be swallowed by a still-running discovery for the old criteria.
+      if (this.editedWhileActive.delete(id) && this.enabled) void this.advance(id)
+        .catch(() => this.logger.warn('Edited request deferred to SQL recovery.'));
       this.ready.wake();
       this.kickDue();
       finishWork();

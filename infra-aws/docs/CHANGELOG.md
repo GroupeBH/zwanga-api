@@ -1,5 +1,66 @@
 # Journal détaillé des changements d'infrastructure AWS
 
+## INFRA-2026-12-23-001 — Droits de déploiement et migrations des courses
+
+| Champ | Valeur |
+| --- | --- |
+| Date et opérateur | 23 décembre 2026 à 08 h 50, Kinshasa, Codex |
+| Statut | Préparation locale pour staging et production, aucune modification AWS |
+| Type et référence | CI/CD, sécurité, données et observabilité. Voir [l’audit avant déploiement](../../docs/operations/audit-2026-12-23-avant-deploiement.md). |
+
+### Contexte et modifications
+
+Les tests partageaient le droit OIDC du déploiement. La migration de support
+prenait un verrou bloquant les insertions de notifications. Deux exécutions
+TypeORM pouvaient se chevaucher.
+
+| Fichier | Modification et effet |
+| --- | --- |
+| `.github/workflows/deploy.yml` et `deploy-staging.yml` | Le job de vérification lit le dépôt. Seul le job de livraison dépendant reçoit `id-token: write`. Actions externes épinglées par SHA, identifiants Git non persistés. Diagnostic ECS détaillé à consulter en privé. |
+| `.github/workflows/gcloud.yml` et `main.yml` | Livraison historique uniquement sur déclenchement manuel et activation explicite. Plus de publication Cloud Run à chaque push sur master. |
+| `package.json`, `src/database/run-migrations.ts`, `migration-lock.ts` | La commande de production acquiert un verrou consultatif PostgreSQL sur la connexion TypeORM, exécute en mode `each` et limite la durée du processus à huit minutes. Les appels directs à l’ancien CLI ne prennent pas ce verrou. |
+| `src/database/migrations/1780000175…` à `1780000182…` | Attentes bornées, reprise des associations invité et validation de contrainte dans une transaction distincte. Quatre index construits en concurrence avec reprise des index invalides. |
+| `src/common`, `src/trip-requests` | Compteurs agrégés `HTTP_CLIENT_ERRORS` et `REQUEST_MAP` par processus. Swagger limité à development et test. |
+
+### Paramètres, coûts et données
+
+Les variables GitHub `LEGACY_CLOUD_RUN_ENABLED` et `LEGACY_LIGHTSAIL_ENABLED`
+restent absentes ou à faux pour garder ces chemins inactifs. Aucune nouvelle
+variable obligatoire pour la livraison ECS. Garder `GUEST_RIDES_ENABLED` absent
+ou à faux jusqu’à la recette de l’origine HTTPS, du SMS, de WhatsApp et du code.
+La purge horaire reste active et supprime aussi les coordonnées des invités des
+réservations et demandes terminées éligibles après 30 jours. Vérifier la durée
+de conservation avant déploiement. Cette suppression est irréversible sans sauvegarde.
+
+Aucun changement de ressources AWS, politique IAM, capacité, routage BullMQ ou
+paramètre SSM. Les deux jobs GitHub, les index et les journaux peuvent entraîner
+une hausse d’utilisation des minutes CI, des E/S et du stockage.
+
+### Livraison et validation
+
+1. Vérifier la rotation des secrets exposés, le dernier point de restauration et
+   l’historique `typeorm_migrations`. Vérifier les rôles existants puis répéter
+   les migrations sur une restauration isolée de taille comparable.
+2. Valider le candidat fusionné en staging. Contrôler les définitions ECS,
+   `TRUSTED_PROXY_CIDRS`, les paramètres SSM, la santé HTTP et les files.
+   Aucun plan Terraform requis par ces modifications.
+3. Après validation, livrer via le workflow de release. Vérifier la fin de la
+   migration avant la mise à jour du worker puis de l’API sur le même digest.
+
+Les tests locaux des politiques CI et le scénario PostgreSQL à deux connexions
+ont réussi. Vérifier ensuite les cibles ALB, les erreurs par route, la latence,
+les index invalides et le retard des files pendant la stabilisation puis sur un
+cycle métier. Les bilans normaux `REQUEST_MAP` nécessitent le niveau de log
+`log` de Nest, les lectures différées ou échouées remontent en avertissement.
+
+### Retour arrière
+
+Arrêter la livraison sur erreur. Vérifier dans ECS si une migration tourne
+encore avant de réessayer. Comparer les migrations enregistrées aux index et
+contraintes en base. Revenir aux révisions ECS compatibles du worker et de
+l’API si nécessaire. Conserver les données et corriger le schéma en avant.
+Ne pas dérouler de migration inverse destructive sur une base en service.
+
 ## INFRA-2026-12-20-001 — Surveillance des callbacks, règlements et SMS terrain
 
 Le 20 décembre 2026, préparation locale par Codex pour ECS production. Aucun

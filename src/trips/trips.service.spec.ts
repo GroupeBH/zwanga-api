@@ -1094,7 +1094,7 @@ describe('TripsService started trip ETA expiration', () => {
 });
 
 describe('TripsService interruption confirmation', () => {
-  it('notifies passengers about their choice after the atomic pause, without completing bookings', async () => {
+  it.each([undefined, 'guest-request'])('notifies passengers after the atomic pause without completing bookings (guest %s)', async guestRequestId => {
     const service: any = Object.create(TripsService.prototype);
     const request = { id: 'request', trip: { id: 'trip', status: TripStatus.PENDING } };
     const workflow = { respond: jest.fn().mockResolvedValue({ request, confirmation: {}, paused: true }) };
@@ -1105,8 +1105,8 @@ describe('TripsService interruption confirmation', () => {
     service.invalidateDriverInterruptionCaches = jest.fn();
     service.findOne = jest.fn().mockResolvedValue(request.trip);
     service.bookingsService = { applyDriverInterruptionFare: jest.fn(), settleDriverInterruptionFare: jest.fn() };
-    await service.confirmDriverTripInterruption('trip', 'passenger', { bookingId: 'booking' });
-    expect(workflow.respond).toHaveBeenCalledWith('trip', 'passenger', 'booking', true);
+    await service.confirmDriverTripInterruption('trip', 'passenger', { bookingId: 'booking' }, guestRequestId);
+    expect(workflow.respond).toHaveBeenCalledWith('trip', 'passenger', 'booking', true, undefined, guestRequestId, !!guestRequestId);
     expect(service.notifyPassengersAboutDriverInterruptionCompleted).toHaveBeenCalledWith(request.trip, request);
     expect(service.bookingsService.applyDriverInterruptionFare).not.toHaveBeenCalled();
     expect(service.bookingsService.settleDriverInterruptionFare).not.toHaveBeenCalled();

@@ -54,6 +54,8 @@ const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
             columns: {
               id: { type: 'uuid', primary: true },
               driverId: { type: 'uuid' },
+              totalSeats: { type: Number, default: 4 },
+              availableSeats: { type: Number, default: 3 },
               tripRequestId: { type: String, nullable: true },
               status: { type: String },
               departureDate: nullableTime,
@@ -76,6 +78,9 @@ const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
               tripId: { type: 'uuid' },
               passengerId: { type: 'uuid' },
               status: { type: String },
+              numberOfSeats: { type: Number, default: 1 },
+              isGuestRide: boolean,
+              guestPassenger: { type: 'jsonb', nullable: true },
               pickedUp: boolean,
               droppedOff: boolean,
               pickedUpConfirmedByPassenger: boolean,
@@ -130,6 +135,10 @@ const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
       CREATE TABLE driver_earnings (id uuid PRIMARY KEY,"driverId" uuid,"bookingId" uuid,status text,currency text,
         "netAmount" numeric DEFAULT 6000000,"assetRepaymentAmount" numeric DEFAULT 0,
         "proRepaymentAmount" numeric DEFAULT 0,"proCreditPending" boolean DEFAULT false)`);
+      await db.query(`CREATE TABLE trip_requests (
+        "tripId" text, "passengerId" uuid, "selectedDriverId" text, status text,
+        "guestPassenger" jsonb, "isGuestRide" boolean, "deletedAt" timestamptz, "createdAt" timestamptz
+      )`);
       await db.query('CREATE TABLE ride_progress_jobs ("tripId" uuid PRIMARY KEY, version integer NOT NULL DEFAULT 1)');
     }, 90000);
     afterAll(async () => {
@@ -219,8 +228,8 @@ const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
         db.getRepository(Booking),
         {} as any,
       );
-    const automaticPickup = () =>
-      boardingRepository().confirmPickup(bookingId, {
+    const automaticPickup = async () =>
+      boardingRepository().confirmPickup(await db.getRepository(Booking).findOneByOrFail({ id: bookingId }), {
         status: BookingStatus.ACCEPTED,
         pickedUp: true,
         pickedUpAt: new Date(),
@@ -233,6 +242,21 @@ const bin = process.env.SECURITY_TEST_POSTGRES_BIN;
         rejectionReason: 'test no-show',
         noShowDetectedAt: new Date(),
       });
+
+    it('does not reboard a no-show whose seat was rebooked', async () => {
+      await db.getRepository(Trip).update(tripId, { totalSeats: 1, availableSeats: 0 });
+      await db.getRepository(Booking).update(bookingId, { status: BookingStatus.NO_SHOW });
+      await db.getRepository(Booking).save({
+        id: randomUUID(), tripId, passengerId: randomUUID(), status: BookingStatus.ACCEPTED,
+      });
+      expect(await automaticPickup()).toBe(false);
+      expect((await db.getRepository(Trip).findOneByOrFail({ id: tripId })).availableSeats).toBe(0);
+    });
+
+    it('ignores a pickup after the trip was cancelled', async () => {
+      await db.getRepository(Trip).update(tripId, { status: 'cancelled' as any });
+      expect(await automaticPickup()).toBe(false);
+    });
 
     it('two GPS pickups commit once and absence cannot overwrite the winner', async () => {
       expect(

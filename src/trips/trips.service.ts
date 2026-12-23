@@ -1909,8 +1909,9 @@ export class TripsService {
     tripId: string,
     passengerId: string,
     dto: ConfirmDriverTripInterruptionDto = {},
+    guestRequestId?: string,
   ): Promise<SanitizedTrip> {
-    const result = await this.driverInterruptionWorkflow.respond(tripId, passengerId, dto.bookingId, true);
+    const result = await this.driverInterruptionWorkflow.respond(tripId, passengerId, dto.bookingId, true, undefined, guestRequestId ?? dto.requestId, !!guestRequestId);
     await this.invalidateDriverInterruptionCaches(tripId);
     const request = await this.driverTripInterruptionRepository.findOneOrFail({
       where: { id: result.request.id }, relations: ['trip', 'trip.driver', 'confirmations', 'confirmations.passenger'],
@@ -1932,8 +1933,9 @@ export class TripsService {
     tripId: string,
     passengerId: string,
     dto: RejectTripInterruptionDto = {},
+    guestRequestId?: string,
   ): Promise<SanitizedTrip> {
-    const result = await this.driverInterruptionWorkflow.respond(tripId, passengerId, dto.bookingId, false, dto.reason);
+    const result = await this.driverInterruptionWorkflow.respond(tripId, passengerId, dto.bookingId, false, dto.reason, guestRequestId ?? dto.requestId, !!guestRequestId);
     const refreshedRequest = await this.driverTripInterruptionRepository.findOneOrFail({ where: { id: result.request.id }, relations: ['trip', 'confirmations', 'confirmations.passenger'] });
     await this.invalidateDriverInterruptionCaches(tripId);
     await this.notifyDriverAboutDriverInterruptionResponse(
@@ -1973,8 +1975,8 @@ export class TripsService {
     return this.driverInterruptionWorkflow.quote(tripId, passengerId, dto);
   }
 
-  async decideDriverInterruption(tripId: string, passengerId: string, dto: DriverInterruptionDecisionDto) {
-    const result = await this.driverInterruptionWorkflow.decide(tripId, passengerId, dto);
+  async decideDriverInterruption(tripId: string, passengerId: string, dto: DriverInterruptionDecisionDto, guest = false) {
+    const result = await this.driverInterruptionWorkflow.decide(tripId, passengerId, dto, guest);
     await this.invalidateDriverInterruptionCaches(tripId);
     return result;
   }
@@ -2020,6 +2022,9 @@ export class TripsService {
           confirmation.bookingId,
         ]),
       );
+      const guestOwners = new Set(trip.bookings?.filter(booking =>
+        booking.isGuestRide && booking.id === bookingIdByPassengerId.get(booking.passengerId)
+      ).map(booking => booking.passengerId));
 
       await Promise.all(
         passengers
@@ -2028,9 +2033,14 @@ export class TripsService {
             this.notificationService.sendNotification(
               passenger.fcmToken!,
               "Demande d'interruption",
-              'Le conducteur demande a interrompre le trajet. Votre confirmation est requise.',
+              guestOwners.has(passenger.id)
+                ? request.reason === 'emergency'
+                  ? 'Arrêt d’urgence demandé. Votre invité répond depuis son trajet.'
+                  : 'Le conducteur demande une pause. Répondez depuis le suivi de votre invité.'
+                : 'Le conducteur demande a interrompre le trajet. Votre confirmation est requise.',
               {
                 type: 'driver_trip_interruption_requested',
+                ...(guestOwners.has(passenger.id) ? { isGuestRide: 'true' } : {}),
                 tripId: trip.id,
                 requestId: request.id,
                 bookingId: bookingIdByPassengerId.get(passenger.id),
@@ -2172,6 +2182,10 @@ export class TripsService {
   ): Promise<void> {
     try {
       const confirmations = request.confirmations ?? [];
+      const guestOwners = new Set((await this.bookingRepository.find({
+        select: ['passengerId'],
+        where: { id: In(confirmations.map(c => c.bookingId)), tripId: trip.id, isGuestRide: true },
+      })).map(booking => booking.passengerId));
       const passengers = await this.userRepository.find({
         where: {
           id: In(confirmations.map((confirmation) => confirmation.passengerId)),
@@ -2186,11 +2200,19 @@ export class TripsService {
             this.notificationService.sendNotification(
               passenger.fcmToken!,
               'Trajet interrompu',
-              "Le trajet est en pause. Choisissez d'attendre le redémarrage ou de vous arrêter ici et régler la distance parcourue.",
+              guestOwners.has(passenger.id)
+                ? request.reason === 'emergency'
+                  ? 'Arrêt d’urgence. Votre invité peut attendre la reprise ou confirmer sa descente.'
+                  : 'Trajet en pause. Choisissez avec votre invité s’il attend ou descend.'
+                : "Le trajet est en pause. Choisissez d'attendre le redémarrage ou de vous arrêter ici et régler la distance parcourue.",
               {
                 type: 'driver_trip_interruption_completed',
                 tripId: trip.id,
                 requestId: request.id,
+                ...(guestOwners.has(passenger.id) ? {
+                  isGuestRide: 'true',
+                  bookingId: confirmations.find(c => c.passengerId === passenger.id)?.bookingId,
+                } : {}),
                 role: 'passenger',
               },
               passenger.id,

@@ -39,6 +39,20 @@ export class DriverDispatchController {
     return this.dispatch.acknowledgeNotification(req.user.userId, id, body.stage, body);
   }
 
+  @Put('online')
+  @Roles(UserRole.DRIVER)
+  @SensitiveThrottle(12, 60000)
+  online(@Request() req: { user: { userId: string } }, @Body() body: DriverPositionDto) {
+    return this.dispatch.recordPosition(req.user.userId, body, true);
+  }
+
+  @Put('live-position')
+  @Roles(UserRole.DRIVER)
+  @SensitiveThrottle(6, 60000)
+  livePosition(@Request() req: { user: { userId: string } }, @Body() body: DriverPositionDto) {
+    return this.dispatch.recordPosition(req.user.userId, body, false, true);
+  }
+
   @Put('position')
   @Roles(UserRole.DRIVER)
   @SensitiveThrottle(6, 60000)

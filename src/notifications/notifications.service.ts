@@ -12,6 +12,7 @@ import { FirebaseDeliveryError } from './firebase-delivery-error';
 import { boundedFirebaseCredential } from './firebase-credential';
 import { recoverUnacknowledgedRides } from './recover-unacknowledged-ride';
 import { nativeAndroidDriverPush } from './native-android-driver-push';
+import { rescueSupportPushAllowed } from '../support/rescue-support-notifications';
 import { fieldRequestPushAllowed } from '../partners/field-request-notifications';
 import { ownPushClaim, heartbeatPushClaim, renewPushClaim, saveNotificationResult, isRetryPushClaim } from './notification-push-claim';
 import { claimTransactionalPushNotifications, URGENT_NOTIFICATION_TYPES } from './transactional-push-queue';
@@ -398,6 +399,11 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
     savedNotification: Notification,
     revalidate = false,
   ): Promise<string | null> {
+    if (savedNotification.data?.type === 'rescue_support_alert' &&
+        !await rescueSupportPushAllowed(this.notificationRepository.manager, savedNotification)) {
+      await this.suppressCriticalNotification(savedNotification, 'RESCUE_SUPPORT_NO_LONGER_RELEVANT');
+      return null;
+    }
     if (!await fieldRequestPushAllowed(this.notificationRepository.manager, savedNotification)) {
       await this.suppressCriticalNotification(savedNotification, 'FIELD_REQUEST_NO_LONGER_RELEVANT');
       return null;
@@ -1228,8 +1234,9 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
           AND r."tripId" IS NULL AND r."departureDateMax" > now() AND r."passengerId" <> $2
           AND ${nearbyRequestDriverVisibilitySql('r.id', '$2', true)} AND ${sequentialInvitationSql('r.id', '$2')}
           AND (r."sequentialDispatch"=false OR EXISTS (SELECT 1 FROM trip_request_dispatch_offers active
-            WHERE active."requestId"=r.id AND active."driverId"=$2 AND active.status='pending' AND active.phase='driver'))`,
-        [notification.data?.tripRequestId ?? notification.data?.requestId, notification.userId]);
+            WHERE active."requestId"=r.id AND active."driverId"=$2 AND active.status='pending' AND active.phase='driver'
+              AND active."expiresAt">clock_timestamp() AND ($3::text IS NULL OR active.id::text=$3)))`,
+        [notification.data?.tripRequestId ?? notification.data?.requestId, notification.userId, notification.data?.offerId ?? null]);
       if (rows[0]?.passengerId) notification.data = { ...notification.data, passengerId: rows[0].passengerId };
       return rows.length > 0;
     }
@@ -1696,7 +1703,7 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
 
     // Reuse the UUID parameter consistently with the ownership/driver predicates.
     // Casting only this ID to text makes PostgreSQL compare text to UUID.
-    query.andWhere(`(COALESCE(notification.data ->> 'type', '') <> 'field_request_created' OR EXISTS (SELECT 1 FROM users admin_viewer WHERE admin_viewer.id=:userId AND admin_viewer.role IN ('admin','super_admin') AND admin_viewer."isActive"=true AND admin_viewer.status='active'))`);
+    query.andWhere(`(COALESCE(notification.data ->> 'type', '') NOT IN ('field_request_created','rescue_support_alert') OR EXISTS (SELECT 1 FROM users admin_viewer WHERE admin_viewer.id=:userId AND admin_viewer.role IN ('admin','super_admin') AND admin_viewer."isActive"=true AND admin_viewer.status='active'))`);
 
     if (scope === 'critical') {
       query

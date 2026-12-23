@@ -72,6 +72,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
 import type { RideStage } from '../ride-declarations/ride-declaration.model';
 import { hasRideDispute } from '../ride-declarations/ride-declaration.model';
+import { releaseDropoffSeats } from './release-dropoff-seats';
 import { assertPassengerCanConfirmRide } from '../ride-declarations/ride-confirmation-mode';
 import { canPayNearArrival, EARLY_PAYMENT_DISTANCE_METERS } from './near-arrival-payment';
 import { hasArrivalPaymentEvidence } from './payments/arrival-payment-evidence';
@@ -486,6 +487,9 @@ export class BookingsService implements OnModuleInit {
     }
 
     await this.invalidateBookingCaches(updatedBooking);
+    if (updateStatusDto.status === BookingStatus.ACCEPTED) {
+      await this.cacheService.del(CacheService.getTripsListKey('all'));
+    }
 
     this.logger.log(
       `Booking ${bookingId} status updated to ${updateStatusDto.status} successfully`,
@@ -571,6 +575,7 @@ export class BookingsService implements OnModuleInit {
     bookingId: string,
     passengerId: string,
     dto: RequestTripInterruptionDto,
+    guest = false,
   ): Promise<Booking> {
     const booking = await this.bookingRepository.findOne({
       where: { id: bookingId, passengerId },
@@ -581,7 +586,7 @@ export class BookingsService implements OnModuleInit {
       throw new NotFoundException('Réservation non trouvée');
     }
 
-    if (booking.isGuestRide) throw new ForbiddenException('Le suivi à distance ne permet pas d’interrompre le trajet.');
+    if (Boolean(booking.isGuestRide) !== guest) throw new ForbiddenException('Le suivi à distance ne permet pas d’interrompre le trajet.');
     if (booking.trip.status !== TripStatus.ACTIVE) {
       throw new BadRequestException(
         'Vous ne pouvez demander une interruption que pendant un trajet en cours',
@@ -650,6 +655,7 @@ export class BookingsService implements OnModuleInit {
     bookingId: string,
     passengerId: string,
     requestId?: string,
+    guest = false,
   ): Promise<Booking> {
     const booking = await this.bookingRepository.findOne({
       where: { id: bookingId, passengerId },
@@ -660,6 +666,8 @@ export class BookingsService implements OnModuleInit {
       throw new NotFoundException('Réservation non trouvée');
     }
 
+    if (Boolean(booking.isGuestRide) !== guest)
+      throw new ForbiddenException('Seule la personne à bord peut retirer sa demande.');
     const request = await this.passengerTripInterruptionRepository.findOne({
       where: {
         bookingId,
@@ -752,6 +760,7 @@ export class BookingsService implements OnModuleInit {
       current.trip = trip;
       assertPassengerInterruptionEvidence(current, evidence);
       await this.applyDriverInterruptionFare(current, quote, manager);
+      await releaseDropoffSeats(manager, trip, current.numberOfSeats);
       pending.status = TripInterruptionStatus.COMPLETED;
       pending.confirmedAt = new Date();
       pending.completedAt = pending.confirmedAt;
@@ -759,7 +768,10 @@ export class BookingsService implements OnModuleInit {
       await manager.save(PassengerTripInterruptionRequest, pending);
       return true;
     });
-    if (applied) await this.settleDriverInterruptionFare(booking.id, quote.prepaidAmount);
+    if (applied) {
+      await this.cacheService.del(CacheService.getTripsListKey('all'));
+      await this.settleDriverInterruptionFare(booking.id, quote.prepaidAmount);
+    }
     await this.invalidateBookingCaches(booking);
     if (applied) await this.notifyPassengerAboutPassengerInterruptionDecision(booking, true);
 
@@ -2355,6 +2367,10 @@ export class BookingsService implements OnModuleInit {
       CacheService.getBookingsByTripKey(booking.tripId),
     );
     await this.cacheService.del(CacheService.getTripKey(booking.tripId));
+    if (booking.status === BookingStatus.COMPLETED) {
+      // A previously full ongoing trip can be absent from the discovery list.
+      await this.cacheService.del(CacheService.getTripsListKey('all'));
+    }
   }
 
   private async notifyPassengerOfStatusChange(
@@ -2654,7 +2670,27 @@ export class BookingsService implements OnModuleInit {
       booking.dropoffDetectionMethod ?? 'manual_passenger_recovery';
     booking.status = BookingStatus.COMPLETED;
 
-    await this.bookingRepository.save(booking);
+    const completed = booking;
+    await this.dataSource.transaction(async manager => {
+      const trip = await manager.findOne(Trip, {
+        where: { id: completed.tripId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!trip) throw new NotFoundException('Trajet introuvable.');
+      assertPassengerCanConfirmRide(trip, completed);
+      const result = await manager.update(Booking, {
+        id: bookingId, passengerId, tripId: trip.id, status: BookingStatus.ACCEPTED, droppedOff: false,
+      }, {
+        pickedUp: true, pickedUpAt: completed.pickedUpAt,
+        pickedUpConfirmedByPassenger: true, pickedUpConfirmedAt: completed.pickedUpConfirmedAt,
+        droppedOff: true, droppedOffAt: completed.droppedOffAt,
+        droppedOffConfirmedByPassenger: true, droppedOffConfirmedAt: completed.droppedOffConfirmedAt,
+        dropoffDetectionMethod: completed.dropoffDetectionMethod, status: BookingStatus.COMPLETED,
+      });
+      if (result.affected !== 1) throw new ConflictException('Cette réservation a changé.');
+      await releaseDropoffSeats(manager, trip, completed.numberOfSeats);
+    });
+    await this.invalidateBookingCaches(completed);
     booking = await this.settlePaymentAfterArrival(booking, passengerId);
     await this.touchTripInteraction(booking.tripId);
     await this.notifySelectedEmergencyContacts(booking, 'dropoff');
@@ -2662,14 +2698,6 @@ export class BookingsService implements OnModuleInit {
     // Notify driver
     await this.notifyDriverAboutDropoffConfirmation(booking);
     await this.notifyPassengerAboutDropoffConfirmation(booking);
-
-    // Invalidate cache
-    await this.cacheService.del(
-      CacheService.getBookingsByTripKey(booking.tripId),
-    );
-    await this.cacheService.del(
-      CacheService.getBookingsByPassengerKey(booking.passengerId),
-    );
 
     this.logger.log(`Dropoff requested by passenger for booking ${bookingId}`);
     return booking;
@@ -3265,7 +3293,7 @@ export class BookingsService implements OnModuleInit {
       await this.notificationService.sendNotification(
         driver.fcmToken,
         "Demande d'interruption",
-        `${passengerName} demande a descendre avant sa destination.`,
+        booking.isGuestRide ? 'Le passager invité demande une descente d’urgence.' : `${passengerName} demande a descendre avant sa destination.`,
         {
           type: 'passenger_trip_interruption_requested',
           bookingId: booking.id,

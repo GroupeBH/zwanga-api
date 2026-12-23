@@ -22,6 +22,7 @@ export enum NotificationStatus {
 @Index('IDX_notifications_realtime_receipts', { synchronize: false })
 @Index('IDX_notifications_cash_declaration_realtime', { synchronize: false })
 @Index('IDX_notifications_field_requests', { synchronize: false })
+@Index('IDX_notifications_rescue_support', { synchronize: false })
 @Index('notifications_mobile_campaign_idx', { synchronize: false })
 @Index(['userId', 'createdAt'])
 @Index(['userId', 'isRead'])

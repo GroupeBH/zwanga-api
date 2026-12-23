@@ -396,6 +396,8 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
     (edits.findOne as jest.Mock).mockRestore();
     (edits as any).driverDispatch = service;
     const guestPassenger = { name: 'Invité Test', phone: '081 000 0000', consent: true as const };
+    await expect(edits.create(owner.id, { guestPassenger } as any)).rejects.toMatchObject({ status: 503 });
+    (edits as any).guestConfig = { get: (name: string) => name === 'GUEST_RIDES_ENABLED' ? 'true' : undefined };
     const created = await edits.create(owner.id, { targetDriverId: chosen.user.id, immediateDispatch: true,
       departureLocation: 'Départ test', arrivalLocation: 'Arrivée test', departureCoordinates: [15.31, -4.3],
       arrivalCoordinates: [15.32, -4.3], departureDateMin: new Date(Date.now() + 60_000).toISOString(),
@@ -616,25 +618,55 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
   });
 
 
-  it('request map shows each last-known position, including older ones, without exposing account identifiers', async () => {
+  it('request map shows only live positions without exposing account identifiers', async () => {
     const first = await driver(15.311), second = await driver(15.3115), far = await driver(15.8), stale = await driver(15.32);
     const r = await request(false);
     await source.query(`UPDATE driver_dispatch_presence SET "updatedAt" = now() - interval '11 minutes' WHERE "driverId" = $1`, [stale.user.id]);
     const map = await requestSearchMap(source.manager, r.passengerId, r.id);
-    expect(map.total).toBe(3); expect(map.groups).toHaveLength(1);
+    expect(map.total).toBe(2); expect(map.groups).toHaveLength(1);
     expect(map.groups[0]).toEqual({ id: '-4.3:15.31', latitude: -4.3, longitude: 15.31, count: 2 });
-    expect(map.vehicles.map(v => v.longitude)).toEqual([15.311, 15.3115, 15.32]);
-    expect(new Set(map.vehicles.map(v => v.id)).size).toBe(3);
+    expect(map.vehicles.map(v => v.longitude)).toEqual([15.31, 15.31]);
+    expect(new Set(map.vehicles.map(v => v.id)).size).toBe(2);
     expect(map.vehicles.every(v => v.latitude === -4.3 && v.vehicleType === 'car')).toBe(true);
-    expect(Date.now() - Date.parse(map.vehicles[2].positionUpdatedAt)).toBeGreaterThanOrEqual(11 * 60000);
+    expect(map.vehicles.every(v => Date.now() - Date.parse(v.positionUpdatedAt) < 60_000)).toBe(true);
     expect(JSON.stringify(map)).not.toContain(first.vehicle.id);
     expect(JSON.stringify(map)).not.toContain(first.user.id);
     expect(JSON.stringify(map)).not.toContain(second.user.id);
     await expect(requestSearchMap(source.manager, far.user.id, r.id)).rejects.toThrow('Commande introuvable');
     await declineRequestForDriver(source.manager, first.user.id, r.id);
-    expect((await requestSearchMap(source.manager, r.passengerId, r.id)).total).toBe(2);
+    expect((await requestSearchMap(source.manager, r.passengerId, r.id)).total).toBe(1);
     await source.getRepository(TripRequest).update(r.id, { status: TripRequestStatus.CANCELLED });
     expect(await requestSearchMap(source.manager, r.passengerId, r.id)).toMatchObject({ searching: false, total: 0, groups: [], vehicles: [] });
+  });
+
+  it('online activation requires a fresh fix, moves the same vehicle, and going offline withdraws a ringing invitation', async () => {
+    const d = await driver();
+    const id = d.user.id;
+    const r = await request(true);
+    const map = () => requestSearchMap(source.manager, r.passengerId, r.id);
+    const fix = (longitude: number, age = 0) => ({ longitude, latitude: -4.3, accuracy: 10,
+      recordedAt: new Date(Date.now() - age).toISOString() });
+    await service.setPresence(id, { available: false });
+    expect(await service.status(id)).toMatchObject({ driverOnline: false, available: false });
+    await expect(service.recordPosition(id, fix(15.31, 30000), true)).rejects.toThrow();
+    await expect(service.recordPosition(id, { ...fix(15.31), accuracy: 150 }, true)).rejects.toThrow();
+    expect((await map()).total).toBe(0);
+    expect(await service.recordPosition(id, fix(15.311), true)).toMatchObject({ driverOnline: true });
+    const first = (await map()).vehicles[0];
+    await expect(service.recordPosition(id, fix(15.312, 31000), false, true)).rejects.toThrow();
+    await service.recordPosition(id, fix(15.312), false, true);
+    expect((await map()).vehicles).toMatchObject([{ id: first.id, longitude: 15.31 }]);
+    await service.tick();
+    expect(await offers(r.id)).toMatchObject([{ status: 'pending' }]);
+    await service.setPresence(id, { available: false });
+    expect(await offers(r.id)).toMatchObject([{ status: 'cancelled' }]);
+    expect(await service.recordPosition(id, fix(15.313))).toMatchObject({ driverOnline: false, pendingOfferId: null });
+    expect((await map()).total).toBe(0);
+    const [row] = await source.query('SELECT ST_X(position::geometry) AS longitude FROM driver_dispatch_presence WHERE "driverId"=$1', [id]);
+    expect(row.longitude).toBe(15.312);
+    await source.query('DELETE FROM driver_dispatch_presence WHERE "driverId"=$1', [id]);
+    expect(await service.recordPosition(id, fix(15.314), false, true)).toMatchObject({ driverOnline: false });
+    expect((await map()).total).toBe(0);
   });
 
   it('request map preserves targeted audiences and never counts the passenger-driver as a nearby driver', async () => {

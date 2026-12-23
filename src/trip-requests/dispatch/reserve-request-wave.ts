@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { EntityManager } from 'typeorm';
 import type { TripRequest } from '../entities/trip-request.entity';
 import { lockQueuedCandidates, type QueueCandidate } from './sequential-candidates';
+import { unansweredBeforeEdit } from './request-renewal';
 import { REQUEST_RESPONSE_MS } from './sequential-policy';
 
 type Invitation = { candidate: QueueCandidate; offerId: string; expiresAt: Date; waveSlot: number };
@@ -12,6 +13,13 @@ type Invitation = { candidate: QueueCandidate; offerId: string; expiresAt: Date;
 export async function reserveRequestWave(manager: EntityManager, request: TripRequest,
   driverIds: string[], waveSize: 1 | 4): Promise<Invitation[]> {
   const size = request.targetDriverId ? 1 : waveSize;
+  // Rotate only a timed-out invitation, under the request and driver locks.
+  // Its old notification, receipt, validation permit and actions retain the old ID.
+  const conflict = request.dispatchRenewedAt ? `ON CONFLICT ("requestId","driverId") DO UPDATE SET
+    id=EXCLUDED.id,"vehicleId"=EXCLUDED."vehicleId",seats=EXCLUDED.seats,status='pending',
+    phase='driver',"acceptanceToken"=NULL,"deliveryDeadlineAt"=NULL,"responseStartedAt"=NULL,
+    "waveSlot"=EXCLUDED."waveSlot",sequential=true,"expiresAt"=EXCLUDED."expiresAt","createdAt"=clock_timestamp()
+    WHERE ${unansweredBeforeEdit('trip_request_dispatch_offers', '$5::timestamptz')}` : 'ON CONFLICT DO NOTHING';
   let remaining = [...new Set(driverIds)], checkedCount = 0;
   const invitations: Invitation[] = [];
   while (remaining.length && checkedCount < 8 * size && invitations.length < size) {
@@ -33,8 +41,9 @@ export async function reserveRequestWave(manager: EntityManager, request: TripRe
       SELECT v.id,$2::uuid,v."driverId",v."vehicleId",v.seats,
         LEAST(clock_timestamp() + $3 * interval '1 millisecond', $4::timestamptz),true,v."waveSlot"
       FROM jsonb_to_recordset($1::jsonb) AS v(id uuid,"driverId" uuid,"vehicleId" uuid,seats int,"waveSlot" smallint)
-      ORDER BY v."waveSlot" ON CONFLICT DO NOTHING RETURNING id,"driverId","expiresAt","waveSlot"`,
-      [JSON.stringify(proposed), request.id, REQUEST_RESPONSE_MS, request.departureDateMax]);
+      ORDER BY v."waveSlot" ${conflict} RETURNING id,"driverId","expiresAt","waveSlot"`,
+      [JSON.stringify(proposed), request.id, REQUEST_RESPONSE_MS, request.departureDateMax,
+        ...(request.dispatchRenewedAt ? [request.dispatchRenewedAt] : [])]);
     // A competing insertion may win after the validation snapshot. Only committed
     // INSERT results earn an outbox entry; reuse any unfilled slot on the next pass.
     for (const row of written) invitations.push({ candidate: candidates.find(c => c.driverId === row.driverId)!,

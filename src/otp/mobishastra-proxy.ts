@@ -1,6 +1,12 @@
 import { ServiceUnavailableException } from '@nestjs/common';
 import type { AxiosProxyConfig } from 'axios';
-import { isIPv4 } from 'node:net';
+import { isIPv4, type LookupFunction } from 'node:net';
+
+// CONNECT uses a literal IPv4 proxy and the proxy resolves the SMS host.
+// Fail closed if an HTTP client ever attempts a direct DNS lookup instead.
+export const rejectDirectSmsLookup: LookupFunction = (_host, _options, done) => {
+  done(new Error('SMS_PROXY_REQUIRED'), '', 4);
+};
 
 /** Operator-only setting. No DNS, credentials, public hosts or URL rewriting. */
 export function mobishastraProxy(

@@ -12,7 +12,7 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { ConfiguredIoAdapter } from './common/configured-io.adapter';
 import { HealthController } from './health/health.controller';
 import { createCorsOptions } from './common/cors-policy';
-import { configureHttpSecurity } from './common/http-security';
+import { configureHttpSecurity, exposeApiDocs } from './common/http-security';
 import { trustedProxyCidrs } from './common/trusted-proxy';
 import { WINSTON_MODULE_NEST_PROVIDER } from 'nest-winston';
 import { join } from 'path';
@@ -237,41 +237,43 @@ async function bootstrap() {
     });
   }
 
-  // Swagger configuration
-  const config = new DocumentBuilder()
-    .setTitle('ZWANGA API')
-    .setDescription('API documentation for ZWANGA carpooling platform')
-    .setVersion('1.0')
-    .addBearerAuth(
-      {
-        type: 'http',
-        scheme: 'bearer',
-        bearerFormat: 'JWT',
-        name: 'JWT',
-        description: 'Enter JWT token',
-        in: 'header',
-      },
-      'JWT-auth',
-    )
-    .addTag('Auth', 'Authentication endpoints')
-    .addTag('Users', 'User management endpoints')
-    .addTag('Vehicles', 'Vehicle management endpoints')
-    .addTag('Trips', 'Trip management endpoints')
-    .addTag('Bookings', 'Booking management endpoints')
-    .addTag('Tracking', 'Trip tracking and public sharing endpoints')
-    .addTag('Chat', 'Chat endpoints')
-    .addTag('Ratings', 'Rating endpoints')
-    .addTag('Payments', 'Payment endpoints')
-    .addTag('Wallet', 'Zwanga token wallet endpoints')
-    .addTag('Driver Settlements', 'Driver earnings and payout endpoints')
-    .addTag('Subscriptions', 'Subscription endpoints')
-    .addTag('Admin', 'Admin endpoints')
-    .addTag('Support', 'Support & helpdesk endpoints')
-    .addTag('FAQ', 'Foire aux questions')
-    .build();
+  const docsEnabled = exposeApiDocs(configService.get<string>('NODE_ENV'));
+  if (docsEnabled) {
+    const config = new DocumentBuilder()
+      .setTitle('ZWANGA API')
+      .setDescription('API documentation for ZWANGA carpooling platform')
+      .setVersion('1.0')
+      .addBearerAuth(
+        {
+          type: 'http',
+          scheme: 'bearer',
+          bearerFormat: 'JWT',
+          name: 'JWT',
+          description: 'Enter JWT token',
+          in: 'header',
+        },
+        'JWT-auth',
+      )
+      .addTag('Auth', 'Authentication endpoints')
+      .addTag('Users', 'User management endpoints')
+      .addTag('Vehicles', 'Vehicle management endpoints')
+      .addTag('Trips', 'Trip management endpoints')
+      .addTag('Bookings', 'Booking management endpoints')
+      .addTag('Tracking', 'Trip tracking and public sharing endpoints')
+      .addTag('Chat', 'Chat endpoints')
+      .addTag('Ratings', 'Rating endpoints')
+      .addTag('Payments', 'Payment endpoints')
+      .addTag('Wallet', 'Zwanga token wallet endpoints')
+      .addTag('Driver Settlements', 'Driver earnings and payout endpoints')
+      .addTag('Subscriptions', 'Subscription endpoints')
+      .addTag('Admin', 'Admin endpoints')
+      .addTag('Support', 'Support & helpdesk endpoints')
+      .addTag('FAQ', 'Foire aux questions')
+      .build();
 
-  const document = SwaggerModule.createDocument(app, config);
-  SwaggerModule.setup(`${apiPrefix}/docs`, app, document);
+    const document = SwaggerModule.createDocument(app, config);
+    SwaggerModule.setup(`${apiPrefix}/docs`, app, document);
+  }
 
   const port = configService.getOrThrow<ApiRuntimeConfiguration>('runtime').http.port;
   const host = configService.get<string>('HOST') || '0.0.0.0';
@@ -284,7 +286,7 @@ async function bootstrap() {
   console.log(
     `Application zwanga backend is running on host ${host} and port ${port}`,
   );
-  console.log(
+  if (docsEnabled) console.log(
     `Swagger documentation: http://localhost:${port}/${apiPrefix}/docs`,
   );
 }

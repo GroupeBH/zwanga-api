@@ -67,6 +67,8 @@ function fixture() {
         ).find((item) => matches(item, options.where)) ?? null,
     ),
     find: jest.fn(async () => confirmations),
+    sum: jest.fn(async (_entity, field, where) => bookings
+      .filter(item => matches(item, where)).reduce((total, item) => total + item[field], 0)),
     save: jest.fn(async (_entity, item) => item),
     update: jest.fn(async (_entity, where, patch) => {
       confirmations
@@ -283,7 +285,7 @@ describe('DriverInterruptionWorkflow', () => {
       0,
     );
   });
-  it('locks the scoped booking before the trip, like GPS and completion', async () => {
+  it('locks the trip before the scoped booking, like GPS and manual dropoff', async () => {
     const f = fixture();
     await f.pause();
     f.manager.findOne.mockClear();
@@ -291,8 +293,8 @@ describe('DriverInterruptionWorkflow', () => {
     const locked = f.manager.findOne.mock.calls.filter(
       ([, options]: any[]) => options.lock,
     );
-    expect(locked.map(([entity]: any[]) => entity)).toEqual([Booking, Trip]);
-    expect(locked[0][1]).toEqual({
+    expect(locked.map(([entity]: any[]) => entity)).toEqual([Trip, Booking]);
+    expect(locked[1][1]).toEqual({
       where: { id: 'booking-1', passengerId: 'passenger-1', tripId: 'trip' },
       lock: { mode: 'pessimistic_write' },
     });

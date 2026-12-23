@@ -1,11 +1,18 @@
 import type { Express, NextFunction, Request, Response } from 'express';
 
+import { clientErrorSummary } from './http-client-errors';
+
+export function exposeApiDocs(environment?: string) {
+  return environment === 'development' || environment === 'test';
+}
+
 /** Minimal origin hardening without changing CORS, Swagger scripts or local HTTP. */
 export function configureHttpSecurity(
   server: Express,
   apiPrefix: string,
 ): void {
   server.disable('x-powered-by');
+  server.use(clientErrorSummary());
   const prefix = `/${apiPrefix.replace(/^\/+|\/+$/g, '')}`.toLowerCase();
   const sensitivePaths = [`${prefix}/auth`, `${prefix}/users/kyc`];
 

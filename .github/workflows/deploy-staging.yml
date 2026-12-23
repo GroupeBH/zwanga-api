@@ -12,7 +12,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: zwanga-staging-ec2
@@ -29,14 +28,15 @@ env:
   ACTION: ${{ inputs.action }}
 
 jobs:
-  staging:
+  verify:
     if: github.ref == 'refs/heads/staging'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Block new staging images on exposed secrets
         if: inputs.action == 'deploy' || inputs.action == 'bootstrap'
@@ -51,7 +51,7 @@ jobs:
           [[ "$ACTION" =~ ^(start|stop|status|deploy|bootstrap)$ ]]
           python3 -m unittest discover -s infra-aws/environments/staging/tests -p 'test_*.py'
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: inputs.action == 'deploy' || inputs.action == 'bootstrap'
         with:
           node-version-file: '.nvmrc'
@@ -100,7 +100,19 @@ jobs:
             redis-cli -h 127.0.0.1 -p 16379 shutdown nosave
           fi
 
-      - uses: aws-actions/configure-aws-credentials@v6.2.3
+  staging:
+    needs: verify
+    if: github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
         with:
           role-to-assume: ${{ env.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -116,13 +128,13 @@ jobs:
             found="$(aws ecr list-images --repository-name "zwanga-api-staging-$image" --filter tagStatus=TAGGED --query "imageIds[?imageTag=='${GITHUB_SHA}'].imageTag" --output text)"
             if [[ -z "$found" ]]; then echo "$image=true" >> "$GITHUB_OUTPUT"; else echo "$image=false" >> "$GITHUB_OUTPUT"; fi
           done
-      - uses: aws-actions/amazon-ecr-login@v2
+      - uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2
         if: inputs.action == 'deploy' || inputs.action == 'bootstrap'
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         if: inputs.action == 'deploy' || inputs.action == 'bootstrap'
       - name: Build backend ARM64
         if: steps.images.outputs.backend == 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           target: production
@@ -135,7 +147,7 @@ jobs:
           sbom: false
       - name: Build PostgreSQL and PostGIS ARM64
         if: steps.images.outputs.postgres == 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: infra-aws/environments/staging/host
           file: infra-aws/environments/staging/host/postgres.Dockerfile

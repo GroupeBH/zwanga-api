@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { unansweredBeforeEdit } from './request-renewal';
 import { RequestDriverQueue } from './request-driver-queue';
 import { REQUEST_DISPATCH_PRIORITY_SQL } from './dispatch-scheduling-policy';
 import { NEARBY_DRIVER_RADIUS_METERS } from './nearby-driver-policy';
@@ -67,7 +68,8 @@ export class DriverAvailabilityWakeups implements OnModuleDestroy {
               AND v.type::text=ANY(COALESCE(r."vehicleTypes", ARRAY[r."vehicleType"::text]))
               AND ST_DWithin(r."departurePoint", l.position, $3)
               AND NOT EXISTS (SELECT 1 FROM trip_request_dispatch_offers o
-                WHERE o."requestId"=r.id AND (o.status='pending' OR o."driverId"=l."driverId"))
+                WHERE o."requestId"=r.id AND (o.status='pending' OR
+                  (o."driverId"=l."driverId" AND NOT ${unansweredBeforeEdit('o', 'r."dispatchRenewedAt"')})))
             ORDER BY priority, r.id LIMIT 4
           ) candidate
           WHERE NOT EXISTS (SELECT 1 FROM trip_request_dispatch_offers busy

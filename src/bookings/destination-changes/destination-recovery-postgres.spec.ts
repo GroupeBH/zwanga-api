@@ -1,4 +1,5 @@
 import { DataSource } from 'typeorm';
+import { CacheService } from '../../common/services/cache.service';
 import { TripPaymentMode } from '../../payments/enums/trip-payment-mode.enum';
 import { IsolatedPostgres } from '../../../test/isolated-postgres';
 import { typeOrmEntities } from '../../database/entities';
@@ -68,7 +69,7 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     const driver = await db.getRepository(User).save({ firstName: 'Synthetic', lastName: 'Driver' });
     const passenger = await db.getRepository(User).save({ firstName: 'Synthetic', lastName: 'Passenger' });
     const trip = await db.getRepository(Trip).save({ driverId: driver.id, departureLocation: 'A', arrivalLocation: 'B',
-      departureDate: new Date(), totalSeats: 4, availableSeats: 2, pricePerSeat: 10000, status: TripStatus.ACTIVE,
+      departureDate: new Date(), totalSeats: 4, availableSeats: 3, pricePerSeat: 10000, status: TripStatus.ACTIVE,
       departurePoint: point(), arrivalPoint: point(15.4, -4.4), currentLocation: point(15.32), lastLocationUpdateAt: new Date() });
     const booking = await db.getRepository(Booking).save({ tripId: trip.id, passengerId: passenger.id, numberOfSeats: 1,
       status: BookingStatus.ACCEPTED, pickedUp: true, paymentAmount: 10000, grossPaymentAmount: 10000,
@@ -81,7 +82,9 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       originalRouteMeters: 10000, travelledRouteMeters: 2000, oldRemainingRouteMeters: 8000, newRemainingRouteMeters: 10000,
       proposedRouteMeters: 12000, expiresAt: new Date() });
     // Routes are deterministic, payments/network are never invoked by this fixture.
+    const cache = { del: jest.fn().mockResolvedValue(undefined) };
     const bookings: BookingsService = Object.assign(Object.create(BookingsService.prototype), {
+      cacheService: cache,
       dataSource: db, bookingRepository: db.getRepository(Booking), passengerTripInterruptionRepository: db.getRepository(PassengerTripInterruptionRequest),
       calculateRouteDistanceMeters: jest.fn(async (_origin, destination) =>
         destination.coordinates[0] === 15.4 ? 10000 : destination.coordinates[0] === 15.32 ? 2000 : 0),
@@ -102,7 +105,7 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
         departureDateMax: new Date(Date.now() + 600000), immediateDispatch: true, numberOfSeats: 1 })));
     const preview = () => previews.preview(booking.id, passenger.id, dto.coordinates);
     if (withQuote) await preview();
-    return { service, bookings, booking, driver, passenger, trip, change, dto, readBooking, create, preview, previews };
+    return { service, bookings, booking, driver, passenger, trip, change, dto, readBooking, create, preview, previews, cache };
   }
 
   it('never persists an indicative stop as a binding exit, even after a rejected destination', async () => {
@@ -143,7 +146,7 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     const booking = await f.readBooking();
     expect(booking).toMatchObject({ status: 'completed', droppedOff: false, droppedOffConfirmedByPassenger: true, paymentStatus: 'pending' });
     expect(Number(booking.paymentAmount)).toBe(2000); expect(booking.paidAt).toBeNull();
-    expect((await db.getRepository(Trip).findOneByOrFail({ id: f.trip.id })).status).toBe('ongoing');
+    expect(await db.getRepository(Trip).findOneByOrFail({ id: f.trip.id })).toMatchObject({ status: 'ongoing', availableSeats: 4 });
     expect(f.bookings.settleDriverInterruptionFare).not.toHaveBeenCalled();
     const [first, second] = await Promise.all([f.create(a.recoveryId!), f.create(a.recoveryId!)]);
     expect(first.id).toBe(second.id);
@@ -306,7 +309,11 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     const state = await f.service.choose(f.booking.id, f.passenger.id, { ...f.dto, mode: 'driver_stop' });
     expect(state.canSearch).toBe(false); expect((await f.readBooking()).status).toBe('accepted');
     await expect(f.create(state.recoveryId!)).rejects.toThrow('règlement');
+    const seats = async () => (await db.getRepository(Trip).findOneByOrFail({ id: f.trip.id })).availableSeats;
+    expect(await seats()).toBe(3);
     await f.bookings.confirmPassengerTripInterruption(f.booking.id, f.driver.id);
+    expect(await seats()).toBe(4);
+    expect(f.cache.del).toHaveBeenCalledWith(CacheService.getTripsListKey('all'));
     expect((await f.service.read(f.booking.id, f.passenger.id)).canSearch).toBe(false);
     // Fixture payment state only: no wallet/provider action.
     await db.getRepository(Booking).update(f.booking.id, { paymentStatus: BookingPaymentStatus.SUCCEEDED });
@@ -320,6 +327,7 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     const stops = await db.getRepository(PassengerTripInterruptionRequest).findBy({ bookingId: f.booking.id });
     expect(stops).toHaveLength(1); expect(stops[0].status).toBe('completed');
     expect(Boolean(stops[0].confirmedByDriverId)).toBe(booking.droppedOff);
+    expect((await db.getRepository(Trip).findOneByOrFail({ id: f.trip.id })).availableSeats).toBe(4);
   });
   it('cash collection unlocks a normal stop without creating an electronic payment', async () => {
     const f = await fixture();

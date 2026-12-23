@@ -5,6 +5,7 @@ import { ONGOING_DRIVER_POSITION_SQL, STALE_ONGOING_POSITION_RANK_SQL, STALE_PRE
 import { ONGOING_ALERT_LOCATION_SQL, PRESENCE_ALERT_LOCATION_SQL } from './driver-alert-location-policy';
 import { ELIGIBLE_DRIVER_ACCOUNT_SQL, NEARBY_DRIVER_RADIUS_METERS } from './nearby-driver-policy';
 import { driverRequestConflictSql } from './driver-schedule-policy';
+import { unansweredBeforeEdit } from './request-renewal';
 import { requestVehicleTypes } from '../request-vehicle-types';
 
 export interface QueueCandidate { driverId: string; vehicleId: string; seats: number; existingTripId: string | null }
@@ -33,13 +34,16 @@ export async function lockQueuedCandidates(manager: EntityManager, request: Trip
 
 async function candidates(manager: EntityManager, request: TripRequest, driverIds?: string[], limit = 1): Promise<QueueCandidate[]> {
   if (!request.departurePoint) return [];
+  // Keep the original indexed anti-join for unedited requests.
+  const historyFilter = request.dispatchRenewedAt
+    ? ' AND NOT ' + unansweredBeforeEdit('o', driverIds ? '$13::timestamptz' : '$11::timestamptz') : '';
   // MATERIALIZED + LIMIT keeps the costly vehicle/KYC/spatial checks downstream
   // of a bounded driver wave. Busy drivers are skipped using invitation indexes,
   // in Redis order, without doing those checks for the rest of the cached IDs.
   const queued = driverIds ? `queued_driver AS MATERIALIZED (
     SELECT driver.id, q.position FROM unnest($11::uuid[]) WITH ORDINALITY AS q(id, position)
     JOIN users driver ON driver.id = q.id
-    WHERE NOT EXISTS (SELECT 1 FROM trip_request_dispatch_offers o WHERE o."requestId" = $7 AND o."driverId" = driver.id)
+    WHERE NOT EXISTS (SELECT 1 FROM trip_request_dispatch_offers o WHERE o."requestId" = $7 AND o."driverId" = driver.id${historyFilter})
       AND NOT EXISTS (SELECT 1 FROM trip_request_dispatch_offers o WHERE o."driverId" = driver.id AND o.status = 'pending')
     ORDER BY q.position LIMIT $12 FOR NO KEY UPDATE OF driver SKIP LOCKED
   ),` : '';
@@ -47,7 +51,7 @@ async function candidates(manager: EntityManager, request: TripRequest, driverId
   // eligible set can repeatedly scan every pending offer for every candidate.
   // This is only discovery pruning; reservation still rechecks under SQL locks.
   const uninvited = (driver: string) => driverIds ? '' : `AND
-    NOT EXISTS (SELECT 1 FROM trip_request_dispatch_offers o WHERE o."requestId" = $7 AND o."driverId" = ${driver})
+    NOT EXISTS (SELECT 1 FROM trip_request_dispatch_offers o WHERE o."requestId" = $7 AND o."driverId" = ${driver}${historyFilter})
     AND NOT EXISTS (SELECT 1 FROM trip_request_dispatch_offers o WHERE o."driverId" = ${driver} AND o.status = 'pending')`;
   return manager.query(`WITH ${queued} eligible AS (
     SELECT p."driverId", v.id AS "vehicleId",
@@ -99,5 +103,5 @@ async function candidates(manager: EntityManager, request: TripRequest, driverId
     LIMIT 50`}`,
     [request.passengerId, requestVehicleTypes(request), request.numberOfSeats, ...request.departurePoint.coordinates,
       NEARBY_DRIVER_RADIUS_METERS, request.id, request.departureDateMin, request.maxPricePerSeat, request.paymentMode,
-      ...(driverIds ? [driverIds, limit] : [])]);
+      ...(driverIds ? [driverIds, limit] : []), ...(request.dispatchRenewedAt ? [request.dispatchRenewedAt] : [])]);
 }

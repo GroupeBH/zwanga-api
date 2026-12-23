@@ -1,7 +1,11 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ServiceUnavailableException } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
+import { assertPublicDestination } from '../otp/public-otp.policy';
+import { guestRideSettings } from '../guest-rides/guest-origin';
 import { Transform } from 'class-transformer';
 import { Equals, IsString, MaxLength } from 'class-validator';
 import type { EntityManager } from 'typeorm';
+import { createHash, randomUUID } from 'node:crypto';
 
 export class GuestPassengerDto {
   @IsString() @MaxLength(80)
@@ -17,7 +21,25 @@ export class GuestPassengerDto {
 }
 
 export interface GuestContact { name: string; phone: string }
-export interface GuestRecord extends GuestContact { consentedAt: string }
+export interface GuestRecord extends GuestContact { consentedAt: string; guestId?: string }
+
+// Only gate new contacts. Linked bookings must still complete an existing request.
+export function newGuestRecord(config: ConfigService | undefined, input?: GuestPassengerDto, recoveryId?: string) {
+  if (input === undefined) return null;
+  const settings = guestRideSettings(config);
+  if (!config || !settings)
+    throw new ServiceUnavailableException({
+      code: 'GUEST_RIDES_UNAVAILABLE',
+      message: 'Les trajets pour un invité sont temporairement indisponibles.',
+    });
+  const guest = guestRecord(input, recoveryId)!;
+  assertPublicDestination(config, guest.phone.slice(1));
+  if (settings.test && createHash('sha256').update(guest.phone).digest('hex') !== settings.test.phoneHash)
+    throw new BadRequestException({
+      code: 'GUEST_TEST_RECIPIENT_REQUIRED', message: 'Utilisez le numéro invité prévu pour le test.',
+    });
+  return guest;
+}
 
 export function guestRecord(input: GuestPassengerDto | undefined, recoveryId?: string): GuestRecord | null {
   if (input === undefined) return null;
@@ -30,7 +52,7 @@ export function guestRecord(input: GuestPassengerDto | undefined, recoveryId?: s
   const phone = /^(?:0|243)?[1-9]\d{8}$/.test(number) ? '+243' + number.slice(-9) : number.replace(/^00/, '+');
   if (!/^\+[1-9]\d{7,14}$/.test(phone) || (phone.startsWith('+243') && !/^\+243[1-9]\d{8}$/.test(phone)))
     throw new BadRequestException('Indiquez le numéro de la personne qui voyage, avec son indicatif.');
-  return { name, phone, consentedAt: new Date().toISOString() };
+  return { name, phone, guestId: randomUUID(), consentedAt: new Date().toISOString() };
 }
 
 export function assertGuestIdentity(request: { isGuestRide?: boolean }, requiresKyc?: boolean) {

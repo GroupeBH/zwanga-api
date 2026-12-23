@@ -25,6 +25,7 @@ function fixture(rows: ReturnType<typeof request>[]) {
     'clone',
     'select',
     'addSelect',
+    'leftJoin',
     'orderBy',
     'addOrderBy',
     'limit',
@@ -65,10 +66,20 @@ describe('Search/Home request availability independent of expiration persistence
     const { service, repository, query } = fixture([row]);
     expect(await service.findAll('driver', true)).toEqual([]);
     expect(query.limit).toHaveBeenCalledWith(10);
-    expect(query.orderBy).toHaveBeenCalledWith(expect.stringContaining('ST_Distance'), 'ASC');
+    expect(query.addOrderBy).toHaveBeenCalledWith(expect.stringContaining('ST_Distance'), 'ASC');
     expect(query.getCount).not.toHaveBeenCalled();
     expect(repository.find.mock.calls[0][0].where.id.objectLiteralParameters.homeRequestIds).toEqual([row.id]);
     expect(service['sanitizeTripRequest']).not.toHaveBeenCalled();
+  });
+
+  it('Home exposes a renewed invitation only within its recipient window', async () => {
+    const row = request({ departureDateMax: new Date(now.getTime() + 600000) });
+    const { service, query } = fixture([row]);
+    const expiresAt = new Date(now.getTime() + 40000);
+    query.getRawMany.mockResolvedValueOnce([{ id: row.id, renewed: true, invitationId: 'fresh', expiresAt }]);
+    expect(await service.findAll('driver', true)).toMatchObject([{ renewedInvitation: { id: 'fresh', expiresAt } }]);
+    query.getRawMany.mockResolvedValueOnce([{ id: row.id, renewed: true, invitationId: 'old', expiresAt: now }]);
+    expect(await service.findAll('driver', true)).toMatchObject([{ renewedInvitation: null }]);
   });
 
   it('Home with no eligible IDs performs no relation hydration', async () => {
