@@ -1,3 +1,4 @@
+import { hasDriverPassengerSql } from './driver-schedule-policy';
 import { SequentialDispatchService } from './sequential-dispatch.service';
 import { driverDemandZones } from './demand-zones';
 import { claimApproachSearch } from './approach-dispatch';
@@ -44,6 +45,24 @@ interface DispatchOffer {
   id: string; requestId: string; driverId: string; vehicleId: string;
   seats: number; status: string; expiresAt: Date; phase?: 'driver' | 'passenger' | 'accepting';
 }
+
+interface DriverPresenceState {
+  usable: boolean;
+  activeTripId: string | null;
+  vehicleId: string | null;
+  leaseId: string | null;
+  seats: number | null;
+  expiresAt: Date | null;
+  updatedAt: Date | null;
+  discoveryEnabled: boolean | null;
+  alertLocationFresh: boolean | null;
+}
+
+// Discovery only. Starting a second simultaneous navigation is still forbidden.
+const ACTIVE_DRIVER_TRIP_SQL = `SELECT t.id FROM trips t WHERE t."driverId"=$1
+  AND (t.status='ongoing' OR (t.status='upcoming' AND t."startedAt" IS NOT NULL))
+  AND ${hasDriverPassengerSql('t')}
+  ORDER BY (t.status='ongoing') DESC, t."startedAt" DESC, t.id LIMIT 1`;
 
 @Injectable()
 export class DriverDispatchService {
@@ -100,18 +119,43 @@ export class DriverDispatchService {
 
   async status(driverId: string) {
     if (!this.enabled) return { enabled: false, available: false, pendingOfferId: null };
-    const [presence] = await this.db.query(`SELECT "vehicleId", "leaseId", seats, "expiresAt", "updatedAt", "discoveryEnabled",
+    const [state] = await this.db.query<DriverPresenceState[]>(
+      `SELECT p."vehicleId", p."leaseId", p.seats, p."expiresAt", p."updatedAt", p."discoveryEnabled",
+      (${USABLE_DRIVER_LOCATION_SQL}) IS TRUE AS "usable",
+      (${ACTIVE_DRIVER_TRIP_SQL}) AS "activeTripId",
       (${PRESENCE_ALERT_LOCATION_SQL} OR EXISTS (SELECT 1 FROM trips t WHERE t."driverId"=p."driverId"
         AND t.status='ongoing' AND ${ONGOING_ALERT_LOCATION_SQL})) AS "alertLocationFresh"
-      FROM driver_dispatch_presence p WHERE "driverId" = $1 AND ${USABLE_DRIVER_LOCATION_SQL}`, [driverId]);
-    const [offer] = await this.db.query(`SELECT o.id FROM trip_request_dispatch_offers o
+      FROM (SELECT $1::uuid AS id) d LEFT JOIN driver_dispatch_presence p ON p."driverId" = d.id`,
+      [driverId],
+    );
+    const presence = state?.usable
+      ? {
+          vehicleId: state.vehicleId,
+          leaseId: state.leaseId,
+          seats: state.seats,
+          expiresAt: state.expiresAt,
+          updatedAt: state.updatedAt,
+          discoveryEnabled: state.discoveryEnabled,
+          alertLocationFresh: state.alertLocationFresh,
+        }
+      : null;
+    const [offer] = await this.db.query<{ id: string }[]>(
+      `SELECT o.id FROM trip_request_dispatch_offers o
       JOIN trip_requests r ON r.id = o."requestId"
       WHERE o."driverId" = $1 AND o.status = 'pending' AND o."expiresAt" > now()
       AND COALESCE(to_jsonb(o)->>'phase','driver')='driver'
       AND r.status = 'pending' AND ${requestDriverProximitySql('r.id', '$1')} LIMIT 1`, [driverId]);
-    const available = Boolean(presence) && !(await this.isBusy(this.db.manager, driverId));
+    const available =
+      Boolean(presence) &&
+      !state?.activeTripId &&
+      !(await this.isBusy(this.db.manager, driverId));
     // The driver's choice survives network loss and temporary schedule conflicts.
-    return { enabled: true, driverOnline: Boolean(presence), available, presence: presence ?? null,
+    return {
+      enabled: true,
+      driverOnline: Boolean(presence),
+      available,
+      presence,
+      activeTripId: state?.activeTripId ?? null,
       pendingOfferId: offer?.id ?? null, responseSeconds: this.responseSeconds,
       automatic: true, positionFreshSeconds: this.positionSeconds,
       needsLocationRefresh: presence?.alertLocationFresh !== true,
@@ -137,6 +181,21 @@ export class DriverDispatchService {
       const driver = await manager.getRepository(User).findOneBy({ id: driverId });
       if (!driver) throw new NotFoundException('Conducteur introuvable.');
       await assertDriverCanOperate(manager, driver);
+      if (activate) {
+        await manager.query(
+          'SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE',
+          [driverId],
+        );
+        const [active] = await manager.query<{ id: string }[]>(
+          ACTIVE_DRIVER_TRIP_SQL,
+          [driverId],
+        );
+        if (active)
+          throw new ConflictException({
+            code: 'ACTIVE_TRIP_REQUIRES_FINISH',
+            message: 'Trajet en cours.',
+          });
+      }
       const [previous] = await manager.query('SELECT * FROM driver_dispatch_presence WHERE "driverId" = $1 FOR UPDATE', [driverId]);
       if (previous?.discoveryEnabled === false && !activate) return false;
       if (liveOnly && previous?.discoveryEnabled !== true) return false;
@@ -211,6 +270,15 @@ export class DriverDispatchService {
       const retired = await this.db.transaction(async manager => {
         await setDispatchTransactionTimeouts(manager);
         await manager.query('SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE', [driverId]);
+        const [active] = await manager.query<{ id: string }[]>(
+          `${ACTIVE_DRIVER_TRIP_SQL} FOR UPDATE`,
+          [driverId],
+        );
+        if (active)
+          throw new ConflictException({
+            code: 'ACTIVE_TRIP_REQUIRES_FINISH',
+            message: 'Terminez votre trajet avant de vous mettre hors ligne.',
+          });
         await manager.query(`UPDATE driver_dispatch_presence SET "expiresAt"=now(), "discoveryEnabled"=false
           WHERE "driverId"=$1`, [driverId]);
         return manager.query<{ requestId: string }[]>(`WITH retired AS (
@@ -230,12 +298,25 @@ export class DriverDispatchService {
       return this.status(driverId);
     }
     const newlyAvailable = await this.db.transaction(async (manager) => {
+      await manager.query(
+        'SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE',
+        [driverId],
+      );
       const driver = await manager.getRepository(User).findOneBy({ id: driverId });
       if (!driver) throw new NotFoundException('Conducteur introuvable.');
       await assertDriverCanOperate(manager, driver);
       const vehicle = await manager.getRepository(Vehicle).findOneBy({ id: body.vehicleId, ownerId: driverId, isActive: true });
       if (!vehicle || (getVehicleMaxSeats(vehicle.type) ?? 20) < body.seats!)
         throw new BadRequestException('Choisissez un véhicule actif et un nombre de places compatible.');
+      const [active] = await manager.query<{ id: string }[]>(
+        ACTIVE_DRIVER_TRIP_SQL,
+        [driverId],
+      );
+      if (active)
+        throw new ConflictException({
+          code: 'ACTIVE_TRIP_REQUIRES_FINISH',
+          message: 'Trajet en cours.',
+        });
       if (await this.isBusy(manager, driverId)) throw new ConflictException('Vous avez déjà un trajet ou une commande à prendre en charge.');
       if (body.leaseId) {
         // A late heartbeat must never reactivate an offline/assigned driver or a newer vehicle selection.

@@ -256,7 +256,7 @@ describe('NotificationService critical push reliability', () => {
       expect(delivery).toHaveBeenCalledWith(urgent, true);
       expect(f.notificationRepository.query).toHaveBeenCalledWith(
         expect.stringContaining("notification.data ->> 'type' = ANY($1::text[])"),
-        expect.arrayContaining([['new_booking', 'driver_dispatch_offer', 'trip_request_nearby', 'booking_response', 'trip_request_accepted', 'driver_offer', 'offer_accepted']]));
+        expect.arrayContaining([['new_booking', 'driver_dispatch_offer', 'trip_request_nearby', 'booking_response', 'trip_request_accepted', 'driver_offer', 'offer_accepted', 'safety_admin_alert']]));
       expect(f.notificationRepository.query).toHaveBeenCalledWith(
         expect.stringContaining("NOT (COALESCE(notification.data ->> 'type', '') = ANY($1::text[]))"), expect.any(Array));
       expect(f.queryBuilder.take).toHaveBeenCalledWith(5);

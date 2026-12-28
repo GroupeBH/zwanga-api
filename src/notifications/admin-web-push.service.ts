@@ -123,7 +123,7 @@ export class AdminWebPushService {
         ON CONFLICT("notificationId","subscriptionId") DO NOTHING`);
       await this.db.query(`INSERT INTO admin_web_push_deliveries("notificationId","subscriptionId")
         SELECT n.id,s.id FROM notifications n JOIN admin_web_push_subscriptions s ON s."userId"=n."userId"
-        WHERE n.data->>'type'='rescue_support_alert' AND n."isActive" AND NOT n."isRead"
+        WHERE n.data->>'type' IN ('rescue_support_alert','safety_admin_alert') AND n."isActive" AND NOT n."isRead"
           AND n."createdAt">now()-interval '30 minutes' AND n."createdAt">=s."createdAt"
         ON CONFLICT("notificationId","subscriptionId") DO NOTHING`);
       const token = randomUUID();
@@ -153,7 +153,7 @@ export class AdminWebPushService {
       WHERE d.id=$1 AND d."leaseToken"=$2 AND d.status='pending' AND d.attempts<=6
         AND n."createdAt">now()-interval '1 day' AND n."isActive" AND NOT n."isRead"
         AND u.role IN ('admin','super_admin') AND u."isActive" AND u.status='active'
-        AND (r.status='PENDING' OR n.data->>'type'='rescue_support_alert')`,
+        AND (r.status='PENDING' OR n.data->>'type' IN ('rescue_support_alert','safety_admin_alert'))`,
       [id, token],
     );
     if (!row || !await rescueSupportPushAllowed(this.db.manager, row)) {
@@ -161,7 +161,7 @@ export class AdminWebPushService {
       return;
     }
     try {
-      const rescue = row.data?.type === 'rescue_support_alert';
+      const rescue = row.data?.type === 'rescue_support_alert' || row.data?.type === 'safety_admin_alert';
       validatePushEndpoint(row.endpoint);
       // Node 24 supports this synchronous ESM package; load only when sending.
       const webPush: typeof import('web-push') = require('web-push');
@@ -171,7 +171,7 @@ export class AdminWebPushService {
           keys: { p256dh: row.p256dh, auth: row.auth },
         },
         JSON.stringify(rescue ? {
-          type: 'rescue_support_alert', ticketId: row.data.ticketId, notificationId: row.notificationId,
+          type: row.data.type, ticketId: row.data.ticketId, notificationId: row.notificationId,
         } : {
           title: 'Nouvelle demande d’un agent',
           body: 'Une demande attend votre décision dans Zwanga Admin.',

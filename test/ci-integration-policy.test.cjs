@@ -1,7 +1,25 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
+const { globSync, readFileSync } = require('node:fs');
 const yaml = require('js-yaml');
+
+// Resolve the simple Node test lists used by verify, including package scripts.
+// A mention in a comment or in the deployment job is not test coverage.
+function missingNodeTests(commands) {
+  const { scripts } = JSON.parse(readFileSync('package.json', 'utf8'));
+  const covered = new Set();
+  for (const line of commands.split('\n')) {
+    const npm = line.trim().match(/^npm run (test:[\w:-]+)$/);
+    const command = npm ? scripts[npm[1]] : line.trim();
+    if (!command?.startsWith('node --test ')) continue;
+    for (const pattern of command.split(/\s+/).slice(2)) {
+      if (!pattern.startsWith('test/') || !pattern.endsWith('.test.cjs')) continue;
+      for (const path of globSync(pattern)) covered.add(path);
+    }
+  }
+  return globSync('test/**/*.test.cjs').filter(path => !covered.has(path));
+}
+
 for (const file of ['deploy.yml', 'deploy-staging.yml']) test(`${file}: integration tests and security checks cannot silently be omitted`, () => {
   const workflow = yaml.load(readFileSync(`.github/workflows/${file}`, 'utf8'));
   const steps = workflow.jobs.verify.steps;
@@ -22,6 +40,10 @@ for (const file of ['deploy.yml', 'deploy-staging.yml']) test(`${file}: integrat
     if (step.uses?.startsWith('actions/checkout@')) assert.equal(step.with['persist-credentials'], false);
   }
   const commands = steps.map(step => step.run || '').join('\n');
+  assert.deepEqual(missingNodeTests(commands), [], `${file}: missing Node tests`);
+  assert.match(commands, /^\s*npm run test:e2e -- --runInBand\s*$/m);
+  assert.match(commands, /^\s*node test\/run-background-jobs-redis\.cjs\s*$/m);
+  assert.match(commands, /^\s*node test\/run-location-history-redis\.cjs\s*$/m);
   assert.equal(workflow.env.TZ, 'UTC', 'Node and disposable PostgreSQL must agree on UTC');
   for (const flag of ['INSTALLATION_UPDATES', 'ACCOUNT_LIFECYCLE', 'MIXED_CASH', 'RESILIENCE', 'TRIP_SEARCH', 'PERFORMANCE', 'NEARBY_RING', 'PAID_SUBSIDY', 'ZONES', 'ASSET', 'PRO_CREDIT',
     'MOBILE', 'CO_PASSENGERS', 'DRIVER_QR', 'PAYMENT_ARRIVAL', 'FINANCIAL_RECOVERY', 'ARRIVAL', 'WELCOME_BONUS', 'TOKEN_VALUE', 'REFERRAL', 'KYC_REVIEW', 'AUDIT']) {

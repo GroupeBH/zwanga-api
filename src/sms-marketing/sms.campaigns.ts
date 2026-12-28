@@ -1,4 +1,14 @@
-import { assertManagerAudience, assertManagerBudget, assertManagerCampaign, managerCampaignFilter } from './sms.manager';
+import {
+  assertManagerAudience,
+  assertManagerBudget,
+  assertManagerCampaign,
+  managerCampaignFilter,
+} from './sms.manager';
+import {
+  retentionEnabled,
+  validateRetention,
+  whatsappTemplate,
+} from './retention.policy';
 import { Injectable } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { SmsRepository } from './sms.repository';
@@ -38,6 +48,7 @@ export class SmsCampaignsService {
       );
   }
   validate(d: SmsDraftDto | SmsEstimateDto) {
+    validateRetention(this.config, d.audience, d.message);
     validateMessage(d.message, this.config.suffix());
     if ('name' in d && !d.name.trim())
       smsError('SMS_INVALID_NAME', 'Saisissez un nom de campagne.');
@@ -49,6 +60,8 @@ export class SmsCampaignsService {
       return {
         enabled: this.config.enabled,
         provider: 'mobishastra',
+        retention: retentionEnabled(this.config),
+        whatsappMessage: whatsappTemplate(this.config)?.message ?? null,
         configured: this.transport.configured(),
         senderId: this.config.sender,
         credits: { balance: null, checkedAt: null },
@@ -84,7 +97,12 @@ export class SmsCampaignsService {
       return this.createIn(m, actor, user.role, dto);
     });
   }
-  private async createIn(m: EntityManager, actor: string, role: string, dto: SmsCreateDto) {
+  private async createIn(
+    m: EntityManager,
+    actor: string,
+    role: string,
+    dto: SmsCreateDto,
+  ) {
     const key = `create:${actor}:${dto.requestId}`;
     const body = {
       name: dto.name.trim(),
@@ -182,8 +200,11 @@ export class SmsCampaignsService {
   }
   recipients(actor: string, id: string, page: SmsPageDto) {
     return this.repository.transaction(async (m) => {
-      const user = await this.repository.actor(m, actor, 'sms.read');
-      if (user.role === 'marketing_manager') smsError('SMS_FORBIDDEN', 'Liste nominative réservée.', 403);
+      const user = (await this.repository.actor(m, actor, 'sms.read')) as {
+        role: string;
+      };
+      if (user.role === 'marketing_manager')
+        smsError('SMS_FORBIDDEN', 'Liste nominative réservée.', 403);
       return this.repository.recipients(m, id, page);
     });
   }
@@ -252,8 +273,10 @@ export class SmsCampaignsService {
       this.checkSize(estimate.recipients);
       await assertManagerBudget(m, user.role, estimate.credits);
       if (
+        (c.audience.retention &&
+          estimate.recipients !== dto.expectedRecipients) ||
         Math.abs(estimate.recipients - dto.expectedRecipients) >
-        Math.max(10, dto.expectedRecipients * 0.1)
+          Math.max(10, dto.expectedRecipients * 0.1)
       )
         smsError(
           'SMS_AUDIENCE_CHANGED',
@@ -314,7 +337,9 @@ export class SmsCampaignsService {
   resume(actor: string, id: string, revision: number) {
     this.assertConfigured();
     return this.repository.transaction(async (m) => {
-      const user = await this.repository.actor(m, actor, 'sms.send');
+      const user = (await this.repository.actor(m, actor, 'sms.send')) as {
+        role: string;
+      };
       const c = await this.repository.lock(m, id, revision);
       assertManagerCampaign(user.role, c);
       await assertManagerBudget(m, user.role, 1);
@@ -339,14 +364,30 @@ export class SmsCampaignsService {
         const estimate = await this.audience.estimate(m, c.audience, c.message);
         this.checkSize(estimate.recipients);
         await assertManagerBudget(m, user.role, estimate.credits);
-        if (user.role === 'marketing_manager' && c.pauseReason === 'SMS_AUDIENCE_CHANGED')
-          smsError('SMS_AUDIENCE_CHANGED', 'Dupliquez la campagne pour confirmer sa nouvelle audience.', 409);
+        if (
+          user.role === 'marketing_manager' &&
+          c.pauseReason === 'SMS_AUDIENCE_CHANGED'
+        )
+          smsError(
+            'SMS_AUDIENCE_CHANGED',
+            'Dupliquez la campagne pour confirmer sa nouvelle audience.',
+            409,
+          );
       }
       if (user.role === 'marketing_manager') {
-        const [runtime] = await m.query('SELECT "pauseReason" FROM sms_runtime WHERE id=1 FOR UPDATE');
-        if (runtime.pauseReason) smsError('SMS_FORBIDDEN', 'Un administrateur doit réactiver le service SMS.', 403);
+        const [runtime] = await m.query<{ pauseReason: string | null }[]>(
+          'SELECT "pauseReason" FROM sms_runtime WHERE id=1 FOR UPDATE',
+        );
+        if (runtime.pauseReason)
+          smsError(
+            'SMS_FORBIDDEN',
+            'Un administrateur doit réactiver le service SMS.',
+            403,
+          );
       } else {
-        await m.query('UPDATE sms_runtime SET "pauseReason"=NULL,failures=0 WHERE id=1');
+        await m.query(
+          'UPDATE sms_runtime SET "pauseReason"=NULL,failures=0 WHERE id=1',
+        );
       }
       await m.query(
         `UPDATE sms_campaigns SET status=CASE WHEN "startedAt" IS NULL THEN 'scheduled' ELSE 'sending' END,

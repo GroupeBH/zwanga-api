@@ -23,6 +23,16 @@ resource "aws_iam_role_policy_attachment" "ecs_task_execution" {
 
 data "aws_iam_policy_document" "ecs_task_execution_secrets" {
   statement {
+    sid     = "ExcludeRestoreCredentials"
+    effect  = "Deny"
+    actions = ["ssm:GetParameter", "ssm:GetParameters"]
+    resources = [
+      local.database_import_source_url_parameter_arn,
+      "${local.database_parameter_arn}/RESTORE_URL",
+    ]
+  }
+
+  statement {
     sid    = "ReadRuntimeParameters"
     effect = "Allow"
     actions = [

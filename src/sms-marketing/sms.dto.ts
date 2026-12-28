@@ -22,6 +22,10 @@ import {
 } from 'class-validator';
 
 export class SmsAudienceDto extends MarketingFilterDto {
+  @IsOptional() @IsIn(['inactive', 'probable']) retention?:
+    'inactive' | 'probable';
+  @IsOptional() @IsIn(['sms', 'whatsapp']) retentionChannel?:
+    'sms' | 'whatsapp';
   @IsOptional() @IsInt() @Min(1) @Max(50) controlPercent?: number;
   @IsOptional() @IsUUID('4') experimentId?: string;
   @IsArray()

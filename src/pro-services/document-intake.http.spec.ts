@@ -1,3 +1,7 @@
+import { DocumentCallbackController } from './document-callback.controller';
+import { ProServiceStore } from './pro-service.store';
+import { FileUploadService } from '../common/services/file-upload.service';
+import { KycEvidenceService } from '../users/kyc-evidence/kyc-evidence.service';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
@@ -18,10 +22,18 @@ describe('document intake HTTP boundaries with a synthetic session', () => {
     submit: jest.fn().mockResolvedValue({ id }),
     appointment: jest.fn().mockResolvedValue({ id }),
   };
+  const manager = { findOneBy: jest.fn().mockResolvedValue(null), findOne: jest.fn() };
+  const store = { db: { manager }, create: jest.fn().mockResolvedValue({ id }),
+    requireCase: jest.fn().mockResolvedValue({ ownerId: userId, serviceCode: 'documents' }),
+    audit: jest.fn().mockResolvedValue(undefined) };
+  const files = { saveFile: jest.fn().mockResolvedValue('kyc/test.jpg'), deleteFile: jest.fn().mockResolvedValue(undefined),
+    getPresignedUrlIfS3Key: jest.fn().mockResolvedValue('https://example.invalid/id') };
+  const evidence = { list: jest.fn(), details: jest.fn(), file: jest.fn() };
   beforeAll(async () => {
     const module = await Test.createTestingModule({
-      controllers:[DocumentIntakeController],
-      providers:[{provide: DocumentIntakeService, useValue: service}],
+      controllers:[DocumentIntakeController, DocumentCallbackController],
+      providers:[{provide: DocumentIntakeService, useValue: service}, {provide: ProServiceStore, useValue: store},
+        {provide: FileUploadService, useValue: files}, {provide: KycEvidenceService, useValue: evidence}],
     }).overrideGuard(JwtAuthGuard).useValue({canActivate:()=>true}).compile();
     app = module.createNestApplication();
     app.use((req, _res, next) => { req.user = { userId, role: req.headers['test-role'] ?? 'driver' }; next(); });
@@ -31,6 +43,52 @@ describe('document intake HTTP boundaries with a synthetic session', () => {
     await app.init();
   });
   afterAll(async()=>{ await app?.close(); });
+  it('accepts one ID or a server-resolved KYC without a signature and rejects extra files or forged evidence', async () => {
+    const http = request(app.getHttpServer());
+    const data = { contactConsent: true, submissionKey: randomUUID(), source:'upload',
+      application:{documentVehicleType:'moto',fullName:'Demo user',phone:'0000000000',documents:['carte-rose'],vehicleDescription:'',plate:'',description:''} };
+    const send = (fields: object) => http.post('/pro-services/mine/document-callback').field('data', JSON.stringify(fields));
+    manager.findOne.mockResolvedValue(null);
+    await http.get('/pro-services/mine/document-identity').expect(200,{source:'upload'});
+    await send(data).expect(400);
+    await send({...data,kycId:id}).attach('identity',Buffer.from('x'),'x.jpg').expect(400);
+    await send(data).attach('identity',Buffer.from('x'),'x.jpg').attach('identity',Buffer.from('y'),'y.jpg').expect(400);
+    await send(data).attach('identity',Buffer.from('x'),'x.jpg').expect(201,{id});
+    manager.findOne.mockResolvedValue({ id, status:'approved' });
+    await http.get('/pro-services/mine/document-identity').expect(200,{source:'kyc'});
+    await send({...data,source:'kyc',contactConsent:false}).expect(400);
+    await send({...data,source:'kyc'}).expect(201,{id});
+    expect(store.create).toHaveBeenLastCalledWith(expect.objectContaining({serviceCode:'documents'}),userId,
+      expect.objectContaining({source:'kyc'}));
+    expect(files.saveFile).toHaveBeenCalledTimes(1);
+  });
+  it('guards case photos, checks their revision and reads only the matching approved identity', async () => {
+    const http = request(app.getHttpServer());
+    const path = '/pro-services/admin/cases/'+id+'/identity/';
+    const reference = randomUUID();
+    const event = { id:reference, actorId:userId, detail:{kycId:id} };
+    await http.post(path+'identity').send({reference}).expect(403);
+    const read = (kind: string) => http.post(path+kind).set('test-role',UserRole.ADMIN).send({reference});
+    manager.findOne.mockResolvedValueOnce({...event,id:randomUUID()});
+    await read('identity').expect(404);
+    manager.findOne.mockResolvedValueOnce(event).mockResolvedValueOnce({id,status:'approved',cniFrontUrl:'kyc/test.jpg'});
+    await read('identity').expect(201,{url:'https://example.invalid/id'});
+    expect(files.getPresignedUrlIfS3Key).toHaveBeenCalledWith('kyc/test.jpg',true);
+    manager.findOne.mockResolvedValueOnce(event).mockResolvedValueOnce({id,status:'approved',provider:'didit'});
+    evidence.list.mockResolvedValue([{id:'active',state:'ready'}]);
+    evidence.details.mockResolvedValue({files:[{kind:'document_front',index:0},{kind:'selfie',index:2}]});
+    evidence.file.mockResolvedValue(Buffer.from('photo'));
+    await read('portrait').expect(201,{url:'data:image/jpeg;base64,'+Buffer.from('photo').toString('base64')});
+    expect(evidence.file).toHaveBeenCalledWith(id,'active',2,userId);
+    manager.findOne.mockResolvedValueOnce(event).mockResolvedValueOnce({id,status:'approved',provider:'aws'});
+    await read('identity').expect(201);
+    expect(evidence.file).toHaveBeenLastCalledWith(id,'active',0,userId);
+    manager.findOne.mockResolvedValueOnce(event).mockResolvedValueOnce({id,status:'approved',provider:'aws'});
+    evidence.list.mockResolvedValue([{id:'expired',state:'ready',expiresAt:new Date(0)}]);
+    await read('portrait').expect(404);
+    expect(evidence.file).toHaveBeenCalledTimes(2);
+    expect(store.audit).toHaveBeenCalledTimes(3);
+  });
   it('restricts files and proposals to admin and rejects a proposal in the response route',async()=>{
     const http = request(app.getHttpServer());
     const base = '/pro-services/admin/cases/'+id;

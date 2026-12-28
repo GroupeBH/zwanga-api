@@ -10,6 +10,8 @@ import { User } from '../users/entities/user.entity';
 import { Trip } from '../trips/entities/trip.entity';
 import { Booking } from '../bookings/entities/booking.entity';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { SafetyAdminSmsModule } from './safety-admin-sms.module';
+import { SafetyAdminSmsScheduler } from './safety-admin-sms.scheduler';
 
 @Module({
   imports: [
@@ -23,9 +25,10 @@ import { NotificationsModule } from '../notifications/notifications.module';
     ]),
     ScheduleModule,
     NotificationsModule,
+    SafetyAdminSmsModule,
   ],
   controllers: [SafetyController],
-  providers: [SafetyService],
+  providers: [SafetyService, SafetyAdminSmsScheduler],
   exports: [SafetyService],
 })
 export class SafetyModule {}

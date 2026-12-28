@@ -101,7 +101,8 @@ const now = new Date('2026-12-06T12:00:00Z');
           driverId,
           requestId,
           options.status ?? 'ongoing',
-          new Date(now.getTime() - (options.age ?? ONGOING_EXPIRY_AGE_MS + 1)),
+          // The timestamp columns store UTC wall time, regardless of the test machine's zone.
+          new Date(now.getTime() - (options.age ?? ONGOING_EXPIRY_AGE_MS + 1)).toISOString(),
           options.missingPoint ?? false,
         ],
       );
@@ -118,7 +119,11 @@ const now = new Date('2026-12-06T12:00:00Z');
       return { id, driverId, passengerId, bookingId, requestId };
     }
     async function state(id: string) {
-      const [trip] = await db.query('SELECT * FROM trips WHERE id=$1', [id]);
+      const [trip] = await db.query(
+        `SELECT t.*, t."ongoingExpiryAnchorAt" AT TIME ZONE 'UTC' AS "anchorInstant"
+         FROM trips t WHERE id=$1`,
+        [id],
+      );
       const [booking] = await db.query(
         'SELECT * FROM bookings WHERE "tripId"=$1',
         [id],
@@ -149,7 +154,7 @@ const now = new Date('2026-12-06T12:00:00Z');
         expect(trip.ongoingExpiryAnchorAt).toBeInstanceOf(Date);
         expect((await state(paused.id)).trip.ongoingExpiryAnchorAt).toEqual(trip.ongoingExpiryAnchorAt);
         expect((await state(future.id)).trip.ongoingExpiryAnchorAt).toBeNull();
-        const anchor = trip.ongoingExpiryAnchorAt.getTime();
+        const anchor = trip.anchorInstant.getTime();
         expect(await repository.claim(new Date(anchor + EMPTY_ONGOING_EXPIRY_AGE_MS - 1))).toEqual([]);
         await db.query(`UPDATE trips SET "ongoingExpiryNextCheckAt"=now()-interval '1 minute'`);
         expect(await oldClaim()).toEqual([]);
@@ -159,7 +164,7 @@ const now = new Date('2026-12-06T12:00:00Z');
         // A pre-upgrade API writes only status. Its resume must invalidate the lease.
         await db.query(`UPDATE trips SET status='ongoing' WHERE id=$1`, [paused.id]);
         const changed = (await state(paused.id)).trip;
-        expect(changed.ongoingExpiryAnchorAt.getTime()).toBeGreaterThan(anchor);
+        expect(changed.anchorInstant.getTime()).toBeGreaterThan(anchor);
         expect(changed.ongoingExpiryLease).toBeNull();
         expect(await repository.expireEmpty(batch.find(c => c.id === paused.id)!, after)).toBe(false);
         expect(await repository.expireEmpty(batch.find(c => c.id === resumed.id)!, after)).toBe(true);
@@ -176,14 +181,22 @@ const now = new Date('2026-12-06T12:00:00Z');
       const resumed = await seed({ empty: true });
       const paused = await seed({ empty: true, status: 'upcoming' });
       const anchor = new Date(now.getTime() - EMPTY_ONGOING_EXPIRY_AGE_MS);
-      await db.query('UPDATE trips SET "ongoingExpiryAnchorAt"=$1', [anchor]);
+      await db.query('UPDATE trips SET "ongoingExpiryAnchorAt"=$1', [anchor.toISOString()]);
       expect(await repository.claim(now)).toHaveLength(0);
+      const before = (await state(paused.id)).trip;
+      expect(before).toMatchObject({ status: 'upcoming', expiredAt: null });
+      expect(before.startedAt).toBeInstanceOf(Date);
       const later = new Date(now.getTime() + 1);
       const batch = await repository.claim(later);
       expect(batch).toHaveLength(2);
       expect(await repository.expireEmpty(batch.find(c => c.id === paused.id)!, later)).toBe(true);
+      expect((await state(paused.id)).trip).toMatchObject({
+        status: 'expired',
+        expiredAt: later,
+        startedAt: before.startedAt,
+      });
       const original = (await state(resumed.id)).trip.startedAt;
-      await db.query('UPDATE trips SET "ongoingExpiryAnchorAt"=$2 WHERE id=$1', [resumed.id, now]);
+      await db.query('UPDATE trips SET "ongoingExpiryAnchorAt"=$2 WHERE id=$1', [resumed.id, now.toISOString()]);
       expect(await repository.expireEmpty(batch.find(c => c.id === resumed.id)!, later)).toBe(false);
       expect((await state(resumed.id)).trip.startedAt).toEqual(original);
     });
@@ -469,7 +482,7 @@ const now = new Date('2026-12-06T12:00:00Z');
       const recent = await seed({ empty: true });
       await db.query('UPDATE trips SET "startedAt"=$2 WHERE id=$1', [
         recent.id,
-        now,
+        now.toISOString(),
       ]);
       const legacy = await seed({
         age: EMPTY_ONGOING_EXPIRY_AGE_MS + 1,

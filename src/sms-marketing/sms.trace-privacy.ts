@@ -11,6 +11,7 @@ export function isSmsPrivateRequest(url?: string): boolean {
     /* Classify the raw path. */
   }
   return (
+    /(?:^|\/)mobile\/retention(?:\/|$)/i.test(path) ||
     /(?:^|\/)admin\/sms-marketing(?:\/|$)/i.test(path) ||
     /(?:^|\/)sms\/s(?:\/|$)/i.test(path)
   );

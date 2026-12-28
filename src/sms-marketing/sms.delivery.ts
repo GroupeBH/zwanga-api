@@ -1,8 +1,18 @@
-import { assertManagerCampaign, debitManagerBudget, managerBudget } from './sms.manager';
+import {
+  assertManagerCampaign,
+  debitManagerBudget,
+  managerBudget,
+} from './sms.manager';
+import {
+  retentionCtes,
+  retentionEnabled,
+  consentSql,
+  sendRetentionWhatsapp,
+} from './retention.policy';
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { randomUUID } from 'node:crypto';
-import { SmsRepository } from './sms.repository';
+import { type SmsCampaignRow, SmsRepository } from './sms.repository';
 import { SmsCampaignsService } from './sms.campaigns';
 import { SmsMarketingConfig } from './sms.config';
 import {
@@ -11,6 +21,25 @@ import {
 } from './mobishastra-marketing.transport';
 import { renderSms, smsError, smsLength } from './sms.policy';
 import { SmsTestDto } from './sms.dto';
+
+type QueueCampaign = Pick<
+  SmsCampaignRow,
+  'id' | 'kind' | 'audience' | 'createdById' | 'launchedById' | 'organizationId'
+>;
+type Recipient = {
+  id: string;
+  campaignId: string;
+  phone: string;
+  userId: string;
+  renderedText: string;
+  segments: number;
+};
+type RetentionCheck = {
+  consent: boolean;
+  isPhoneVerified: boolean;
+  segment: string;
+  blocked: string | null;
+};
 
 @Injectable()
 export class SmsDeliveryService implements OnModuleDestroy {
@@ -43,9 +72,14 @@ export class SmsDeliveryService implements OnModuleDestroy {
   async test(actor: string, id: string, dto: SmsTestDto) {
     this.campaigns.assertConfigured();
     const claimed = await this.repository.transaction(async (m) => {
-      const user = await this.repository.actor(m, actor, 'sms.write');
+      const user = (await this.repository.actor(m, actor, 'sms.write')) as {
+        role: string;
+        phone: string | null;
+        firstName: string | null;
+      };
       const c = await this.repository.lock(m, id);
       assertManagerCampaign(user.role, c);
+      if (c.audience.retention) this.campaigns.validate(c);
       const key = `test:${actor}:${dto.requestId}`;
       if (await this.repository.intent(m, key, id, dto)) {
         const [previous] = await m.query(
@@ -114,9 +148,16 @@ export class SmsDeliveryService implements OnModuleDestroy {
           'Le budget SMS est atteint ou un envoi vient de commencer. Patientez.',
           429,
         );
-      if (user.role === 'marketing_manager' && !(await debitManagerBudget(m,this.config.credits)))
-        smsError('SMS_MANAGER_BUDGET', 'Plafond quotidien marketing atteint.',409);
-      const [test] = await m.query(
+      if (
+        user.role === 'marketing_manager' &&
+        !(await debitManagerBudget(m, this.config.credits))
+      )
+        smsError(
+          'SMS_MANAGER_BUDGET',
+          'Plafond quotidien marketing atteint.',
+          409,
+        );
+      const [test] = await m.query<{ id: string }[]>(
         `INSERT INTO sms_test_sends("campaignId","actorId",revision,"requestKey",code,status)
         VALUES($1,$2,$3,$4,$5,'sending') RETURNING id`,
         [id, actor, c.revision, key, code],
@@ -124,7 +165,13 @@ export class SmsDeliveryService implements OnModuleDestroy {
       await this.repository.audit(m, actor, 'test_started', id, {
         revision: c.revision,
       });
-      return { testId: test.id, phone: user.phone, text, revision: c.revision };
+      return {
+        testId: test.id,
+        phone: user.phone,
+        text,
+        revision: c.revision,
+        wa: c.audience.retentionChannel === 'whatsapp',
+      };
     });
     if (claimed) {
       const allowed = await this.repository.transaction(async (m) => {
@@ -151,12 +198,18 @@ export class SmsDeliveryService implements OnModuleDestroy {
       });
       // No transaction or connection is retained during the provider call.
       const result: SmsResult = allowed
-        ? await this.transport
-            .send(claimed.phone, claimed.text)
-            .catch((): SmsResult => ({
-              accepted: false,
-              code: 'PROVIDER_NOT_CONFIRMED',
-            }))
+        ? claimed.wa
+          ? await sendRetentionWhatsapp(
+              this.config,
+              claimed.phone,
+              claimed.text,
+            )
+          : await this.transport
+              .send(claimed.phone, claimed.text)
+              .catch((): SmsResult => ({
+                accepted: false,
+                code: 'PROVIDER_NOT_CONFIRMED',
+              }))
         : { accepted: false, code: 'TEST_NO_LONGER_AUTHORIZED' };
       await this.repository.transaction(async (m) => {
         const c = await this.repository.lock(m, id);
@@ -195,8 +248,9 @@ export class SmsDeliveryService implements OnModuleDestroy {
   }
   async startScheduled() {
     await this.repository.transaction(async (m) => {
-      const [c] =
-        await m.query(`SELECT * FROM sms_campaigns WHERE status='scheduled' AND "scheduledAt"<=now()
+      const [c] = await m.query<
+        SmsCampaignRow[]
+      >(`SELECT * FROM sms_campaigns WHERE status='scheduled' AND "scheduledAt"<=now()
         ORDER BY "scheduledAt",id LIMIT 1 FOR UPDATE SKIP LOCKED`);
       if (!c) return;
       let senderRole: string;
@@ -210,20 +264,48 @@ export class SmsDeliveryService implements OnModuleDestroy {
         );
         return;
       }
+      if (c.audience.retention && !retentionEnabled(this.config)) {
+        await m.query(
+          `UPDATE sms_campaigns SET status='paused',"pauseReason"='RETENTION_DISABLED',revision=revision+1 WHERE id=$1`,
+          [c.id],
+        );
+        return;
+      }
       const estimate = await this.campaigns.audience.estimate(
         m,
         c.audience,
         c.message,
       );
       if (senderRole === 'marketing_manager') {
-        const changed = Math.abs(estimate.recipients - c.expectedRecipients) > Math.max(10, c.expectedRecipients * 0.1);
-        const reason = changed ? 'SMS_AUDIENCE_CHANGED'
-          : estimate.credits > (await managerBudget(m)).remaining ? 'SMS_MANAGER_BUDGET' : null;
+        const changed =
+          Math.abs(estimate.recipients - c.expectedRecipients) >
+          Math.max(10, c.expectedRecipients * 0.1);
+        const reason = changed
+          ? 'SMS_AUDIENCE_CHANGED'
+          : estimate.credits >
+              ((await managerBudget(m)) as { remaining: number }).remaining
+            ? 'SMS_MANAGER_BUDGET'
+            : null;
         if (reason) {
-          await m.query(`UPDATE sms_campaigns SET status='paused',"pauseReason"=$2,revision=revision+1,"updatedAt"=now() WHERE id=$1`, [c.id, reason]);
-          await this.repository.audit(m,null,'scheduled_paused',c.id,{reason});
+          await m.query(
+            `UPDATE sms_campaigns SET status='paused',"pauseReason"=$2,revision=revision+1,"updatedAt"=now() WHERE id=$1`,
+            [c.id, reason],
+          );
+          await this.repository.audit(m, null, 'scheduled_paused', c.id, {
+            reason,
+          });
           return;
         }
+      }
+      if (
+        c.audience.retention &&
+        estimate.recipients !== c.expectedRecipients
+      ) {
+        await m.query(
+          `UPDATE sms_campaigns SET status='paused',"pauseReason"='SMS_AUDIENCE_CHANGED',revision=revision+1 WHERE id=$1`,
+          [c.id],
+        );
+        return;
       }
       if (estimate.recipients > this.config.maxRecipients) {
         await m.query(
@@ -243,11 +325,16 @@ export class SmsDeliveryService implements OnModuleDestroy {
       });
     }, 'REPEATABLE READ');
   }
-  async claim() {
+  async claim(): Promise<
+    | (Recipient & { skipped: false; leaseId: string; wa: boolean })
+    | { skipped: true }
+    | null
+  > {
     return this.repository.transaction(async (m) => {
       // Un SMS d'agent (100 destinataires au plus) passe avant une longue campagne déjà commencée.
-      const [c] =
-        await m.query(`SELECT id,kind,"createdById","launchedById","organizationId" FROM sms_campaigns c WHERE status='sending'
+      const [c] = await m.query<
+        QueueCampaign[]
+      >(`SELECT id,kind,audience,"createdById","launchedById","organizationId" FROM sms_campaigns c WHERE status='sending'
         AND EXISTS(SELECT 1 FROM sms_campaign_recipients r WHERE r."campaignId"=c.id AND r.status='queued')
         ORDER BY kind='field' DESC,"startedAt",id LIMIT 1 FOR UPDATE SKIP LOCKED`);
       if (!c) return null;
@@ -261,13 +348,13 @@ export class SmsDeliveryService implements OnModuleDestroy {
         );
         return null;
       }
-      const [r] = await m.query(
+      const [r] = await m.query<Recipient[]>(
         `SELECT * FROM sms_campaign_recipients WHERE "campaignId"=$1 AND status='queued'
         ORDER BY "createdAt",id LIMIT 1 FOR UPDATE SKIP LOCKED`,
         [c.id],
       );
       if (!r) return null;
-      const reason = await this.exclusion(m, r);
+      const reason = await this.exclusion(m, r, c.audience);
       if (reason) {
         await m.query(
           `UPDATE sms_campaign_recipients SET status='skipped',"errorCode"=$2 WHERE id=$1`,
@@ -292,11 +379,18 @@ export class SmsDeliveryService implements OnModuleDestroy {
         return { skipped: true };
       }
       if (!(await this.budget(m, r.segments))) return null;
-      if (senderRole === 'marketing_manager'
-        && !(await debitManagerBudget(m, r.segments * this.config.credits))) {
-        await m.query('UPDATE sms_runtime SET used=used-$1 WHERE id=1',[r.segments]);
-        await m.query(`UPDATE sms_campaigns SET status='paused',"pauseReason"='SMS_MANAGER_BUDGET',revision=revision+1,"updatedAt"=now() WHERE id=$1`,[c.id]);
-        await this.repository.audit(m,null,'manager_budget_exhausted',c.id);
+      if (
+        senderRole === 'marketing_manager' &&
+        !(await debitManagerBudget(m, r.segments * this.config.credits))
+      ) {
+        await m.query('UPDATE sms_runtime SET used=used-$1 WHERE id=1', [
+          r.segments,
+        ]);
+        await m.query(
+          `UPDATE sms_campaigns SET status='paused',"pauseReason"='SMS_MANAGER_BUDGET',revision=revision+1,"updatedAt"=now() WHERE id=$1`,
+          [c.id],
+        );
+        await this.repository.audit(m, null, 'manager_budget_exhausted', c.id);
         return null;
       }
       const lease = randomUUID();
@@ -304,10 +398,19 @@ export class SmsDeliveryService implements OnModuleDestroy {
         `UPDATE sms_campaign_recipients SET status='sending',"leaseId"=$2,"leaseUntil"=now()+interval '2 minutes' WHERE id=$1`,
         [r.id, lease],
       );
-      return { ...r, leaseId: lease, skipped: false };
+      return {
+        ...r,
+        leaseId: lease,
+        skipped: false,
+        wa: c.audience.retentionChannel === 'whatsapp',
+      };
     });
   }
-  private async exclusion(m: EntityManager, r: any): Promise<string | null> {
+  private async exclusion(
+    m: EntityManager,
+    r: Pick<Recipient, 'phone' | 'userId'>,
+    audience: import('./sms.dto').SmsAudienceDto,
+  ): Promise<string | null> {
     const [out] = await m.query(
       'SELECT id FROM sms_opt_outs WHERE phone=$1 AND "removedAt" IS NULL',
       [r.phone],
@@ -318,7 +421,20 @@ export class SmsDeliveryService implements OnModuleDestroy {
       AND "isActive" AND "deletedAt" IS NULL AND status NOT IN ('inactive','suspended') AND role IN ('driver','passenger')`,
       [r.userId, r.phone],
     );
-    return user ? null : 'ACCOUNT_CLOSED';
+    if (!user) return 'ACCOUNT_CLOSED';
+    if (!audience?.retention)
+      return audience?.retentionChannel ? 'INVALID_SEGMENT' : null;
+    if (!retentionEnabled(this.config) || !audience.retentionChannel)
+      return 'RETENTION_DISABLED';
+    const [row] = await m.query<RetentionCheck[]>(
+      `WITH ${retentionCtes(this.config, true)}
+      SELECT l.segment,l.blocked,u."isPhoneVerified",${consentSql(audience.retentionChannel)} AS consent
+      FROM lifecycle l JOIN users u ON u.id=l."userId" WHERE u.id=$1 AND zwanga_canonical_phone(u.phone)=$2`,
+      [r.userId, r.phone],
+    );
+    if (!row?.consent || !row.isPhoneVerified) return 'CONSENT_REQUIRED';
+    if (row.segment !== audience.retention) return 'ACTIVITY_CHANGED';
+    return row.blocked ? 'RETENTION_BLOCKED' : null;
   }
   async sendOne(): Promise<boolean> {
     if (
@@ -347,7 +463,7 @@ export class SmsDeliveryService implements OnModuleDestroy {
       let reason =
         c.status !== 'sending' || runtime.pauseReason
           ? 'CAMPAIGN_STOPPED'
-          : await this.exclusion(m, r);
+          : await this.exclusion(m, r, c.audience);
       if (!reason) {
         try {
           const role = await this.repository.sender(m, c);
@@ -372,12 +488,14 @@ export class SmsDeliveryService implements OnModuleDestroy {
       return true;
     });
     if (!allowed) return true;
-    const result = await this.transport
-      .send(r.phone, r.renderedText)
-      .catch((): SmsResult => ({
-        accepted: false,
-        code: 'PROVIDER_NOT_CONFIRMED',
-      }));
+    const result = r.wa
+      ? await sendRetentionWhatsapp(this.config, r.phone, r.renderedText)
+      : await this.transport
+          .send(r.phone, r.renderedText)
+          .catch((): SmsResult => ({
+            accepted: false,
+            code: 'PROVIDER_NOT_CONFIRMED',
+          }));
     await this.repository.transaction(async (m) => {
       await this.repository.lock(m, r.campaignId);
       const changed = await m.query(

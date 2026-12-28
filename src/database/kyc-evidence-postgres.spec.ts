@@ -26,6 +26,7 @@ const bin = process.env.KYC_EVIDENCE_TEST_POSTGRES_BIN;
       DIDIT_KYC_ARCHIVE_ENABLED: 'true',
       DIDIT_KYC_ARCHIVE_FULL_DATA_ENABLED: 'false',
       DIDIT_KYC_ARCHIVE_RETENTION_DAYS: '30',
+      DIDIT_KYC_ARCHIVE_INDEFINITE_CONFIRMED: 'true',
       DIDIT_KYC_MEDIA_HOSTS: 'media.didit.test',
       AWS_S3_BUCKET_NAME: 'synthetic-private',
       DIDIT_API_KEY: 'synthetic',

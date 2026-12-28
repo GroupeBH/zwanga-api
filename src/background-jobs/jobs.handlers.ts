@@ -7,6 +7,7 @@ import type { JobHandlers } from './jobs.catalog';
 import { AppUpdateJobsService } from '../app-updates/app-update-jobs.service';
 import { OngoingTripExpiryService } from '../trips/ongoing-expiry/ongoing-trip-expiry.service';
 import { StoreWorker } from '../store-management/store.worker';
+import { SafetyAdminSmsService } from '../safety/safety-admin-sms.service';
 
 /** Explicit composition boundary between BullMQ infrastructure and domain use cases. */
 @Injectable()
@@ -19,6 +20,7 @@ export class BackgroundJobHandlers {
     private readonly tripExpiry: OngoingTripExpiryService,
     private readonly kycReview: KycReviewService,
     private readonly stores: StoreWorker,
+    private readonly safetySms: SafetyAdminSmsService,
   ) {}
 
   handlers(): JobHandlers {
@@ -33,6 +35,7 @@ export class BackgroundJobHandlers {
         await this.stores.schedule();
         await this.stores.tick('bullmq');
       },
+      'safety-admin-sms-v1': () => this.safetySms.tick(),
     };
   }
 }

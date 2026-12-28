@@ -399,7 +399,7 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
     savedNotification: Notification,
     revalidate = false,
   ): Promise<string | null> {
-    if (savedNotification.data?.type === 'rescue_support_alert' &&
+    if ((savedNotification.data?.type === 'rescue_support_alert' || savedNotification.data?.type === 'safety_admin_alert') &&
         !await rescueSupportPushAllowed(this.notificationRepository.manager, savedNotification)) {
       await this.suppressCriticalNotification(savedNotification, 'RESCUE_SUPPORT_NO_LONGER_RELEVANT');
       return null;
@@ -543,7 +543,14 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
       await this.markNotificationFailed(savedNotification, message, error);
       if (this.isInvalidPushTokenError(error)) {
         await this.clearInvalidPushToken(savedNotification.userId, pushToken);
-        await this.clearInvalidInstallationToken(savedNotification, pushToken);
+        await this.clearInvalidInstallationToken(
+          savedNotification,
+          pushToken,
+          (error as { code?: string })?.code ===
+            'messaging/invalid-registration-token'
+            ? 'malformed'
+            : undefined,
+        );
       }
       if (error instanceof FirebaseDeliveryError) {
         const { phase, transient, timeoutMs, httpStatus } = error.details;
@@ -579,6 +586,13 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
           ['driver_dispatch_offer', 'trip_request_nearby'].includes(notification.data?.type)
             ? Date.parse(this.driverRingUntil(notification)) : undefined)
         : getMessaging(this.firebaseApp).send(message);
+    if (notification.data?.type === 'safety_admin_alert') {
+      return send({ token: pushToken, notification: { title: notification.title, body: notification.body },
+        data: this.stringifyNotificationData(notification.data),
+        android: { priority: 'high', ttl: 60_000, notification: { channelId: 'zwanga_default', tag: notification.id } },
+        apns: { headers: { 'apns-priority': '10', 'apns-expiration': String(Math.floor(Date.now()/1000) + 60) },
+          payload: { aps: { sound: 'default' } } } });
+    }
     if (notification.data?.type === 'mobile_campaign' || notification.data?.type === 'profile_name_review') {
       const ttl = Math.max(0, Math.min(3600, Math.floor((Date.parse(notification.data.expiresAt) - Date.now()) / 1000)));
       return send({ token: pushToken, notification: { title: notification.title, body: notification.body },
@@ -695,6 +709,7 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
         ...(timeSensitive ? { interruptionLevel: 'time-sensitive' } : {}),
         ...(passengerRing ? { ttl: 60 } : {}),
         ...(notification.data?.type === 'app_update' ? { ttl: 86400 } : {}),
+        ...(notification.data?.type === 'safety_admin_alert' ? { ttl: 60 } : {}),
         ...(notification.data?.type === 'profile_name_review' ? {
           ttl: Math.max(0, Math.min(3600, Math.floor((Date.parse(notification.data.expiresAt) - Date.now()) / 1000))),
         } : {}),
@@ -867,11 +882,36 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
     }
   }
 
-  private async clearInvalidInstallationToken(notification: Notification, token: string): Promise<void> {
-    if (!['app_update','mobile_campaign'].includes(notification.data?.type) || !notification.data?.installationId) return;
-    // A delayed provider error for an old token must not disable its replacement.
-    await this.notificationRepository.manager.query(`UPDATE app_update_installations SET enabled=false, "pushToken"=NULL
-      WHERE id=$1 AND "pushToken"=$2`, [notification.data.installationId, token]);
+  private async clearInvalidInstallationToken(
+    notification: Notification,
+    token: string,
+    failure?: 'malformed',
+  ): Promise<void> {
+    const { type, installationId } = (notification.data ?? {}) as {
+      type?: string;
+      installationId?: string;
+    };
+    const installation =
+      type === 'app_update' || type === 'mobile_campaign'
+        ? installationId
+        : null;
+    if (
+      (!installation &&
+        (!notification.userId ||
+          this.configService.get('RETENTION_ENABLED') !== 'true')) ||
+      !token
+    )
+      return;
+    const event =
+      failure ??
+      (this.isExpoPushToken(token) ? 'expo_unregistered' : 'fcm_unregistered');
+    // An older receipt must match both the current token and the destination.
+    await this.notificationRepository.manager.query(
+      `UPDATE app_update_installations SET enabled=false, "pushToken"=NULL,
+      "mobileMetadata"="mobileMetadata" || jsonb_build_object('_pushFailure',$3::text)
+      WHERE ${installation ? 'id' : '"userId"'}=$1 AND "pushToken"=$2`,
+      [installation || notification.userId, token, event],
+    );
   }
 
   private async markNotificationFailed(
@@ -1703,7 +1743,7 @@ export class NotificationService implements OnModuleInit, OnApplicationBootstrap
 
     // Reuse the UUID parameter consistently with the ownership/driver predicates.
     // Casting only this ID to text makes PostgreSQL compare text to UUID.
-    query.andWhere(`(COALESCE(notification.data ->> 'type', '') NOT IN ('field_request_created','rescue_support_alert') OR EXISTS (SELECT 1 FROM users admin_viewer WHERE admin_viewer.id=:userId AND admin_viewer.role IN ('admin','super_admin') AND admin_viewer."isActive"=true AND admin_viewer.status='active'))`);
+    query.andWhere(`(COALESCE(notification.data ->> 'type', '') NOT IN ('field_request_created','rescue_support_alert','safety_admin_alert') OR EXISTS (SELECT 1 FROM users admin_viewer WHERE admin_viewer.id=:userId AND admin_viewer.role IN ('admin','super_admin') AND admin_viewer."isActive"=true AND admin_viewer.status='active'))`);
 
     if (scope === 'critical') {
       query

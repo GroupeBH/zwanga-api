@@ -41,7 +41,7 @@ import {
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { runScheduledTask } from '../common/scheduled-task';
 import { Trip, TripStatus } from './entities/trip.entity';
-import { tripResponseForViewer } from './trip-read-policy';
+import { isExpiredDeparture, tripResponseForViewer } from './trip-read-policy';
 import { selectDiscoveryPage } from './trip-discovery-page';
 import { LegacyPageQuery, legacyPage } from '../common/legacy-page';
 import { activeTripWhere } from '../common/activity-read-policy';
@@ -172,6 +172,8 @@ export type SanitizedTrip = Omit<
   previewArrivalDate?: string | null;
   arrivalEstimateSource?: string;
   canReprogram?: boolean;
+  canCancelPause?: boolean;
+  isExpired?: boolean;
 };
 
 interface RecurringTripFutureMeta {
@@ -330,6 +332,8 @@ export class TripsService {
 
     const trip = this.tripRepository.create({
       ...baseTripData,
+      departureReference: baseTripData.departureReference?.trim() || null,
+      arrivalReference: baseTripData.arrivalReference?.trim() || null,
       acceptedPaymentModes: normalizeAcceptedPaymentModes(createTripDto.acceptedPaymentModes),
       paymentModesExplicit: createTripDto.acceptedPaymentModes !== undefined,
       driverId,
@@ -736,6 +740,17 @@ export class TripsService {
 
     this.logger.debug(`Found ${trips.length} trips for driver ${driverId}`);
     const sanitizedResults = await Promise.all(sanitized);
+    // Advertise the guarded command only on the owner's activity feed.
+    if (activityOnly) {
+      for (const [index, item] of sanitizedResults.entries()) {
+        const source = trips[index];
+        if (source.status !== TripStatus.PENDING || !source.startedAt) continue;
+        item.canCancelPause = !source.tripRequestId && !source.expiredAt && !source.completedAt &&
+          Array.isArray(source.bookings) && !source.bookings.some(booking =>
+            booking.status === BookingStatus.BOARDING_UNCERTAIN || this.hasBookingEmbarked(booking) ||
+            this.hasBookingBeenDroppedOff(booking));
+      }
+    }
     return sanitizedResults;
   }
   async createRecurring(
@@ -1127,6 +1142,10 @@ export class TripsService {
     if (updateTripDto.status === TripStatus.EXPIRED) {
       throw new BadRequestException('Un trajet expiré ne peut pas être modifié. L’expiration est réservée au traitement automatique.');
     }
+    if (updateTripDto.expectedPauseUpdatedAt !== undefined &&
+        (updateTripDto.status !== TripStatus.CANCELLED || !updateTripDto.expectedPauseUpdatedAt)) {
+      throw new BadRequestException('Une version de pause exige une annulation.');
+    }
     const updateSnapshot = this.getTripUpdateSnapshot(trip);
     const beforeUpdate = { ...trip };
 
@@ -1168,6 +1187,7 @@ export class TripsService {
         trip,
         driverId,
         'driver_cancelled_trip',
+        updateTripDto.expectedPauseUpdatedAt,
       );
     }
     if (updateTripDto.status === TripStatus.PENDING && trip.status === TripStatus.ACTIVE) {
@@ -1197,6 +1217,7 @@ export class TripsService {
       pricePerSeat,
       totalSeats,
       status: _statusCommand,
+      expectedPauseUpdatedAt: _pauseVersion,
       ...restPayload
     } = updateTripDto;
 
@@ -1335,6 +1356,12 @@ export class TripsService {
     }
 
     Object.assign(trip, restPayload);
+    if (restPayload.departureReference !== undefined) {
+      trip.departureReference = restPayload.departureReference?.trim() || null;
+    }
+    if (restPayload.arrivalReference !== undefined) {
+      trip.arrivalReference = restPayload.arrivalReference?.trim() || null;
+    }
     Object.assign(trip, await saveTripDetailsUpdate(this.tripRepository, beforeUpdate, trip));
 
     // Invalidate cache
@@ -1455,10 +1482,12 @@ export class TripsService {
     trip: Trip,
     driverId: string,
     reason: string,
+    expectedPauseUpdatedAt?: string,
   ): Promise<SanitizedTrip> {
     const result = await cancelPublishedTrip(
       this.tripRepository, trip.id, driverId,
       (booking, manager) => this.walletService.refundBookingPayment(booking, manager),
+      expectedPauseUpdatedAt,
     );
     if (result.previousStatus !== TripStatus.CANCELLED) {
       this.logTripStateChange({
@@ -1733,6 +1762,11 @@ export class TripsService {
       } : {}),
     };
     const started = await this.tripRepository.manager.transaction(async manager => {
+        // Serialize with explicit driver availability changes across API replicas.
+        await manager.query(
+          'SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE',
+          [driverId],
+        );
       const result = await manager.getRepository(Trip).update(
         { id: tripId, driverId, status: TripStatus.PENDING,
           startedAt: originalStartedAt ? Not(IsNull()) : IsNull() }, updates);
@@ -3288,6 +3322,9 @@ export class TripsService {
       bookings: sanitizedBookings,
       vehicle: sanitizedVehicle,
       isFeatured: driverPremium.featuredTripsEnabled,
+      // Keep driver lists and history consistent with the detail endpoint. A
+      // paused ride retains startedAt even after the expiry worker closes it.
+      isExpired: isExpiredDeparture(trip),
       canReprogram: canReprogramTrip(trip) && Array.isArray(bookings) && !bookings.some(b =>
         [BookingStatus.PENDING, BookingStatus.ACCEPTED].includes(b.status) || this.hasBookingEmbarked(b)),
       ...await getTripRoutePreview(this.cacheService, trip),

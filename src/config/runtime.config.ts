@@ -33,6 +33,17 @@ export function validateRuntimeEnvironment(
   env: EnvironmentValues,
   role: RuntimeRole,
 ) {
+  for (const key of ['SAFETY_ADMIN_SMS_ENABLED', 'DIDIT_KYC_ARCHIVE_INDEFINITE_CONFIRMED']) {
+    if (env[key] !== undefined && env[key] !== 'true' && env[key] !== 'false') {
+      invalidConfiguration(key);
+    }
+  }
+  if (env.SAFETY_ADMIN_SMS_ENABLED === 'true') {
+    for (const key of ['MOBISHASTRA_PROFILE_ID', 'MOBISHASTRA_PASSWORD', 'MOBISHASTRA_SENDER_ID']) {
+      requireValue(env, key);
+    }
+    if (env.MOBISHASTRA_PROXY_REQUIRED === 'true') requireValue(env, 'MOBISHASTRA_PROXY_URL');
+  }
   if (
     env.DIDIT_ADMIN_REVIEW_ENABLED !== undefined &&
     env.DIDIT_ADMIN_REVIEW_ENABLED !== 'true' &&
@@ -56,6 +67,18 @@ export function validateRuntimeEnvironment(
   const database = databaseConfiguration(env, role === 'worker');
   let runtime: ApiRuntimeConfiguration | WorkerRuntimeConfiguration;
   if (role === 'api') {
+    if (env.DIDIT_WEBHOOK_REQUIRE_SIGNATURE !== undefined &&
+        env.DIDIT_WEBHOOK_REQUIRE_SIGNATURE !== 'true')
+      invalidConfiguration('DIDIT_WEBHOOK_REQUIRE_SIGNATURE');
+    if (env.REGISTRATION_PHONE_OTP_REQUIRED !== undefined &&
+        env.REGISTRATION_PHONE_OTP_REQUIRED !== 'true' &&
+        (env.NODE_ENV === 'production' || env.REGISTRATION_PHONE_OTP_REQUIRED !== 'false'))
+      invalidConfiguration('REGISTRATION_PHONE_OTP_REQUIRED');
+    if (env.NODE_ENV === 'production' &&
+        (env.DIDIT_KYC_ENABLED === 'true' || env.KYC_PROVIDER === 'didit')) {
+      requireValue(env, env.DIDIT_WEBHOOK_SECRET || !env.DIDIT_KYC_WEBHOOK_SECRET
+        ? 'DIDIT_WEBHOOK_SECRET' : 'DIDIT_KYC_WEBHOOK_SECRET');
+    }
     validatePaymentConfiguration(env);
     publicOtpPrefixes(env.OTP_PUBLIC_COUNTRY_CODES as string | undefined);
     positiveInteger(env, 'OTP_PUBLIC_IP_DISTINCT_HOURLY_LIMIT', 10, 1000);

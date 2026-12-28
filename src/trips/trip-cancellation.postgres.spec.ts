@@ -170,6 +170,38 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
         paid,
       };
     }
+    it('a pause reminder cannot cancel a resumed ride, another pause or a boarding', async () => {
+      const f = await fixture();
+      const trips = db.getRepository(Trip);
+      const cancelPause = (version: string) => cancelPublishedTrip(trips, f.trip.id, f.driver.id,
+        (booking, manager) => wallet.refundBookingPayment(booking, manager), version);
+      await trips.update(f.trip.id, { status: TripStatus.PENDING, updatedAt: new Date(Date.now() - 3600000) });
+      const old = (await f.current()).updatedAt.toISOString();
+      await trips.update(f.trip.id, { status: TripStatus.ACTIVE });
+      await expect(cancelPause(old)).rejects.toMatchObject({ status: 409 });
+      await trips.update(f.trip.id, { status: TripStatus.PENDING });
+      await expect(cancelPause(old)).rejects.toMatchObject({ status: 409 });
+      await f.book({ pickedUp: true });
+      await expect(cancelPause((await f.current()).updatedAt.toISOString())).rejects.toMatchObject({ status: 400 });
+      expect((await f.current()).status).toBe(TripStatus.PENDING);
+      expect(await f.notices()).toHaveLength(0);
+    });
+
+    it('a current pause can be cancelled once, retaining history', async () => {
+      const f = await fixture();
+      const trips = db.getRepository(Trip);
+      await trips.update(f.trip.id, { status: TripStatus.PENDING });
+      const version = (await f.current()).updatedAt.toISOString();
+      await f.book();
+      const cancelPause = () => cancelPublishedTrip(trips, f.trip.id, f.driver.id,
+        (booking, manager) => wallet.refundBookingPayment(booking, manager), version);
+      await cancelPause();
+      await cancelPause();
+      expect((await f.current()).status).toBe(TripStatus.CANCELLED);
+      const recipients = (await f.notices()).map(notice => notice.userId);
+      expect(recipients.sort()).toEqual([f.driver.id, f.passenger.id].sort());
+    });
+
     async function waitForLock() {
       for (let n = 0; n < 100; n++) {
         const [row] =

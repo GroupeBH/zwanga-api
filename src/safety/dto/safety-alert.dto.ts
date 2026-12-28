@@ -1,14 +1,15 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsEnum, IsOptional, IsString, IsNumber, IsUUID, Min, Max, IsLatitude, IsLongitude } from 'class-validator';
+import { IsEnum, IsIn, IsOptional, IsString, IsNumber, IsUUID, Min, Max, MaxLength, IsLatitude, IsLongitude } from 'class-validator';
 import { SafetyAlertType } from '../entities/safety-alert.entity';
 
 export class CreateSafetyAlertDto {
-  @ApiProperty({ description: 'Type d\'alerte', enum: SafetyAlertType })
-  @IsEnum(SafetyAlertType)
+  @ApiProperty({ description: 'Type d\'alerte', enum: [SafetyAlertType.MANUAL_ALERT, SafetyAlertType.EMERGENCY] })
+  @IsIn([SafetyAlertType.MANUAL_ALERT, SafetyAlertType.EMERGENCY])
   type: SafetyAlertType;
 
   @ApiProperty({ description: 'Message optionnel', required: false })
   @IsString()
+  @MaxLength(4000)
   @IsOptional()
   message?: string;
 

@@ -295,6 +295,11 @@ export class SearchTripsDto extends TripDiscoveryPageDto {
 }
 
 export class UpdateTripDto {
+  @ApiProperty({ required: false, description: 'Version of the pause being cancelled' })
+  @IsOptional()
+  @IsDateString()
+  expectedPauseUpdatedAt?: string;
+
   @ApiProperty({ required: false, enum: TripPaymentMode, isArray: true })
   @IsOptional() @IsArray() @ArrayMinSize(1) @ArrayMaxSize(3) @IsEnum(TripPaymentMode, { each: true })
   acceptedPaymentModes?: TripPaymentMode[];

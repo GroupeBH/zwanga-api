@@ -54,8 +54,15 @@ export function tripResponseForViewer(trip: SanitizedTrip, viewerId: string,
     ...(access.expirationReason !== undefined ? { expirationReason: access.expirationReason } : {}),
     ...(access.departureDate !== undefined ? { departureDate: access.departureDate } : {}),
     ...(access.startedAt !== undefined ? { startedAt: access.startedAt } : {}) };
-  if (isDriver) return { ...currentTrip, isExpired: isExpiredDeparture(currentTrip),
-    ...(trip.canReprogram !== undefined ? { canReprogram: trip.canReprogram && isExpiredDeparture(currentTrip) } : {}) };
+  if (isDriver) {
+    const isExpired = isExpiredDeparture(currentTrip);
+    // Only a never-started departure may be republished. A cached permission
+    // must not survive the worker closing a previously started trip.
+    return { ...currentTrip, isExpired,
+      ...(trip.canReprogram !== undefined
+        ? { canReprogram: trip.canReprogram && isExpired && currentTrip.status !== TripStatus.EXPIRED }
+        : {}) };
+  }
   const visible = { ...publicTripResponse(currentTrip), isPrivate: access.isPrivate };
   if (!ownBookings.length) return visible;
   const canTrack = ownBookings.some(booking => booking.status === BookingStatus.ACCEPTED);

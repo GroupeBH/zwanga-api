@@ -85,11 +85,17 @@ jobs:
           npm run test:architecture
           npm run test:dependencies
           npm run test:load:journeys:unit
-          node --test test/ssm-env-import.test.cjs test/terraform-database-import.test.cjs
+          node --test test/background-jobs-infra.test.cjs test/ssm-env-import.test.cjs test/terraform-database-import.test.cjs
+          node --test test/http-deploy-preflight.test.cjs test/audit-priority-infra.test.cjs
+          node --test test/capacity-workload.test.cjs test/dispatch-benchmark-settings.test.cjs test/load/isolation.test.cjs test/local-jobs-launcher.test.cjs test/jobs-e2e/browser.test.cjs test/jobs-e2e/worker-health.test.cjs
+          node --test test/pawapay-readiness.test.cjs test/payment-review-monitoring.test.cjs test/security-remediation.test.cjs test/store-worker-config.test.cjs
           node --test test/secret-scan.test.cjs test/ci-integration-policy.test.cjs test/observability-kms.test.cjs test/capacity-budget.test.cjs test/terraform-backend.test.cjs test/load/production-readonly.test.cjs test/load/production-monitoring.test.cjs
           npm audit --omit=dev --audit-level=high
           node test/run-otp-redis.cjs
+          node test/run-background-jobs-redis.cjs
+          node test/run-location-history-redis.cjs
           npm run test -- --runInBand
+          npm run test:e2e -- --runInBand
           npm run build
 
       - name: Stop isolated test Redis

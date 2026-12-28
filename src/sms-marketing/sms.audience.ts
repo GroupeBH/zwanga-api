@@ -1,3 +1,8 @@
+import {
+  retentionCtes,
+  consentSql,
+  validateRetention,
+} from './retention.policy';
 import { Injectable } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { SmsAudienceDto } from './sms.dto';
@@ -10,12 +15,17 @@ import { smsError } from './sms.policy';
 // particular, repeated historical sends must not multiply recipients or credits.
 // Render only after exclusion/deduplication, once per distinct name (one empty
 // group for non-personalized messages), not once per candidate or excluded user.
-const audienceSql = (audience: SmsAudienceDto) => `WITH p AS NOT MATERIALIZED (SELECT $1::jsonb a, $2::text message, $3::text suffix, $4::int days),
+const audienceSql = (
+  audience: SmsAudienceDto,
+  config: SmsMarketingConfig,
+) => `WITH ${audience.retention ? retentionCtes(config) + ', ' : ''}p AS NOT MATERIALIZED (SELECT $1::jsonb a, $2::text message, $3::text suffix, $4::int days),
  input AS (SELECT value phone, row_number() OVER(PARTITION BY value) n FROM p,
    jsonb_array_elements_text(COALESCE(NULLIF(a->'phones','null'::jsonb),'[]'::jsonb))),
  candidates AS MATERIALIZED (SELECT u.id,u.phone,u."firstName",u."deletedAt",u."isActive",u.status,u."isPhoneVerified",
-   zwanga_canonical_phone(u.phone) canonical FROM users u CROSS JOIN p
-  WHERE u.role IN ('driver','passenger') ${audience.segment || audience.zoneId ? "AND public.marketing_matches(u.id,p.a)" : ""} AND (
+   zwanga_canonical_phone(u.phone) canonical ${audience.retention ? `,l.blocked,${consentSql(audience.retentionChannel!)} AS consent` : ''}
+   FROM users u CROSS JOIN p
+   ${audience.retention ? `JOIN lifecycle l ON l."userId"=u.id AND l.segment=p.a->>'retention'` : ''}
+  WHERE u.role IN ('driver','passenger') ${audience.segment || audience.zoneId ? 'AND public.marketing_matches(u.id,p.a)' : ''} AND (
     (a->'phones' IS NOT NULL AND a->'phones'<>'null'::jsonb AND EXISTS(SELECT 1 FROM input i WHERE i.phone=zwanga_canonical_phone(u.phone))) OR
     ((a->'phones' IS NULL OR a->'phones'='null'::jsonb)
       AND (jsonb_array_length(a->'roles')=0 OR a->'roles' ? u.role::text)
@@ -40,6 +50,7 @@ const audienceSql = (audience: SmsAudienceDto) => `WITH p AS NOT MATERIALIZED (S
       WHEN COALESCE((a->>'phoneVerifiedOnly')::boolean,true) AND NOT u."isPhoneVerified" THEN 'unverifiedPhone'
       WHEN o.phone IS NOT NULL THEN 'optedOut'
       WHEN recent.phone IS NOT NULL THEN 'frequencyCap'
+      ${audience.retention ? "WHEN NOT u.consent THEN 'noConsent' WHEN u.blocked IS NOT NULL THEN u.blocked" : ''}
       ELSE NULL END reason
     FROM candidates u CROSS JOIN p
     LEFT JOIN sms_opt_outs o ON o.phone=u.canonical AND o."removedAt" IS NULL
@@ -53,8 +64,12 @@ const audienceSql = (audience: SmsAudienceDto) => `WITH p AS NOT MATERIALIZED (S
 export class SmsAudienceService {
   constructor(private readonly config: SmsMarketingConfig) {}
   args(audience: SmsAudienceDto, message: string) {
+    validateRetention(this.config, audience, message);
     if (!!audience.controlPercent !== !!audience.experimentId)
-      smsError('SMS_INVALID_EXPERIMENT', 'Le pourcentage témoin et un identifiant d’expérience sont requis ensemble.');
+      smsError(
+        'SMS_INVALID_EXPERIMENT',
+        'Le pourcentage témoin et un identifiant d’expérience sont requis ensemble.',
+      );
     if (
       audience.signedUpFrom &&
       audience.signedUpTo &&
@@ -73,7 +88,7 @@ export class SmsAudienceService {
   }
   async estimate(m: EntityManager, audience: SmsAudienceDto, message: string) {
     const [row] = await m.query(
-      `${audienceSql(audience)}
+      `${audienceSql(audience, this.config)}
       SELECT (SELECT count(*)::int FROM eligible) recipients, (SELECT count(*)::int FROM assigned WHERE held) controls,
       COALESCE((SELECT sum(n*sms_segments(sms_render(p.message,texts.name,p.suffix)))::int
         FROM (SELECT name,count(*) n FROM eligible GROUP BY name) texts CROSS JOIN p),0) segments,
@@ -111,7 +126,7 @@ export class SmsAudienceService {
     message: string,
   ) {
     await m.query(
-      `${audienceSql(audience)}, ${audience.controlPercent ? 'controls AS (INSERT INTO marketing_sms_control ("campaignId","userId") SELECT $5::uuid,id FROM assigned WHERE held),' : ''} texts AS MATERIALIZED (SELECT names.name,sms_render(p.message,names.name,p.suffix) rendered
+      `${audienceSql(audience, this.config)}, ${audience.controlPercent ? 'controls AS (INSERT INTO marketing_sms_control ("campaignId","userId") SELECT $5::uuid,id FROM assigned WHERE held),' : ''} texts AS MATERIALIZED (SELECT names.name,sms_render(p.message,names.name,p.suffix) rendered
         FROM (SELECT DISTINCT name FROM eligible) names CROSS JOIN p),
       costs AS MATERIALIZED (SELECT rendered,sms_segments(rendered) segments FROM (SELECT DISTINCT rendered FROM texts) rendered_texts),
       frozen AS MATERIALIZED (SELECT e.id,e.phone,t.rendered,c.segments,sms_new_code() code FROM eligible e

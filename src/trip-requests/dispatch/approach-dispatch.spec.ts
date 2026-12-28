@@ -3,6 +3,7 @@ import { DataSource } from 'typeorm';
 import { IsolatedPostgres } from '../../../test/isolated-postgres';
 import { DriverApproachDispatch1780000153000 } from '../../database/migrations/1780000153000-DriverApproachDispatch';
 import { claimApproachSearch } from './approach-dispatch';
+import { driverApproachSchemaSql } from '../../health/health.controller';
 import { DriverDispatchService } from './dispatch.service';
 
 describe('approach search wiring', () => {
@@ -86,6 +87,21 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     expect(await claimApproachSearch(db, driver)).toBe(true);
     expect(await claimApproachSearch(db, randomUUID())).toBe(false);
   });
+  it('detects an incomplete approach migration and its repair in readiness', async () => {
+    const runner = db.createQueryRunner();
+    await runner.startTransaction();
+    try {
+      const check = async () => (await runner.query(`SELECT ${driverApproachSchemaSql} AS ready`))[0].ready;
+      expect(await check()).toBe(true);
+      await runner.query('ALTER TABLE driver_dispatch_presence DROP COLUMN "approachCheckedAt"');
+      expect(await check()).toBe(false);
+      await migration.up(runner);
+      expect(await check()).toBe(true);
+      await migration.down(runner);
+      expect(await check()).toBe(false);
+    } finally { await runner.rollbackTransaction(); await runner.release(); }
+  });
+
   it('rolls back without touching positions', async () => {
     const runner = db.createQueryRunner();
     await migration.down(runner);

@@ -1,3 +1,4 @@
+import { sendRetentionWhatsapp, whatsappTemplate } from './retention.policy';
 import { ConfigService } from '@nestjs/config';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
@@ -22,6 +23,58 @@ import { of, throwError } from 'rxjs';
 import { safeRequestError, safeRequestPath } from '../common/safe-request-log';
 
 describe('SMS policies (no provider traffic)', () => {
+  it('retention template is locked and ambiguous WhatsApp responses are never retried', async () => {
+    const c = new SmsMarketingConfig(
+      new ConfigService({
+        RETENTION_ENABLED: 'true',
+        MOBILE_OPERATIONS_ENABLED: 'true',
+        SMS_MARKETING_LINK_HOST: 'example.test',
+        SMS_MARKETING_OPT_OUT_BASE_URL: 'https://example.test/s/',
+        RETENTION_WHATSAPP_APPROVED: 'true',
+        RETENTION_WHATSAPP_LANGUAGE: 'fr',
+        RETENTION_WHATSAPP_TEXT: 'Bonjour',
+        RETENTION_WHATSAPP_TEMPLATE: 'retour',
+        RETENTION_WHATSAPP_API_VERSION: 'v1.0',
+        RETENTION_WHATSAPP_PHONE_ID: '123456',
+        RETENTION_WHATSAPP_TOKEN: 'simulated',
+      }),
+    );
+    const fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('simulated'));
+    try {
+      expect(whatsappTemplate(c)?.message).toBe('Bonjour');
+      expect(
+        (await sendRetentionWhatsapp(c, '+243900000001', 'Edited' + c.suffix()))
+          .accepted,
+      ).toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
+      const result = await sendRetentionWhatsapp(
+        c,
+        '+243900000001',
+        'Bonjour' + c.suffix(),
+      );
+      expect(result).toEqual({
+        accepted: false,
+        code: 'PROVIDER_NOT_CONFIRMED',
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const body = fetchMock.mock.calls[0][1]?.body;
+      if (typeof body !== 'string') throw new Error('Expected a JSON body');
+      const payload = JSON.parse(body) as {
+        template: {
+          name: string;
+          components: { parameters: { text: string }[] }[];
+        };
+      };
+      expect(payload.template.name).toBe('retour');
+      expect(payload.template.components[0].parameters[0].text).toBe(
+        c.baseUrl + 'Ab3dE9xK',
+      );
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
   it.each([
     ['a'.repeat(160), 'gsm', 160, 1],
     ['a'.repeat(161), 'gsm', 161, 2],
@@ -208,7 +261,12 @@ describe('Mobishastra marketing result and confidentiality', () => {
         MOBISHASTRA_PROXY_URL: '',
         MOBISHASTRA_PROXY_REQUIRED: 'false',
       });
-      const http = { get: jest.fn((_url: string, _options: AxiosRequestConfig) => of({ status: 200, data: '000' })) };
+      const response = of({ status: 200, data: '000' });
+      const http = {
+        get: jest.fn<typeof response, [string, AxiosRequestConfig]>(
+          () => response,
+        ),
+      };
       const transport = new MobishastraMarketingTransport(
         c,
         http as unknown as HttpService,

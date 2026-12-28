@@ -88,7 +88,8 @@ export class SafetyController {
 
   @Post('alerts')
   @ApiOperation({ summary: 'Créer une alerte de sécurité' })
-  @ApiResponse({ status: 201, description: 'Alerte de sécurité créée' })
+  @ApiResponse({ status: 201, description: 'SOS enregistré et ticket urgent ouvert. Réception par un administrateur non garantie. Contacts personnels non prévenus.' })
+  @SensitiveThrottle(5, 60000)
   async createSafetyAlert(@Request() req, @Body() createDto: CreateSafetyAlertDto) {
     return this.safetyService.createSafetyAlert(req.user.userId, createDto);
   }

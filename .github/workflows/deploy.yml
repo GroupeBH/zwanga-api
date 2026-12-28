@@ -83,6 +83,8 @@ jobs:
           npm run test:load:journeys:unit
           node --test test/background-jobs-infra.test.cjs test/ssm-env-import.test.cjs test/terraform-database-import.test.cjs
           node --test test/http-deploy-preflight.test.cjs test/audit-priority-infra.test.cjs
+          node --test test/capacity-workload.test.cjs test/dispatch-benchmark-settings.test.cjs test/load/isolation.test.cjs test/local-jobs-launcher.test.cjs test/jobs-e2e/browser.test.cjs test/jobs-e2e/worker-health.test.cjs
+          node --test test/pawapay-readiness.test.cjs test/payment-review-monitoring.test.cjs test/security-remediation.test.cjs test/store-worker-config.test.cjs
           node --test test/secret-scan.test.cjs test/ci-integration-policy.test.cjs test/observability-kms.test.cjs test/capacity-budget.test.cjs test/terraform-backend.test.cjs test/load/production-readonly.test.cjs test/load/production-monitoring.test.cjs
 
       - name: Check known runtime vulnerabilities
@@ -94,8 +96,13 @@ jobs:
       - name: Test BullMQ against its own disposable Redis
         run: node test/run-background-jobs-redis.cjs
 
+      - name: Test location history against disposable Redis
+        run: node test/run-location-history-redis.cjs
+
       - name: Run tests
-        run: npm run test -- --runInBand
+        run: |
+          npm run test -- --runInBand
+          npm run test:e2e -- --runInBand
 
       - name: Stop isolated test Redis
         if: always()
@@ -185,11 +192,19 @@ jobs:
           family="${family%:*}"
           # Latest family configuration also incorporates new SSM variables prepared by Terraform.
           definition_file="$(mktemp "${RUNNER_TEMP}/zwanga-task.XXXXXX.json")"
-          trap 'rm -f -- "${definition_file}"' EXIT
+          migration_file="$(mktemp "${RUNNER_TEMP}/zwanga-migration.XXXXXX.json")"
+          trap 'rm -f -- "${definition_file}" "${migration_file}"' EXIT
           aws ecs describe-task-definition --task-definition "${family}" --output json |
             node infra-aws/scripts/pin-task-definition.cjs "${ECS_APP_CONTAINER}" "${PINNED_IMAGE}" --require-trusted-proxy > "${definition_file}"
           revision="$(aws ecs register-task-definition --cli-input-json "file://${definition_file}" --query 'taskDefinition.taskDefinitionArn' --output text)"
           [[ -n "${revision}" && "${revision}" != "None" ]]
+          node infra-aws/scripts/migration-task.cjs "${definition_file}" "${ECS_APP_CONTAINER}" > "${migration_file}"
+          migration_revision="${revision}"
+          if [[ -s "${migration_file}" ]]; then
+            migration_revision="$(aws ecs register-task-definition --cli-input-json "file://${migration_file}" --query 'taskDefinition.taskDefinitionArn' --output text)"
+            [[ "${migration_revision}" == arn:*:ecs:*:*:task-definition/*-migration:* ]]
+          fi
+          echo "migration_task_definition=${migration_revision}" >> "${GITHUB_OUTPUT}"
           echo "task_definition=${revision}" >> "${GITHUB_OUTPUT}"
           echo "previous_task_definition=${current}" >> "${GITHUB_OUTPUT}"
 
@@ -197,7 +212,7 @@ jobs:
         id: migrations
         shell: bash
         env:
-          PINNED_TASK_DEFINITION: ${{ steps.revision.outputs.task_definition }}
+          PINNED_TASK_DEFINITION: ${{ steps.revision.outputs.migration_task_definition }}
         run: |
           set -euo pipefail
 

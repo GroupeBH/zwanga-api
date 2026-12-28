@@ -1,3 +1,4 @@
+import { DocumentCallbackController } from './document-callback.controller';
 import { ProServiceFinance } from './pro-service.finance';
 import { DocumentIntakeService } from './document-intake.service';
 import { DocumentIntakeController } from './document-intake.controller';
@@ -46,6 +47,76 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     await db.query('TRUNCATE pro_service_events, pro_service_documents, pro_service_ledger, pro_service_cases, users');
     await db.query('INSERT INTO users(id) VALUES($1),($2)', [owner, other]);
   }, 30000);
+  describe('callback-only requests', () => {
+    const req = (id: string) => ({ user: { userId: id } });
+    const body = (source: string, extra = {}) => JSON.stringify({ source, contactConsent: true,
+      application, submissionKey: randomUUID(), ...extra });
+    const saveFile = jest.fn(), deleteFile = jest.fn(), getPresignedUrlIfS3Key = jest.fn();
+    const controller = () => new DocumentCallbackController(store, { saveFile, deleteFile, getPresignedUrlIfS3Key } as any, {} as any);
+    const image = { buffer: Buffer.from('synthetic') } as Express.Multer.File;
+    beforeEach(async () => {
+      jest.clearAllMocks();
+      await db.query('TRUNCATE kyc_documents');
+      saveFile.mockImplementation(async () => 'kyc/' + randomUUID() + '.jpg');
+      deleteFile.mockResolvedValue(undefined);
+      getPresignedUrlIfS3Key.mockResolvedValue('https://example.invalid/temporary');
+    });
+
+    it('requires exactly one identity photo, persists one receipt, reuses or replaces the file on edit', async () => {
+      const server = controller(), initial = body('upload');
+      await expect(server.identity(req(owner))).resolves.toEqual({ source: 'upload' });
+      await expect(server.submit(req(owner), initial)).rejects.toThrow();
+      await expect(server.submit(req(owner), body('kyc'))).rejects.toThrow();
+      await expect(server.submit(req(owner), body('existing'))).rejects.toThrow();
+      await expect(server.submit(req(owner), body('upload', { kycId: other }), image)).rejects.toThrow();
+      const [{ id }, replay] = await Promise.all([server.submit(req(owner), initial, image), server.submit(req(owner), initial, image)]);
+      expect(replay.id).toBe(id);
+      expect(await store.db.getRepository(ProServiceCase).count()).toBe(1);
+      expect(deleteFile.mock.calls.length).toBe(saveFile.mock.calls.length - 1);
+      const account = await store.detail(id, owner);
+      const admin = await store.detail(id);
+      expect(account.callback).toBe(true);
+      expect(account.status).toBe('submitted');
+      expect(account.quote).toBeNull();
+      expect(JSON.stringify([admin, account])).not.toMatch(/kyc\/|fileKey|fingerprint/);
+      const ref = (admin.callback as { reference: string }).reference;
+      await expect(server.identityFile(req(other), id, 'identity', ref)).resolves.toHaveProperty('url');
+      await expect(server.identityFile(req(other), id, 'portrait', ref)).rejects.toThrow();
+      await expect(server.identity(req(other), id)).rejects.toThrow();
+      await expect(server.identity(req(owner), id)).resolves.toEqual({ source: 'existing' });
+      const revision = { id, expectedUpdatedAt: account.updatedAt.toISOString() };
+      const edited = body('existing', { revision, application: { ...application, description: 'Correction' } });
+      await expect(server.submit(req(owner), edited)).resolves.toEqual({ id });
+      await expect(server.submit(req(owner), edited)).resolves.toEqual({ id });
+      await expect(server.submit(req(owner), body('upload', { revision }), image)).rejects.toThrow();
+      expect(deleteFile.mock.calls.length).toBe(saveFile.mock.calls.length - 1);
+      await expect(server.identityFile(req(other), id, 'identity', ref)).rejects.toThrow();
+      revision.expectedUpdatedAt = (await find(id)).updatedAt.toISOString();
+      await expect(server.submit(req(owner), body('upload', { revision }), image)).resolves.toEqual({ id });
+    });
+
+    it('binds only the approved KYC of this owner and never discloses its reference or files to the applicant', async () => {
+      const server = controller(), kyc = randomUUID();
+      await db.query('INSERT INTO kyc_documents(id, "userId", status) VALUES ($1,$2,$3)', [kyc, owner, 'approved']);
+      await expect(server.identity(req(owner))).resolves.toEqual({ source: 'kyc' });
+      await expect(server.identity(req(other))).resolves.toEqual({ source: 'upload' });
+      await expect(server.submit(req(owner), body('upload'), image)).rejects.toThrow();
+      const data = body('kyc');
+      const { id } = await server.submit(req(owner), data);
+      await expect(server.submit(req(owner), data)).resolves.toEqual({ id });
+      await expect(server.submit(req(other), data)).rejects.toThrow();
+      expect(saveFile).not.toHaveBeenCalled();
+      const item = await store.detail(id, owner);
+      expect(item.callback).toBe(true);
+      expect(JSON.stringify(item)).not.toContain(kyc);
+      const event = await db.getRepository(ProServiceEvent).findOneByOrFail({ caseId: id, action: 'document_callback' });
+      expect(event.detail.kycId).toBe(kyc);
+      await db.query('UPDATE kyc_documents SET status=$1 WHERE id=$2', ['rejected', kyc]);
+      await expect(server.identityFile(req(other),id,'identity',event.id)).rejects.toThrow();
+      await expect(server.identity(req(owner),id)).resolves.toEqual({ source: 'upload' });
+    });
+  });
+
   it('filters before paging and preserves tied sub-millisecond timestamps across pages', async () => {
     const at = '2031-04-04T23:30:00.123456Z';
     const insert = (name: string, code: string, date: string, count: number) =>

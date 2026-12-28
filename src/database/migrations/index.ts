@@ -189,6 +189,11 @@ import { CanonicalPhoneIdentity1780000119000 } from './1780000119000-CanonicalPh
 import { DriverCategory1780000120000 } from './1780000120000-DriverCategory';
 import { PartnerCompanyManagers1780000121000 } from './1780000121000-PartnerCompanyManagers';
 
+import { TeamOperations1780000184000 } from './1780000184000-TeamOperations';
+import { PersonalDocuments1780000185000 } from './1780000185000-PersonalDocuments';
+import { RetentionSignals1780000186000 } from './1780000186000-RetentionSignals';
+import { SafetyAdminSms1780000187000 } from './1780000187000-SafetyAdminSms';
+
 export const databaseMigrations = [
   FillTotalSeats1780000000000,
   PreventMultipleActiveDriverTrips1780000001000,
@@ -373,4 +378,8 @@ export const databaseMigrations = [
   ValidateGuestBookings1780000181000,
   RideOnlineIndexes1780000182000,
   TripExpiryTransition1780000183000,
+  TeamOperations1780000184000,
+  PersonalDocuments1780000185000,
+  RetentionSignals1780000186000,
+  SafetyAdminSms1780000187000,
 ];

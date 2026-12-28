@@ -1,8 +1,22 @@
-# BullMQ : worker SMS marketing, archivage KYC, noms de profil et annonces de mise à jour
+# BullMQ en production
 
-Préparation du 27 novembre 2026. **Aucun déploiement ni apply effectué.**
+Le 23 décembre 2026, les deux tâches API de production ont chargé
+`BULLMQ_ENABLED=true`. Le worker desservait alors sept files.
+Voir [le journal de la bascule et les contrôles de production](../../infra-aws/docs/CHANGELOG.md)
+à l’entrée `INFRA-2026-12-23-002`. Les résultats de recette datés ci-dessous
+correspondent aux versions testées à ces dates.
+
 BullMQ `6.7.10` et ioredis `6.1.0` sont verrouillés dans npm. Le client `redis`
 historique du cache, du tracking et des OTP n'est pas remplacé.
+
+## SOS administrateurs en préparation locale, 28 décembre 2026
+
+La huitième file `safety-admin-sms-v1` réveille le traitement toutes les dix secondes.
+Elle ne contient aucun numéro, texte ou identifiant d’alerte. PostgreSQL conserve les
+intentions d’envoi dans `safety_admin_sms`. Si BullMQ est désactivé, le cron de l’API
+reprend le même traitement sous verrou SQL. Les push restent dans les files de
+notifications de l’API. Voir [la procédure de mise en service](correctifs-2026-12-28-securite.md)
+pour la migration, les deux interrupteurs et les contrôles avant activation.
 
 ## Périmètre livré
 
@@ -129,11 +143,14 @@ pas une preuve du fonctionnement, ni d'un défaut, du worker de production.
 | Analyse des annonces de mises à jour | Cron API toutes les 30 s | Scheduler `app-updates-v1`, worker séparé ; conserve `APP_UPDATES_ENABLED` de l'API |
 | GPS, dispatch, progression/embarquement/dépose, alertes de trajet | Traitements actuels | Inchangés |
 | Paiements, portefeuilles, recouvrement, OTP | Traitements actuels | Inchangés |
-| Imports stores, campagnes push, autres maintenances | Cron actuels | Pas encore migrés |
+| Expiration des trajets en cours | Cron API toutes les 5 min | `ongoing-trip-expiry-v1` |
+| Imports Stores | Cron API toutes les 30 s si la bascule sélective est désactivée | `store-imports-v1` traite les imports demandés. `STORE_SYNC_ENABLED` régit la création automatique des imports |
+| Reprise de l’arbitrage Didit | Worker ou reprise manuelle dans l’admin | `kyc-review-sync-v1` chaque minute, sans cron API équivalent. L’activation de l’arbitrage reste indépendante |
+| Campagnes push, autres maintenances | Traitements actuels | Inchangés |
 
-La première étape déplace réellement ces consommateurs hors des API. Elle
-ne remplace pas toutes les files PostgreSQL par des jobs Redis. Une migration
-ultérieure des autres cron demande sa propre recette métier et de concurrence.
+Le worker programme les réveils et PostgreSQL conserve les enregistrements
+métier. Toute migration d’un autre cron demande sa propre recette métier et
+des tests de concurrence.
 
 `start:jobs` ne charge **ni AppModule ni ScheduleModule**, aucun contrôleur métier,
 aucun gateway WebSocket et aucun autre cron. Le seul endpoint est
@@ -187,8 +204,9 @@ alors aucune connexion BullMQ. Pour un environnement de recette isolé :
    Ne pas recopier les identifiants de production.
 3. `npm run build`, puis `npm run start:jobs` dans un processus séparé. Ne pas lancer
    le worker depuis PM2/API automatiquement. Vérifier sa santé locale.
-4. Redémarrer ensuite les API de recette avec `BULLMQ_ENABLED=true`. Les quatre seuls
-   cron concernés sont neutralisés. Les autres continuent.
+4. Redémarrer ensuite les API de recette avec `BULLMQ_ENABLED=true`. Les six
+   planificateurs API couverts par la bascule cessent de lancer leurs traitements.
+   Les autres continuent.
 
 Les rappels de nom sont actifs après migration et déploiement, sans variable
 d'environnement dédiée. Leur émission reste assurée par la file de notifications PostgreSQL de
@@ -255,8 +273,10 @@ vérifier séparément la clôture de cet incident avant la mise en production.
    la recette SMS synthétique/Didit avant toute campagne réelle. Ne pas désactiver
    les contrôles métier pour obtenir une santé verte.
 6. Passer `enable_background_jobs=true` via plan revu, puis redéployer les API.
-   SSM n'est relu qu'au démarrage des conteneurs. Vérifier qu'aucun des quatre cron API
-   couverts ne consomme encore et surveiller au moins 30 minutes.
+   ECS lit SSM au démarrage des conteneurs. Vérifier que toutes les tâches API
+   ont été créées après la nouvelle version du paramètre, que la révision et
+   l’image sont celles attendues et qu’un seul déploiement est actif.
+   Surveiller les cibles ALB et les sept files pendant au moins 30 minutes.
 
 Ne pas réutiliser le profil de préparation lors d'une application ultérieure après
 la bascule : il contient volontairement desired=0/enable=false. Reporter la décision
@@ -269,18 +289,45 @@ Ne pas importer les paramètres BullMQ de production dans staging.
 ## Surveillance et retour arrière
 
 Heartbeat/health mesurent l'orchestrateur, **pas** la livraison SMS ou la qualité KYC.
-Les alarmes `OldestWaitingSeconds`/`FailedJobs` portent sur les signaux BullMQ des quatre files,
+Les alarmes `OldestWaitingSeconds`/`FailedJobs` portent sur les signaux BullMQ des sept files,
 pas le stock des campagnes et archives en PostgreSQL. Examiner aussi les compteurs
 et erreurs métier existants dans l'admin et les logs. Les erreurs métier déjà
 traitées par les services restent dans SQL/logs et ne font pas forcément échouer
 le signal BullMQ. Mesurer le retard métier avant toute augmentation de concurrence.
 
-Retour arrière : passer le flag API à false, redéployer/vérifier les API puis
-ramener le worker à 0. Garder Redis, ses snapshots et les tables métier ; ne pas
-vider Redis/SQL et ne pas relancer un SMS incertain. En panne de Redis, les jobs
-attendent ; aucune bascule automatique vers les API n'est faite pour éviter un
-second consommateur invisible. Un rollback d'image API après un succès worker
-doit être coordonné avec la version worker, les migrations et les jobs v1.
+### Retour à la configuration précédant la bascule
+
+1. Dans le fichier privé `operators.tfvars`, rétablir `enable_background_jobs=false`.
+   Conserver l’infrastructure et le worker. Pour rétablir aussi le cron des
+   imports Stores, vérifier que la révision API contient
+   `STORE_IMPORTS_BULLMQ_ENABLED=false`. Si cette option est activée, elle
+   transfère les imports au worker même lorsque le réglage global vaut faux.
+2. Depuis `infra-aws` sous WSL, définir `plan` comme chemin d’un nouveau
+   fichier dans un répertoire privé hors du dépôt. Générer un plan complet
+   avec `terraform plan -var-file=operators.tfvars -out="${plan:?}"`.
+   Vérifier le compte, la région et le plan. Pour cette bascule seule,
+   attendre une unique mise à jour de `BULLMQ_ENABLED` dans SSM.
+   Appliquer le plan vérifié avec `terraform apply "${plan:?}"`.
+3. Vérifier le paramètre SSM, la santé des cibles et l’absence de déploiement
+   concurrent. Renouveler les tâches sur la révision API active en limitant
+   la commande d’écriture à une tentative. En cas de réponse perdue, lire
+   les déploiements ECS avant de réessayer.
+
+   ```bash
+   AWS_MAX_ATTEMPTS=1 aws ecs update-service --region eu-central-1 \
+     --cluster zwanga-api-production-cluster --service zwanga-api-production-api \
+     --force-new-deployment --query 'service.deployments[?status==`PRIMARY`].id' --output text
+   ```
+
+4. Confirmer le nouvel identifiant de déploiement, les heures de création
+   des tâches, les deux sondes et la reprise des traitements. Le retour
+   automatique d’ECS à une ancienne révision ne restaure pas la valeur SSM.
+
+L’arrêt du worker est une opération distincte. Sans worker, les décisions
+Didit non confirmées nécessitent une reprise manuelle. Conserver Redis, ses
+snapshots et les tables métier. Ne jamais vider une file ni réémettre un SMS
+incertain pour tester la reprise. En panne de Redis, les traitements attendent
+jusqu’au rétablissement du service ou à la remise en route explicite des crons.
 
 ## Validation locale
 

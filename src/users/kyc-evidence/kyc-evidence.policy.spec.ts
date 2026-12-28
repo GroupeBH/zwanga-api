@@ -36,7 +36,9 @@ describe('KYC evidence configuration and minimization', () => {
         get: (name: string) =>
           name === 'DIDIT_KYC_ARCHIVE_RETENTION_DAYS'
             ? '0'
-            : configuration[name],
+            : name === 'DIDIT_KYC_ARCHIVE_INDEFINITE_CONFIRMED'
+              ? 'true'
+              : configuration[name],
       } as any),
     ).toMatchObject({ days: 0 });
   });
@@ -50,7 +52,7 @@ describe('KYC evidence configuration and minimization', () => {
       } as any),
     ).toMatchObject({ days: 1095 });
   });
-  it.each(['', '   ', null, '-1', '1.5', '3651', 'NaN'])(
+  it.each(['0', '00', '', '   ', null, '-1', '1.5', '3651', 'NaN'])(
     'rejects retention %s',
     (days) => {
       expect(

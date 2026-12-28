@@ -200,13 +200,23 @@ async function main() {
     console.log('Read-only geographic EXPLAIN ANALYZE complete.');
     return;
   }
-  await rpc('reset');
+  // A cache hit rechecks the visibility of the cached IDs in one bounded
+  // query. Repeating the full search, skipping the check or doing N+1 must fail.
+  const cache = { repeatedReads: 0, sqlQueries: 0, visibilityChecks: 0 };
+  report.checks.tripListCache = cache;
   for (let i = 0; i < 3; i++) {
+    await rpc('reset');
     if (!(await request(scenarios[0])).valid) throw new Error('Cached list response invalid');
+    const { queryCount, topQueries } = (await rpc('metrics')).metrics;
+    cache.repeatedReads++;
+    cache.sqlQueries += queryCount;
+    const sql = (topQueries[0]?.sql || '').replace(/"/g, '').replace(/\s+/g, ' ').trim();
+    if (queryCount !== 1 || !/^SELECT trip\.id(?: AS \w+)? FROM trips trip WHERE trip\.id IN \(/i.test(sql) ||
+        !['account_owner', 'vehicles', 'isPrivate', 'departureDate', 'availableSeats'].every(term => sql.includes(term))) {
+      throw new Error('Warm trip list must only recheck visibility for cached IDs');
+    }
+    cache.visibilityChecks++;
   }
-  const cacheMetrics = (await rpc('metrics')).metrics;
-  report.checks.tripListCache = { repeatedReads: 3, sqlQueries: cacheMetrics.queryCount };
-  if (cacheMetrics.queryCount !== 0) throw new Error('Warm unfiltered list did not use its cache');
   // Fixed IP, no JWT: the real public route has a limit of 30/minute.
   const throttle = [];
   for (let i = 0; i < 35; i++) throttle.push(await request(scenarios[0], { ip: '192.0.2.1', capture: true }));

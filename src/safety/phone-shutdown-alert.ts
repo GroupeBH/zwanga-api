@@ -1,4 +1,5 @@
 import { IsNull, Repository } from 'typeorm';
+import { safetyAlertContext } from './safety-alert-context';
 import {
   SafetyAlert,
   SafetyAlertStatus,
@@ -31,6 +32,9 @@ export async function createPhoneShutdownAlert(
       now.getTime() - source.lastLocationUpdate.getTime() <= timeoutMs
     )
       return false;
+    // Existing alerts can predate the ownership checks at creation.
+    const context = await safetyAlertContext(manager, source.userId, source);
+    if (!context.tripId) return false;
     const booking = source.bookingId
       ? await manager.findOne(Booking, {
           where: { id: source.bookingId },
@@ -75,8 +79,7 @@ export async function createPhoneShutdownAlert(
         lastLocationUpdate: source.lastLocationUpdate,
       }),
     );
-    // Preserve the existing contact-enabled behavior. Actual SMS/calls were not
-    // implemented by notifyEmergencyContacts and are deliberately not added here.
+    // This notification is only for the account holder.
     if (
       await manager.count(EmergencyContact, {
         where: { userId: source.userId, isActive: true },
@@ -90,8 +93,6 @@ export async function createPhoneShutdownAlert(
         data: {
           alertId: alert.id,
           type: alert.type,
-          latitude: source.latitude?.toString() ?? '',
-          longitude: source.longitude?.toString() ?? '',
         },
       });
     }

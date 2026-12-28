@@ -1,5 +1,215 @@
 # Journal détaillé des changements d'infrastructure AWS
 
+## INFRA-2026-12-29-001 — Tests de livraison du backend
+
+| Champ | Valeur |
+| --- | --- |
+| Date et opérateur | 29 décembre 2026 à 00 h 09, Kinshasa (UTC+1), Codex |
+| Statut | Préparation locale des contrôles CI de staging et de production |
+| Référence | `.github/workflows/deploy-staging.yml` et `.github/workflows/deploy.yml` |
+
+Les listes de tests du job `verify` omettaient 13 fichiers Node en staging et 10 en production. Les deux workflows exécutent maintenant les contrôles d’infrastructure, de paiement, de sécurité et d’isolation manquants, le test Redis de l’historique GPS et les tests HTTP NestJS. Le staging exécute aussi la recette Redis de BullMQ. Les tests HTTP isolent les connexions externes et vérifient les routes publiques et protégées. Les scénarios locaux nécessitant les dépôts mobile et admin restent séparés.
+
+Le contrôle `node --test test/ci-integration-policy.test.cjs` compare les fichiers `test/**/*.test.cjs` aux commandes du job de vérification. À chaque ajout de fichier, compléter les deux workflows ou un script npm déjà appelé. Vérifier aussi `npm run test:e2e -- --runInBand`. Les nouveaux contrôles peuvent prolonger la CI ou arrêter une livraison avant déploiement. Aucune modification des ressources AWS, secrets ou migrations. En cas de problème avec le dispositif de test, rétablir ensemble les commandes de vérification et le test de couverture de cette entrée.
+
+## INFRA-2026-12-28-001 — Correctifs de sécurité et alertes SOS
+
+| Champ | Valeur |
+| --- | --- |
+| Date et opérateur | 28 décembre 2026, Kinshasa (UTC+1), Codex à la demande de l’opérateur |
+| Environnement et statut | Préparation locale pour AWS en eu-central-1. Aucun changement appliqué à AWS |
+| Type et référence | Terraform, CI, conteneurs, API et worker. Audit du 28 décembre, points 02 à 12 |
+
+### Objectif, état antérieur et justification
+
+Le modèle ECS partageait la connexion maître et enregistrait une tâche de restauration hors intervention. Les PR internes traversaient le job de publication Docker Hub. Le SOS ne préparait aucun envoi aux administrateurs. L’archivage Didit acceptait zéro jour comme unique confirmation de conservation illimitée.
+
+### Code et ressources prévues
+
+- `database-access.tf`, `ssm.tf`, `ecs.tf`, `background-jobs.tf`, `oidc.tf`, `outputs.tf` et `scripts/migration-task.cjs` préparent trois URL SQL hors du préfixe des variables générales. `enable_database_role_isolation` reste désactivé jusqu’au provisionnement et aux essais des rôles.
+- `database-import.tf` et `iam-ecs.tf` retirent par défaut la définition de restauration et isolent son accès. Pendant une fenêtre autorisée, le rôle dédié attend une cible confirmée et un paramètre séparé. Aucune restauration exécutée.
+- `background-jobs-monitoring.tf` ajoute la surveillance de `safety-admin-sms-v1`. `scripts/deploy-jobs.cjs` contrôle la cohérence API et worker. La migration `1780000187000` précède les SMS. La conservation illimitée Didit nécessite désormais une deuxième confirmation.
+- `deploy.yml` sélectionne une famille de migration isolée quand les rôles sont activés. `docker-publish.yml` sépare les tests des PR et la publication sur master. Les actions de documentation et de contrôle des secrets sont épinglées.
+
+### Validation, déploiement et surveillance
+
+Les validations locales, les paramètres à préparer, l’ordre des opérations et les indicateurs de surveillance figurent dans le [guide des correctifs](../../docs/operations/correctifs-2026-12-28-securite.md). Vérifier le plan complet, les définitions de tâches, les migrations, la santé de l’API et les alarmes du worker avant toute bascule. Aucun test de livraison réelle.
+
+### Retour arrière et points ouverts
+
+Couper les SMS sur les deux services et renouveler les tâches, puis restaurer les révisions compatibles si nécessaire. Conserver les tables et les dossiers. Maintenir la restauration désactivée. En cas de retour des rôles SQL, aligner les droits de déploiement et les références ECS avant de relancer le workflow. La révocation Apple et la recette sur AWS restent à confirmer.
+
+## INFRA-2026-12-25-001 — Imports automatiques des Stores et archivage Didit
+
+| Champ | Valeur |
+| --- | --- |
+| Date et opérateur | 25 décembre 2026, heure de Kinshasa (UTC+1), Codex à la demande de l’opérateur |
+| Environnement | Production AWS en eu-central-1 |
+| Type et référence | SSM et renouvellement ECS sur l’image déjà déployée du commit `d531bb2` |
+
+### Objectif et périmètre
+
+La bascule BullMQ du 23 décembre avait transféré la planification au worker.
+Les imports automatiques et la collecte de preuves Didit restaient désactivés.
+Les deux services référençaient déjà les paramètres sous
+`/zwanga-api/production/env/`. Aucun autre changement SSM en attente de
+chargement n’a été détecté sur les tâches concernées.
+
+| Paramètre | Changement confirmé dans SSM | Heure |
+| --- | --- | --- |
+| `STORE_SYNC_ENABLED` | `false` → `true`, version 1 → 2 | 00 h 18 min 11 s |
+| `DIDIT_KYC_ARCHIVE_ENABLED` | `false` → `true`, version 1 → 2 | 00 h 18 min 32 s |
+
+Les deux écritures conservent le type `SecureString` et la clé de chiffrement
+de chaque paramètre. Les nouvelles tâches chargent les valeurs au démarrage.
+Les relances des lectures AWS liées aux coupures de connexion n’ont déclenché
+aucun nouvel import manuel.
+
+Le mode complet des archives et la rétention de **1 095 jours** étaient déjà
+configurés. Le stockage S3 est chiffré avec les quatre blocages des accès
+publics actifs. La politique du worker limite les opérations sur les preuves
+au préfixe `kyc/evidence/`. L’arbitrage Didit, les réponses aux avis et
+les annonces automatiques de versions restent désactivés.
+
+### Déploiement et contrôles
+
+| Service | Début du renouvellement | Démarrage des tâches de remplacement | État ECS |
+| --- | --- | --- | --- |
+| Worker `jobs:9` | 08 h 07 min 00 s | 08 h 07 min 35 s | Déploiement terminé, 1 sur 1 |
+| API `api:54` | 08 h 11 min 35 s | 08 h 12 min 37 s et 08 h 12 min 59 s | Déploiement terminé, 2 sur 2 |
+
+Le renouvellement progressif conserve les révisions ECS et le digest
+applicatif. Le worker était stable avant le renouvellement de l’API.
+De 08 h 06 à 08 h 16, CloudWatch a compté 20 requêtes et aucun HTTP 5xx
+sur les cibles ou l’équilibreur. Au moins deux cibles sont restées saines
+sur les relevés disponibles. Les files `store-imports-v1` et
+`kyc-evidence-v1` n’ont signalé aucun échec technique ni attente.
+Au contrôle final à 08 h 17, les trois tâches sont saines, les 40 alarmes
+sont au vert et les sondes `/health/live` et `/health` répondent HTTP 200.
+La sonde profonde confirme PostgreSQL et Redis.
+
+### Résultats fonctionnels
+
+Un contrôle ponctuel Fargate sur `jobs:9` a lu les états des imports et
+les compteurs d’archivage via PostgreSQL en TLS, dans une transaction
+`READ ONLY` terminée par `ROLLBACK`. Le groupe de sécurité du worker
+n’autorise aucune entrée. La tâche de contrôle a terminé avec le code 0,
+sans lancer de consommateur ni consulter les pièces d’identité.
+
+Les deux intégrations sont actives. Les neuf tâches planifiées ont été
+exécutées par BullMQ, chacune avec une tentative. Sept ont réussi.
+Les volumes représentent les éléments traités, y compris lors d’un import
+partiel. Ils ne mesurent pas les téléchargements ni les nouvelles lignes.
+
+| Source | Réussites | Traitement partiel enregistré en échec |
+| --- | --- | --- |
+| Google Play | Connexion, avis (0), rapports (2 973) | Performances (523). Accès refusé à `slowRenderingRateMetricSet` |
+| App Store | Connexion, catalogue (154), avis (4), rapports (450) | Performances (7). Requête `apple.power_performance` rejetée et rapports `apple.crash_analytics.capability` indisponibles |
+
+Les deux traitements partiels portent le code `STORE_PARTIAL_IMPORT`.
+Le catalogue Google reste exclu car les éditions temporaires ne sont
+pas autorisées. Vérifier les restrictions des fournisseurs avant une relance.
+
+La fonction `archiveConfig` de l’image déployée a accepté les réglages Didit.
+Aucune nouvelle entrée d’archive depuis 08 h 07 au moment du contrôle.
+La première collecte et son écriture S3 restent à confirmer après un
+événement Didit éligible, sans provoquer de vérification artificielle.
+
+### Exploitation et retour arrière
+
+Aucune mise à jour du code applicatif, d’IAM, du réseau, du nombre permanent
+de tâches ou de la base par migration. Les coûts variables incluent les
+lectures des fournisseurs, le stockage S3, les journaux et le chevauchement
+temporaire des tâches Fargate. La collecte traite les événements Didit
+éligibles. Aucun rattrapage manuel de dossiers historiques n’a été lancé.
+
+Pour suspendre une fonctionnalité, vérifier la dernière version du paramètre
+concerné, remettre ce seul booléen à `false` en conservant le chiffrement,
+puis renouveler les tâches des deux services sur leurs révisions courantes.
+Pour les Stores, commencer par le worker pour arrêter la planification.
+Pour Didit, commencer par l’API pour arrêter la création de nouvelles demandes
+de collecte. Contrôler à chaque étape les tâches actives, les deux cibles,
+les sondes et les alarmes. Un retour à une révision ECS antérieure ne restaure
+pas une valeur SSM. Désactiver la planification ne supprime ni les imports déjà
+enregistrés ni les preuves existantes. Les purges KYC restent indépendantes.
+
+## INFRA-2026-12-23-002 — Bascule de la planification vers BullMQ
+
+| Champ | Valeur |
+| --- | --- |
+| Date et opérateur | 23 décembre 2026, heure de Kinshasa (UTC+1), Codex à la demande de l’opérateur |
+| Environnement et statut | Production AWS en eu-central-1, bascule appliquée, déploiement ECS terminé |
+| Type et référence | Terraform, SSM et ECS. Image du commit `d531bb2` déjà déployée par [la CI](https://github.com/GroupeBH/zwanga-api/actions/runs/51384729676) |
+
+### Périmètre et état initial
+
+Le worker était déjà actif. Les deux tâches API exécutaient encore les
+planificateurs de secours pour les SMS marketing, les preuves KYC, les noms
+de profil, les annonces de version, l’expiration des trajets en cours et les
+imports Stores. La septième file, `kyc-review-sync-v1`, assure la reprise
+des décisions Didit sans cron API équivalent. PostgreSQL conserve les baux
+et les intentions métier. Les paiements, le dispatch, les OTP et le suivi
+GPS gardent leur fonctionnement existant.
+
+### Modifications et coûts
+
+| Élément | Action |
+| --- | --- |
+| `infra-aws/operators.tfvars` privé, ignoré par Git | `enable_background_jobs=true`. Conservation de l’infrastructure et d’un worker |
+| SSM `/zwanga-api/production/env/BULLMQ_ENABLED` | Mise à jour en place du booléen géré par Terraform, de faux à vrai, version 2 |
+| ECS `zwanga-api-production-api:54` | Renouvellement sur la même révision et le même digest. Capacité souhaitée de deux tâches, minimum sain 100 %, maximum 200 % |
+| ECS `zwanga-api-production-jobs:9` | Worker existant conservé, aucun redémarrage |
+| Stores et Didit | `STORE_IMPORTS_BULLMQ_ENABLED=false` reste compatible avec la bascule globale. `STORE_SYNC_ENABLED`, `DIDIT_ADMIN_REVIEW_ENABLED` et `DIDIT_KYC_ARCHIVE_ENABLED` restent à faux |
+
+Aucune migration, modification IAM ou réseau, création de ressource
+permanente ou modification de capacité. Le chevauchement des tâches
+Fargate et les contrôles CloudWatch peuvent entraîner un coût ponctuel.
+
+### Exécution et vérifications
+
+1. Contrôle du compte et de la région, des deux cibles saines, du digest
+   commun, des références SSM, du Redis dédié et du préfixe partagé.
+   Sur les 30 minutes précédant le contrôle, 30 signaux de vie du worker,
+   sept files sans attente ni échec et 40 alarmes au vert.
+2. `terraform validate` réussi. Plan complet avec `-var-file=operators.tfvars`
+   et `-var=enable_background_jobs=true`. Vérification de l’empreinte et de
+   l’unique écriture prévue avant application. SSM mis à jour à 20 h 21 min 43 s.
+3. La commande de renouvellement a produit deux appels `UpdateService`
+   identiques dans CloudTrail à 20 h 23 min 48 s et 20 h 24 min 13 s.
+   ECS a annulé une tâche en attente. Seul le déploiement
+   `ecs-svc/2512209539831104956` est resté actif. Les nouvelles tâches ont
+   démarré à 20 h 25 min 03 s et 20 h 25 min 40 s, après la modification SSM.
+4. Stabilisation ECS à 20 h 27 min 12 s. Les sondes `/health/live` et
+   `/health` ont répondu 200, avec PostgreSQL et Redis disponibles. Après
+   alignement du fichier opérateur, le plan complet a renvoyé 0 sans
+   surcharge de variable (`terraform plan -var-file=operators.tfvars -detailed-exitcode`).
+   Le plan temporaire appliqué a été supprimé après vérification de son
+   empreinte. Les 15 tests locaux de politique CI et d’infrastructure
+   BullMQ ont réussi.
+
+### Surveillance après bascule
+
+Les lectures locales de CloudWatch ont subi des interruptions. Les métriques
+et les journaux conservés dans AWS ont permis de vérifier la période complète.
+
+| Période à Kinshasa | Résultats |
+| --- | --- |
+| 23 décembre, 20 h 28 à 20 h 58 | 30 signaux de vie et 30 relevés par file. Deux cibles saines au minimum, 38 requêtes, aucune erreur HTTP 5xx enregistrée. |
+| 23 décembre à 20 h 28 jusqu’au 24 décembre à 4 h 21 | 473 signaux de vie sur 473 minutes. Chacune des sept files a fourni 473 relevés sans échec ni attente observés. Sur 579 requêtes, aucune erreur 5xx enregistrée. Les 472 relevés ALB disponibles indiquent au moins deux cibles saines. |
+| Vérification du 24 décembre à 4 h 20 | Les deux tâches API et le worker sont restés les mêmes depuis la stabilisation. Les 40 alarmes sont au vert, sans changement d’état enregistré depuis le renouvellement. |
+
+Ces relevés contrôlent le fonctionnement technique des files. Aucune campagne,
+transaction, décision KYC ou synchronisation commerciale n’a été déclenchée
+pour ce contrôle. Les résultats des opérations métier restent à vérifier
+dans leurs journaux respectifs.
+
+### Retour arrière
+
+Suivre la [procédure de retour à la configuration précédente](../../docs/operations/background-jobs.md#retour-à-la-configuration-précédant-la-bascule).
+Rétablir d’abord le booléen dans SSM via un nouveau plan Terraform relu,
+puis renouveler et contrôler les tâches API. Conserver le worker, les files
+et les données. Ne pas rejouer de campagne ni de paiement.
+
 ## INFRA-2026-12-23-001 — Droits de déploiement et migrations des courses
 
 | Champ | Valeur |

@@ -25,7 +25,7 @@ async function seed(db, load, p, secret) {
     '1780000097000-SequentialRequestQueue', '1780000098000-RequestResponsePhases',
     '1780000106000-AlertDeliveryReliability',
     '1780000110000-ReceiptResponseWindow', '1780000123000-FourDriverDispatchWaves',
-    '1780000135000-PerformanceWorkQueues',
+    '1780000135000-PerformanceWorkQueues', '1780000153000-DriverApproachDispatch',
   ];
   for (const file of migrations) {
     const [stamp, name] = file.split('-');

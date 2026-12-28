@@ -1,3 +1,4 @@
+import { Transform } from 'class-transformer';
 import { IsBoolean, IsIn, IsInt, IsISO8601, IsNumber, IsOptional, IsUUID, Max, Min, ValidateIf } from 'class-validator';
 
 export class DriverPositionDto {
@@ -9,6 +10,10 @@ export class DriverPositionDto {
 
 export class DriverPresenceDto {
   @IsOptional() @IsUUID() leaseId?: string;
+  // A string such as "false" must not be coerced into an online request.
+  @Transform(({ obj }: { obj: Record<string, unknown> }) => obj.available, {
+    toClassOnly: true,
+  })
   @IsBoolean() available: boolean;
   @ValidateIf((v: DriverPresenceDto) => v.available) @IsUUID() vehicleId?: string;
   @ValidateIf((v: DriverPresenceDto) => v.available) @IsInt() @Min(1) @Max(20) seats?: number;

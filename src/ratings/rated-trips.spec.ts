@@ -61,7 +61,7 @@ describe('rated trip lookup boundaries', () => {
     };
     const repo = { createQueryBuilder: jest.fn(() => query) };
     const service = new RatingsService(repo as never, {} as never);
-    expect(await service.ratedTrips(one, [two])).toEqual({
+    expect(await service.ratedTrips(one, [two, one])).toEqual({
       userId: one,
       ratedTripIds: [two],
     });
@@ -74,7 +74,7 @@ describe('rated trip lookup boundaries', () => {
     );
     expect(query.andWhere).toHaveBeenCalledWith(
       'rating.tripId IN (:...tripIds)',
-      { tripIds: [two] },
+      { tripIds: [two, one] },
     );
     expect(query.select).toHaveBeenCalledWith('rating.tripId', 'tripId');
     await expect(service.ratedTrips(one, [])).rejects.toThrow();

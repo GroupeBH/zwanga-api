@@ -33,11 +33,13 @@ describe('rated trips HTTP contract for the mobile Store review prompt', () => {
   const jwt = new JwtService({ secret });
   const account = randomUUID(),
     trip = randomUUID(),
-    secondTrip = randomUUID();
+    secondTrip = randomUUID(),
+    passenger = randomUUID();
   const ratedTrips = jest.fn((userId: string, tripIds: string[]) =>
     Promise.resolve({
       userId,
       ratedTripIds: tripIds.filter((id) => id === trip),
+      ...(tripIds.length === 1 ? { ratedUserIds: [passenger] } : {}),
     }),
   );
   const url = '/api/v1/ratings/mine/trips';
@@ -77,6 +79,15 @@ describe('rated trips HTTP contract for the mobile Store review prompt', () => {
       .expect(200);
     expect(response.body).toEqual({ userId: account, ratedTripIds: [trip] });
     expect(ratedTrips).toHaveBeenCalledWith(account, [trip, secondTrip]);
+  });
+  it('exposes only the signed-in author’s targets on a single ride', async () => {
+    const response = await request(app.getHttpServer())
+      .get(url)
+      .auth(token(), { type: 'bearer' })
+      .query({ tripIds: trip })
+      .expect(200);
+    expect(response.body).toEqual({ userId: account, ratedTripIds: [trip], ratedUserIds: [passenger] });
+    expect(ratedTrips).toHaveBeenCalledWith(account, [trip]);
   });
   it('denies missing, expired and incorrectly signed JWTs before any database lookup', async () => {
     await request(app.getHttpServer())

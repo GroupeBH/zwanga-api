@@ -10,6 +10,7 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
   let db: DataSource, service: RatingsService;
   const account = randomUUID(),
     other = randomUUID(),
+    passenger = randomUUID(),
     first = randomUUID(),
     second = randomUUID(),
     legacy = randomUUID();
@@ -44,7 +45,7 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
     );
     for (const [rater, target, trip, version, stars] of [
       [account, other, first, 1, 1],
-      [account, randomUUID(), first, 1, 5],
+      [account, passenger, first, 1, 5],
       [other, account, second, 1, 5],
       [account, other, legacy, 0, 5],
     ])
@@ -70,19 +71,30 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       ratedTripIds: [second],
     });
   });
+  it('scopes per-person exclusions to the author and ride, including legacy duplicates', async () => {
+    const result = await service.ratedTrips(account, [first]);
+    expect(result.ratedUserIds?.sort()).toEqual([other, passenger].sort());
+    expect(result.ratedTripIds).toEqual([first]);
+    expect(await service.ratedTrips(account, [second])).toEqual({
+      userId: account, ratedTripIds: [], ratedUserIds: [],
+    });
+    expect(await service.ratedTrips(account, [legacy])).toEqual({
+      userId: account, ratedTripIds: [], ratedUserIds: [other],
+    });
+  });
   it('deduplicates multiple rated passengers and does not gate the store prompt on a positive score', async () => {
-    await db.query('DELETE FROM ratings WHERE "raterId"=$1 AND rating=5', [
-      account,
-    ]);
+    // Two separate passengers on one ride still count as one trip.
     expect(await service.ratedTrips(account, [first])).toEqual({
       userId: account,
       ratedTripIds: [first],
+      ratedUserIds: expect.arrayContaining([other, passenger]),
     });
   });
   it('does not disclose reviewed trips outside the supplied bounded set', async () => {
     expect(await service.ratedTrips(account, [randomUUID()])).toEqual({
       userId: account,
       ratedTripIds: [],
+      ratedUserIds: [],
     });
   });
 });

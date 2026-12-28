@@ -12,6 +12,7 @@ import { BookingsService } from '../bookings/bookings.service';
 import { enqueueTripReminder } from '../trips/trip-reminders';
 import { Notification } from '../notifications/entities/notification.entity';
 import { SafetyAlert, SafetyAlertStatus, SafetyAlertType } from '../safety/entities/safety-alert.entity';
+import { safetyAlertContext } from '../safety/safety-alert-context';
 import { EmergencyContact } from '../safety/entities/emergency-contact.entity';
 import { createPhoneShutdownAlert } from '../safety/phone-shutdown-alert';
 import { TripRequest, TripRequestStatus } from '../trip-requests/entities/trip-request.entity';
@@ -47,6 +48,8 @@ const bin = process.env.RESILIENCE_TEST_POSTGRES_BIN;
               estimatedArrivalDate: { type: 'timestamp', nullable: true },
               tripRequestId: { type: 'varchar', nullable: true },
               startedAt: { type: 'timestamptz', nullable: true },
+              updatedAt: { type: 'timestamp', updateDate: true },
+              expiredAt: { type: 'timestamptz', nullable: true },
               completedAt: { type: 'timestamptz', nullable: true },
               availableSeats: { type: Number },
               totalSeats: { type: Number },
@@ -65,6 +68,7 @@ const bin = process.env.RESILIENCE_TEST_POSTGRES_BIN;
               id: { type: 'uuid', primary: true },
               // TypeORM resolves the User join column to UUID.
               selectedDriverId: { type: 'uuid', nullable: true },
+              passengerId: { type: 'uuid', default: () => 'gen_random_uuid()' },
               tripId: { type: 'varchar', nullable: true },
               status: { type: String },
               departureDateMin: { type: 'timestamp' },
@@ -90,6 +94,14 @@ const bin = process.env.RESILIENCE_TEST_POSTGRES_BIN;
               tripId: { type: 'uuid' },
               status: { type: String },
               numberOfSeats: { type: Number },
+              pickedUp: { type: Boolean, default: false },
+              pickedUpAt: { type: 'timestamp', nullable: true },
+              pickedUpConfirmedByPassenger: { type: Boolean, default: false },
+              pickedUpConfirmedAt: { type: 'timestamp', nullable: true },
+              droppedOff: { type: Boolean, default: false },
+              droppedOffAt: { type: 'timestamp', nullable: true },
+              droppedOffConfirmedByPassenger: { type: Boolean, default: false },
+              droppedOffConfirmedAt: { type: 'timestamp', nullable: true },
               passengerId: { type: 'uuid', nullable: true },
               firstTripSubsidyApplied: { type: Boolean, default: false },
               grossPaymentAmount: { type: Number, nullable: true },
@@ -450,6 +462,25 @@ const bin = process.env.RESILIENCE_TEST_POSTGRES_BIN;
       expect(results.filter(Boolean)).toHaveLength(1);
       expect(await repository.countBy({ type: SafetyAlertType.PHONE_SHUTDOWN })).toBe(1);
       expect(await db.getRepository(Notification).count()).toBe(1);
+    });
+    it('links SOS only to a participant and one consistent non-terminal trip', async () => {
+      const trip = await setup();
+      const booking = await db.getRepository(Booking).findOneByOrFail({ tripId: trip.id, status: BookingStatus.ACCEPTED });
+      const ids = { tripId: trip.id, bookingId: booking.id };
+      const empty = { tripId: null, bookingId: null };
+      const resolve = (actor: string, input: { tripId?: string; bookingId?: string }) =>
+        db.transaction(m => safetyAlertContext(m, actor, input));
+      expect(await resolve(trip.driverId, ids)).toEqual(ids);
+      expect(await resolve(booking.passengerId, { bookingId: booking.id })).toEqual(ids);
+      expect(await resolve(booking.passengerId, { tripId: trip.id })).toEqual({ tripId: trip.id, bookingId: null });
+      expect(await resolve(randomUUID(), ids)).toEqual(empty);
+      expect(await resolve(randomUUID(), { tripId: trip.id })).toEqual(empty);
+      const other = await setup();
+      expect(await resolve(other.driverId, { ...ids, tripId: other.id })).toEqual(empty);
+      await db.getRepository(Booking).update(booking.id, { status: BookingStatus.CANCELLED });
+      expect(await resolve(booking.passengerId, ids)).toEqual(empty);
+      await db.getRepository(Trip).update(trip.id, { status: TripStatus.COMPLETED });
+      expect(await resolve(trip.driverId, { tripId: trip.id })).toEqual(empty);
     });
     it('rechecks fresh telemetry before creating a shutdown alert', async () => {
       const trip = await setup();

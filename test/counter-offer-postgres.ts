@@ -25,6 +25,9 @@ type Fixture = { source: DataSource; driver: () => Promise<{ user: User; vehicle
 
 /** Registered in the disposable loopback PostGIS suite, never the application's DB. */
 export function counterOfferPostgresTests(context: () => Fixture) {
+  // Each HTTP scenario boots Nest, runs multiple PostGIS transactions and
+  // closes the listener. This is a test deadline, not a request latency limit.
+  const httpScenarioTimeoutMs = 30000;
   const prepare = async () => {
     const { source, driver, request, editor } = context();
     const d = await driver(), r = await request(true, 2);
@@ -51,7 +54,8 @@ export function counterOfferPostgresTests(context: () => Fixture) {
     const app = module.createNestApplication();
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     try {
-      await app.init(); const http = app.getHttpServer(), path = `/trip-requests/${r.id}`;
+      await app.listen(0, '127.0.0.1');
+      const http = app.getHttpServer(), path = `/trip-requests/${r.id}`;
       const payload = { ...dto, pricePerSeat: Number(r.maxPricePerSeat), requiresPassengerKyc: true };
       await supertest(http).post(`${path}/counter-offer`).set('x-local-actor', d.user.id)
         .send({ ...payload, requiresPassengerKyc: 'false' }).expect(400);
@@ -70,7 +74,7 @@ export function counterOfferPostgresTests(context: () => Fixture) {
       expect(['pending', 'offers_received']).toContain(unchanged.status);
       expect(await isRideResponseDeliverable(source.manager, await notification(source, offer.id))).toBe(false);
     } finally { await app.close(); }
-  });
+  }, httpScenarioTimeoutMs);
 
   it('KYC condition: quiet durable invitation, no assignment, rejection keeps the request available to another driver', async () => {
     const { source, d, r, edits, dto } = await prepare();
@@ -156,7 +160,8 @@ export function counterOfferPostgresTests(context: () => Fixture) {
     const app: INestApplication = module.createNestApplication();
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     try {
-      await app.init(); const http = app.getHttpServer(); const path = `/trip-requests/${r.id}`;
+      await app.listen(0, '127.0.0.1');
+      const http = app.getHttpServer(), path = `/trip-requests/${r.id}`;
       const initial = (await supertest(http).post(`${path}/counter-offer`).set('x-local-actor', d.user.id).send(dto).expect(201)).body;
       await supertest(http).post(`${path}/offers/${initial.id}/passenger-price`).set('x-local-actor', r.passengerId).send({ pricePerSeat: 2700, driverId: d.user.id }).expect(400);
       const passenger = (await supertest(http).post(`${path}/offers/${initial.id}/passenger-price`).set('x-local-actor', r.passengerId).send({ pricePerSeat: 2700 }).expect(201)).body;
@@ -173,7 +178,7 @@ export function counterOfferPostgresTests(context: () => Fixture) {
       expect(agreed).toMatchObject({ id: r.id, status: 'driver_selected', selectedDriver: { id: d.user.id }, selectedPricePerSeat: 2800 });
       expect(await source.getRepository(DriverOffer).countBy({ tripRequestId: r.id })).toBe(3);
     } finally { await app.close(); }
-  });
+  }, httpScenarioTimeoutMs);
 
   it('bargaining: passenger counters, driver proposes final price, passenger accepts only the last revision', async () => {
     const { source, d, r, edits, dto } = await prepare();

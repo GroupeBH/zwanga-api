@@ -135,6 +135,13 @@ describe.each(['phone', 'google', 'apple'])('%s registration phone proof', provi
       .rejects.toMatchObject({ status: 400, response: { code: 'PHONE_VERIFICATION_REQUIRED' } });
     expect(f.users.save).not.toHaveBeenCalled();
   });
+  it('requires a phone proof in production even with a missing registration switch', async () => {
+    const f = fixture();
+    f.config.get.mockImplementation(key => key === 'NODE_ENV' ? 'production' : undefined);
+    await expect(f.signup(provider, UserRole.PASSENGER, false))
+      .rejects.toMatchObject({ response: { code: 'PHONE_VERIFICATION_REQUIRED' } });
+    expect(f.users.save).not.toHaveBeenCalled();
+  });
   if (provider !== 'phone') {
     it('refuses implicit linking by email even with a verified provider identity', async () => {
       const f = fixture();

@@ -7,6 +7,7 @@ export const JOBS = [
   { name: 'ongoing-trip-expiry-v1', every: 300_000 },
   { name: 'kyc-review-sync-v1', every: 60_000 },
   { name: 'store-imports-v1', every: 30_000 },
+  { name: 'safety-admin-sms-v1', every: 10_000 },
 ] as const;
 export type JobName = (typeof JOBS)[number]['name'];
 export type JobHandlers = Record<JobName, () => Promise<void>>;
