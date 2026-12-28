@@ -1,5 +1,17 @@
 # Journal détaillé des changements d'infrastructure AWS
 
+## INFRA-2026-12-29-001 — Tests de livraison du backend
+
+| Champ | Valeur |
+| --- | --- |
+| Date et opérateur | 29 décembre 2026 à 00 h 09, Kinshasa (UTC+1), Codex |
+| Statut | Préparation locale des contrôles CI de staging et de production |
+| Référence | `.github/workflows/deploy-staging.yml` et `.github/workflows/deploy.yml` |
+
+Les listes de tests du job `verify` omettaient 13 fichiers Node en staging et 10 en production. Les deux workflows exécutent maintenant les contrôles d’infrastructure, de paiement, de sécurité et d’isolation manquants, le test Redis de l’historique GPS et les tests HTTP NestJS. Le staging exécute aussi la recette Redis de BullMQ. Les tests HTTP isolent les connexions externes et vérifient les routes publiques et protégées. Les scénarios locaux nécessitant les dépôts mobile et admin restent séparés.
+
+Le contrôle `node --test test/ci-integration-policy.test.cjs` compare les fichiers `test/**/*.test.cjs` aux commandes du job de vérification. À chaque ajout de fichier, compléter les deux workflows ou un script npm déjà appelé. Vérifier aussi `npm run test:e2e -- --runInBand`. Les nouveaux contrôles peuvent prolonger la CI ou arrêter une livraison avant déploiement. Aucune modification des ressources AWS, secrets ou migrations. En cas de problème avec le dispositif de test, rétablir ensemble les commandes de vérification et le test de couverture de cette entrée.
+
 ## INFRA-2026-12-28-001 — Correctifs de sécurité et alertes SOS
 
 | Champ | Valeur |

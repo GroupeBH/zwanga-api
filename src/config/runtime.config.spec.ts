@@ -1,5 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
+import { isAbsolute, relative } from 'node:path';
 import { ConfigModule, configurationOptions } from './config.module';
 import { validateRuntimeEnvironment } from './runtime.config';
 
@@ -169,12 +170,12 @@ describe('typed runtime configuration', () => {
     expect(configurationOptions('api', 'development').ignoreEnvFile).toBe(
       false,
     );
-    expect(
-      configurationOptions('api', 'development').envFilePath.replace(
-        /\\/g,
-        '/',
-      ),
-    ).toBe(`${process.cwd().replace(/\\/g, '/')}/.env`);
+    for (const role of ['api', 'worker'] as const) {
+      const { envFilePath } = configurationOptions(role, 'development');
+      expect(isAbsolute(envFilePath)).toBe(true);
+      // On Windows the loader and cwd can use different case for the drive.
+      expect(relative(process.cwd(), envFilePath)).toBe('.env');
+    }
   });
 
   it.each(['api', 'worker'] as const)(

@@ -84,19 +84,24 @@ async function workerProcessSmoke(dbOptions, redisUrl, allowHealthPort) {
       healthPort = message.port;
       allowHealthPort(healthPort);
     });
+    // ECS gives the worker a 60 s startPeriod (infra-aws/background-jobs.tf).
+    // Include probe latency in the startup deadline.
+    const started = performance.now();
+    const readyBy = started + 60_000;
     let healthy = false;
-    for (let i = 0; i < 100; i++) {
+    while (performance.now() < readyBy) {
       if (launchError || child.exitCode !== null)
         throw new Error(
           'Worker process failed: ' + output.join('').slice(-2200),
         );
+      if (!healthPort) {
+        await sleep(150);
+        continue;
+      }
       try {
-        if (!healthPort) {
-          await sleep(150);
-          continue;
-        }
+        const remainingMs = Math.max(1, Math.ceil(readyBy - performance.now()));
         const res = await fetch(`http://127.0.0.1:${healthPort}/health/live`, {
-          signal: AbortSignal.timeout(500),
+          signal: AbortSignal.timeout(Math.min(5000, remainingMs)),
         });
         healthy = res.status === 200 && (await res.text()) === 'ok';
       } catch {
@@ -105,7 +110,14 @@ async function workerProcessSmoke(dbOptions, redisUrl, allowHealthPort) {
       if (healthy) break;
       await sleep(150);
     }
-    if (!healthy) throw new Error('Worker health never became ready');
+    if (!healthy) {
+      throw new Error(
+        healthPort
+          ? 'Worker did not pass /health/live within 60 s'
+          : 'Worker did not open its health listener within 60 s',
+      );
+    }
+    const startupMs = Math.round(performance.now() - started);
     if (
       (await fetch(`http://127.0.0.1:${healthPort}/admin/sms-marketing/status`))
         .status !== 404
@@ -161,6 +173,7 @@ async function workerProcessSmoke(dbOptions, redisUrl, allowHealthPort) {
     if (code !== 0)
       throw new Error('Worker did not drain and exit cleanly: ' + code);
     return {
+      startupMs,
       health: 200,
       businessRoute: 404,
       exitCode: code,
