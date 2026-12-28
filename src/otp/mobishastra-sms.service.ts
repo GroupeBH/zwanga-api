@@ -126,6 +126,14 @@ export class MobishastraSmsService implements OnModuleDestroy {
     return this.sendText(phone, text);
   }
 
+  async sendSafetyAlert(phone: string, reference: string): Promise<void> {
+    if (!/^243\d{9}$/.test(phone) || !/^[a-f0-9]{8}$/.test(reference)) {
+      throw new ServiceUnavailableException('Format du SMS SOS invalide.');
+    }
+    return this.sendText(phone,
+      `SOS Zwanga urgent. Ouvrez immediatement le ticket dans Zwanga Admin, rubrique Support. Reference ${reference}.`);
+  }
+
   private async sendText(phone: string, text: string): Promise<void> {
     const { url, proxy, ...credentials } = this.settings();
     try {

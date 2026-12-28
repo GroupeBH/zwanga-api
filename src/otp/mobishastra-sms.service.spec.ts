@@ -41,6 +41,18 @@ describe('Mobishastra single-message SMS transport (no real SMS)', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
+  it('sends only a fixed SOS template to validated domestic recipients', async () => {
+    const { service, http } = fixture();
+    await expect(service.sendSafetyAlert('32400000000', '1234abcd')).rejects.toThrow();
+    await expect(service.sendSafetyAlert(phone, 'free text')).rejects.toThrow();
+    expect(http.get).not.toHaveBeenCalled();
+    await service.sendSafetyAlert(phone, '1234abcd');
+    expect(http.get).toHaveBeenCalledTimes(1);
+    expect(http.get.mock.calls[0][1].params).toMatchObject({
+      mobileno: phone, msgtext: expect.stringMatching(/^SOS Zwanga.*1234abcd\.$/),
+    });
+  });
+
   it('keeps the guest URL fragment and guest-specific validity, never resubmits an uncertain SMS', async () => {
     const { service, http } = fixture();
     const link = 'Zwanga TEST - Suivez votre trajet et repondez aux arrets urgents ici : http://localhost:3100/invite#00000000-0000-4000-8000-000000000000';

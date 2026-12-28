@@ -8,7 +8,6 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiQuery } from '@nestjs/swagger';
-import { Public } from '../common/decorators/public.decorator';
 import { SensitiveThrottle } from '../common/decorators/sensitive-throttle.decorator';
 import { GoogleMapsService } from './google-maps.service';
 import {
@@ -32,7 +31,7 @@ export class GoogleMapsController {
   constructor(private readonly googleMapsService: GoogleMapsService) {}
 
   @Post('geocode')
-  @Public()
+  @SensitiveThrottle(30, 60000)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Geocode an address to coordinates' })
   @ApiResponse({ status: 200, description: 'Address geocoded successfully', type: GeocodeResponse })
@@ -41,7 +40,7 @@ export class GoogleMapsController {
   }
 
   @Post('reverse-geocode')
-  @Public()
+  @SensitiveThrottle(30, 60000)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Reverse geocode coordinates to address' })
   @ApiResponse({ status: 200, description: 'Coordinates reverse geocoded successfully', type: GeocodeResponse })
@@ -50,7 +49,7 @@ export class GoogleMapsController {
   }
 
   @Get('places/autocomplete')
-  @Public()
+  @SensitiveThrottle(60, 60000)
   @ApiOperation({ summary: 'Get place autocomplete predictions' })
   @ApiResponse({ status: 200, description: 'Autocomplete predictions retrieved successfully', type: [PlacePrediction] })
   async placesAutocomplete(@Query() dto: PlacesAutocompleteDto): Promise<PlacePrediction[]> {
@@ -58,7 +57,7 @@ export class GoogleMapsController {
   }
 
   @Get('places/details')
-  @Public()
+  @SensitiveThrottle(30, 60000)
   @ApiOperation({ summary: 'Get place details by place ID' })
   @ApiResponse({ status: 200, description: 'Place details retrieved successfully', type: PlaceDetails })
   async getPlaceDetails(@Query() dto: PlaceDetailsDto): Promise<PlaceDetails> {
@@ -66,7 +65,7 @@ export class GoogleMapsController {
   }
 
   @Get('places/search')
-  @Public()
+  @SensitiveThrottle(30, 60000)
   @ApiOperation({ summary: 'Search for places using text query' })
   @ApiResponse({ status: 200, description: 'Places found successfully', type: [PlaceDetails] })
   async placesSearch(@Query() dto: PlacesSearchDto): Promise<PlaceDetails[]> {
@@ -74,7 +73,7 @@ export class GoogleMapsController {
   }
 
   @Get('places/landmarks')
-  @Public()
+  @SensitiveThrottle(30, 60000)
   @ApiOperation({ summary: 'Get curated landmarks for a city, with Kinshasa enabled by default' })
   @ApiResponse({ status: 200, description: 'Landmarks retrieved successfully', type: [LandmarkPlace] })
   async getLandmarks(@Query() dto: LandmarkPlacesQueryDto): Promise<LandmarkPlace[]> {
@@ -82,7 +81,6 @@ export class GoogleMapsController {
   }
 
   @Post('directions')
-  @Public()
   @HttpCode(HttpStatus.OK)
   @SensitiveThrottle(20, 60000) // 20 requests per minute per IP
   @ApiOperation({ summary: 'Get directions between origin and destination' })

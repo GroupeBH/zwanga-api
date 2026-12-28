@@ -93,10 +93,11 @@ locals {
   # operator safely deletes the stale parameters from Parameter Store.
   retired_runtime_environment_variable_names = toset([
     "DIDIT_API_BASE_URL",
+    "MIGRATION_DATABASE_URL",
   ])
 
   generated_secret_parameter_arns_by_env = merge({
-    DATABASE_URL       = aws_ssm_parameter.database_url.arn
+    DATABASE_URL       = var.enable_database_role_isolation ? "${local.database_parameter_arn}/API_URL" : aws_ssm_parameter.database_url.arn
     REDIS_URL          = aws_ssm_parameter.redis_url.arn
     REDIS_TLS          = aws_ssm_parameter.redis_tls.arn
     JWT_SECRET         = aws_ssm_parameter.jwt_secret.arn

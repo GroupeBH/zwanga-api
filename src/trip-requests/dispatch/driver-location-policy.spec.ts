@@ -3,7 +3,11 @@ import { DriverDispatchService } from './dispatch.service';
 
 describe('last known driver location', () => {
   it.each([true, false])('separates durable availability from alert location freshness (%s)', async fresh => {
-    const query = jest.fn().mockResolvedValueOnce([{ discoveryEnabled: true, alertLocationFresh: fresh }])
+      const query = jest
+        .fn()
+        .mockResolvedValueOnce([
+          { usable: true, discoveryEnabled: true, alertLocationFresh: fresh },
+        ])
       .mockResolvedValueOnce([]).mockResolvedValueOnce([{ busy: false }]);
     const service = new DriverDispatchService({ query, manager: { query } } as never, { get: () => 'true' } as never, {} as never);
     expect(await service.status('driver')).toMatchObject({ available: true, positionExpires: false,

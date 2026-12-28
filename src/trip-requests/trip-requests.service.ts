@@ -371,6 +371,8 @@ export class TripRequestsService {
 
     const tripRequest = this.tripRequestRepository.create({
       ...rest,
+      departureReference: rest.departureReference?.trim() || null,
+      arrivalReference: rest.arrivalReference?.trim() || null,
       isGuestRide: !!guest,
       guestPassenger: guest,
       sequentialDispatch: Boolean(this.driverDispatch?.enabled),

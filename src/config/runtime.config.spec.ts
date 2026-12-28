@@ -35,6 +35,8 @@ describe('typed runtime configuration', () => {
   });
 
   it.each([
+    ['SAFETY_ADMIN_SMS_ENABLED', '1'],
+    ['DIDIT_KYC_ARCHIVE_INDEFINITE_CONFIRMED', 'yes'],
     ['PORT', '0'],
     ['PORT', '65536'],
     ['PORT', 'server.sock'],
@@ -72,6 +74,14 @@ describe('typed runtime configuration', () => {
     NODE_ENV: 'production',
     DATABASE_URL: 'postgresql://localhost/db',
   };
+  it.each(['api', 'worker'] as const)('checks the SMS transport before enabling SOS on %s', role => {
+    const flags = { SAFETY_ADMIN_SMS_ENABLED: 'true' };
+    expect(() => validateRuntimeEnvironment(flags, role)).toThrow('MOBISHASTRA_PROFILE_ID');
+    expect(() => validateRuntimeEnvironment({
+      ...flags, MOBISHASTRA_PROFILE_ID: 'test', MOBISHASTRA_PASSWORD: 'fixture',
+      MOBISHASTRA_SENDER_ID: 'test', MOBISHASTRA_PROXY_REQUIRED: 'true',
+    }, role)).toThrow('MOBISHASTRA_PROXY_URL');
+  });
   it('requires API authentication and cache settings in production', () => {
     expect(() => validateRuntimeEnvironment(productionDatabase, 'api')).toThrow(
       'JWT_SECRET',
@@ -92,6 +102,15 @@ describe('typed runtime configuration', () => {
         'api',
       ),
     ).toThrow('REDIS_HOST');
+  });
+
+  it.each([
+    ['DIDIT_WEBHOOK_REQUIRE_SIGNATURE', { DIDIT_WEBHOOK_REQUIRE_SIGNATURE: 'false' }],
+    ['DIDIT_WEBHOOK_SECRET', { KYC_PROVIDER: 'didit' }],
+    ['DIDIT_WEBHOOK_SECRET', { DIDIT_KYC_ENABLED: 'true', DIDIT_WEBHOOK_SECRET: '  ' }],
+    ['REGISTRATION_PHONE_OTP_REQUIRED', { REGISTRATION_PHONE_OTP_REQUIRED: 'false' }],
+  ] as const)('rejects unsafe production settings for %s', (key, settings) => {
+    expect(() => validateRuntimeEnvironment({ ...productionDatabase, ...settings }, 'api')).toThrow(key);
   });
 
   it('supports split PostgreSQL settings and does not require API secrets for workers', () => {

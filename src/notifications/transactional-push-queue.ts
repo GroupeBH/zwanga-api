@@ -5,7 +5,7 @@ import { PUSH_CLAIM_LEASE_MS } from './notification-push-claim';
 import { PUSH_RETRY_ELIGIBLE_SQL } from './push-retry-policy';
 
 export const URGENT_NOTIFICATION_TYPES = ['new_booking', 'driver_dispatch_offer', 'trip_request_nearby',
-  'booking_response', 'trip_request_accepted', 'driver_offer', 'offer_accepted'];
+  'booking_response', 'trip_request_accepted', 'driver_offer', 'offer_accepted', 'safety_admin_alert'];
 
 /** One short atomic claim, committed before any transport or business checks.
  * Keep the existing lanes, age fairness, retry deadlines and reclaimable leases.

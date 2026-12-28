@@ -1,3 +1,4 @@
+import { createSupportTicket } from './create-support-ticket';
 import { applyAdminList } from '../common/pagination/admin-query';
 import { ticketMessagePage } from './ticket-message-page';
 import {
@@ -239,34 +240,7 @@ export class SupportService {
 
   /** Reuse the caller's transaction so linked domain records cannot be orphaned. */
   async createTicketInTransaction(manager: EntityManager, userId: string, dto: CreateSupportTicketDto): Promise<SupportTicket> {
-    if (!dto.message?.trim() || Array.from(dto.message).length > 4000) {
-      throw new BadRequestException('Le message doit contenir entre 1 et 4 000 caractères.');
-    }
-    const tickets = manager.getRepository(SupportTicket);
-    const messages = manager.getRepository(SupportTicketMessage);
-    const now = new Date();
-
-    const ticket = tickets.create({
-      userId,
-      subject: dto.subject.trim(),
-      category: dto.category,
-      priority: dto.priority,
-      status: SupportTicketStatus.OPEN,
-      lastMessageAt: now,
-    });
-
-    const savedTicket = await tickets.save(ticket);
-
-    const initialMessage = messages.create({
-      ticketId: savedTicket.id,
-      senderId: userId,
-      content: dto.message.trim(),
-      isInternal: false,
-    });
-
-    await messages.save(initialMessage);
-
-    return savedTicket;
+    return createSupportTicket(manager, userId, dto);
   }
 
   async listUserTickets(

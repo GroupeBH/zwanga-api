@@ -1636,7 +1636,7 @@ export class AuthService {
     phone: string,
     token?: string,
   ): Promise<boolean> {
-    const required = String(
+    const required = this.configService.get('NODE_ENV') === 'production' || String(
       this.configService.get('REGISTRATION_PHONE_OTP_REQUIRED') ?? 'false',
     ).trim().toLowerCase() === 'true';
     if (!token) {

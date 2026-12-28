@@ -1,3 +1,8 @@
+import { RetentionSignals1780000186000 } from '../database/migrations/1780000186000-RetentionSignals';
+import {
+  RetentionController,
+  RetentionPreferencesController,
+} from './retention.controller';
 import { DataSource } from 'typeorm';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
@@ -118,9 +123,20 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       await migration.up(q);
       // Schéma déployé : campagnes d'administration et SMS d'agents terrain partagent la file.
       await new FieldReferralSms1780000161000().up(q);
+      await db.query(`CREATE TABLE app_update_installations (
+        id uuid PRIMARY KEY, "userId" uuid REFERENCES users(id) ON DELETE CASCADE,"secretHash" text,
+        "tokenHash" text,enabled boolean DEFAULT false,sequence bigint DEFAULT 0,
+        "linkSequence" bigint DEFAULT 0,"linkedAt" timestamptz,"firstLinkedAt" timestamptz,
+        platform text,version text,build text,"createdAt" timestamptz DEFAULT now(),
+        "updatedAt" timestamptz DEFAULT now(),"mobileMetadata" jsonb DEFAULT '{}');
+        CREATE TABLE mobile_installation_days ("installationId" uuid REFERENCES app_update_installations ON DELETE CASCADE,
+        day date,version text,platform text,PRIMARY KEY ("installationId",day))`);
+      await new RetentionSignals1780000186000().up(q);
       await q.release();
       config = new SmsMarketingConfig(
         new ConfigService({
+          RETENTION_ENABLED: 'true',
+          MOBILE_OPERATIONS_ENABLED: 'true',
           SMS_MARKETING_ENABLED: 'true',
           SMS_MARKETING_LINK_HOST: 'z.test',
           SMS_MARKETING_OPT_OUT_BASE_URL: 'https://z.test/s/',
@@ -143,6 +159,165 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       );
       optOuts = new SmsOptOutsService(repository);
     });
+    it('reconciles installations, opt-in, stale reports, another device and withdrawal before any send', async () => {
+      const api = new RetentionPreferencesController(repository, config);
+      const admin = new RetentionController(repository, config);
+      const person = { user: { userId: passenger } };
+      const d = {
+        id: randomUUID(),
+        sequence: 1,
+        platform: 'android' as const,
+        version: '1.2.0',
+        build: '22',
+        environment: 'production',
+      };
+      const secret = 'a'.repeat(64);
+      const target = Object.assign(standard(), {
+        retention: 'probable' as const,
+        retentionChannel: 'sms' as const,
+      });
+      const count = async () =>
+        (await audience.estimate(db.manager, target, 'Bonjour'))
+          .recipients as number;
+      await api.contact(person, secret, d);
+      await db.query(`UPDATE app_update_installations SET "updatedAt"=now()-interval '11 days',
+        "mobileMetadata"="mobileMetadata" || '{"_pushFailure":"fcm_unregistered"}'`);
+      await db.query(
+        `UPDATE app_update_installations SET "invalidSince"=now()-interval '4 days'`,
+      );
+      expect(await count()).toBe(0);
+      const accepted = await api.choice(person, {
+        channel: 'sms',
+        accepted: true,
+        version: 0,
+      });
+      expect(accepted.sms).toBe(true);
+      expect(accepted.whatsapp).toBe(false);
+      expect(await count()).toBe(1);
+      const summary = await admin.list(
+        { user: { userId: actor } },
+        { page: 1, state: 'probable' },
+      );
+      expect(summary.accounts).toBe(1);
+      expect(summary.items[0].evidence[0].event).toBe('fcm_unregistered');
+      expect(JSON.stringify(summary)).not.toContain(passenger);
+      await expect(admin.list(person, { page: 1 })).rejects.toThrow();
+      const draft = (await campaigns.create(actor, {
+        requestId: randomUUID(),
+        name: 'Essai',
+        audience: target,
+        message: 'Bonjour',
+      })) as { id: string };
+      await audience.freeze(db.manager, draft.id, target, 'Bonjour');
+      await db.query(
+        `UPDATE sms_campaigns SET status='sending',"launchedById"=$1 WHERE id=$2`,
+        [actor, draft.id],
+      );
+      await api.choice(person, { channel: 'sms', accepted: false, version: 1 });
+      await expect(
+        api.choice(person, { channel: 'sms', accepted: true, version: 1 }),
+      ).rejects.toThrow();
+      const sent = transport.send.mock.calls.length;
+      await delivery.sendOne();
+      expect(transport.send.mock.calls).toHaveLength(sent);
+      expect(
+        (
+          await db.query<{ status: string }[]>(
+            'SELECT status FROM sms_campaign_recipients WHERE "campaignId"=$1',
+            [draft.id],
+          )
+        )[0].status,
+      ).toBe('skipped');
+      await api.choice(person, { channel: 'sms', accepted: true, version: 2 });
+      const other = { ...d, id: randomUUID(), sequence: 2 };
+      await api.contact(person, secret, other);
+      expect(await count()).toBe(0);
+      expect(
+        (await api.anonymous(secret, { ...other, sequence: 1 })).changed,
+      ).toBe(false);
+      await api.contact(person, secret, { ...d, sequence: 3 });
+      expect(
+        (
+          await admin.list(
+            { user: { userId: actor } },
+            { page: 1, state: 'returned' },
+          )
+        ).installations,
+      ).toBe(1);
+      expect(await count()).toBe(0);
+    });
+    it.each(['return', 'withdraw'] as const)(
+      'rechecks after claim on %s, before a paid request',
+      async (action) => {
+        const api = new RetentionPreferencesController(repository, config);
+        const person = { user: { userId: passenger } };
+        const d = {
+          id: randomUUID(),
+          sequence: 1,
+          platform: 'ios' as const,
+          version: '1.0',
+          build: '12',
+          environment: 'production',
+        };
+        await api.contact(person, 'b'.repeat(64), d);
+        await api.choice(person, {
+          channel: 'sms',
+          accepted: true,
+          version: 0,
+        });
+        await db.query(
+          `UPDATE app_update_installations SET "updatedAt"=now()-interval '12 days'`,
+        );
+        const target = Object.assign(standard(), {
+          retention: 'inactive' as const,
+          retentionChannel: 'sms' as const,
+        });
+        const frozen = (await campaigns.create(actor, {
+          requestId: randomUUID(),
+          name: 'Essai',
+          audience: target,
+          message: 'Bonjour',
+        })) as { id: string };
+        await audience.freeze(db.manager, frozen.id, target, 'Bonjour');
+        await db.query(
+          `UPDATE sms_campaigns SET status='sending',"launchedById"=$1 WHERE id=$2`,
+          [actor, frozen.id],
+        );
+        const claim = delivery.claim.bind(delivery) as typeof delivery.claim;
+        const spy = jest
+          .spyOn(delivery, 'claim')
+          .mockImplementationOnce(async () => {
+            const row = await claim();
+            expect(row?.skipped).toBe(false);
+            if (action === 'return')
+              await api.contact(person, 'b'.repeat(64), { ...d, sequence: 2 });
+            else
+              await api.choice(person, {
+                channel: 'sms',
+                accepted: false,
+                version: 1,
+              });
+            return row;
+          });
+        try {
+          expect(await delivery.sendOne()).toBe(true);
+          expect(transport.send).not.toHaveBeenCalled();
+          const [row] = await db.query<
+            { status: string; errorCode: string | null }[]
+          >(
+            'SELECT status,"errorCode" FROM sms_campaign_recipients WHERE "campaignId"=$1',
+            [frozen.id],
+          );
+          expect(row).toMatchObject({
+            status: 'skipped',
+            errorCode:
+              action === 'return' ? 'ACTIVITY_CHANGED' : 'CONSENT_REQUIRED',
+          });
+        } finally {
+          spy.mockRestore();
+        }
+      },
+    );
     afterAll(async () => {
       await delivery?.onModuleDestroy();
       await cluster.stop();
@@ -622,6 +797,7 @@ const bin = process.env.AUDIT_TEST_POSTGRES_BIN;
       const c = await launched();
       transport.send.mockClear();
       const r = await delivery.claim();
+      if (!r || r.skipped) throw new Error('Expected an active lease');
       await db.query(
         `UPDATE sms_campaign_recipients SET "leaseUntil"=now()-interval '1 minute' WHERE id=$1`,
         [r.id],

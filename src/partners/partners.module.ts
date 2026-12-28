@@ -1,3 +1,13 @@
+import {
+  FieldCohorts,
+  AdminCohortsController,
+  MemberCohortsController,
+} from './field-cohorts';
+import { InternalTeamsController } from './internal-teams.controller';
+import {
+  TeamDirectoryController,
+  TeamEditorController,
+} from './team-directory.controller';
 import { Module } from '@nestjs/common';
 import { FinanceOtpModule } from '../otp/finance-otp.module';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -30,7 +40,41 @@ import { PartnerFieldLead, PartnerFieldTarget, PartnerFieldTicket, PartnerMember
 
 @Module({
   imports: [TypeOrmModule.forFeature([PartnerOrganization, PartnerMember, PartnerFieldLead, PartnerFieldTarget, PartnerFieldTicket, User, Trip]), SupportModule, ReferralsModule, SmsMarketingServicesModule, FinanceOtpModule],
-  controllers: [PartnersController,FleetRegistryController,FleetPaymentsController,FleetApplicationsController,FieldReferralsController,FieldSmsController,FieldAgentCardController,PublicFieldAgentController,AdminFieldAgentCardController,FieldRequestsController,AdminFieldRequestsController,AdminFieldRequestsInboxController,FieldPerformanceController,AdminFieldPerformanceController,FieldReportsController,AdminFieldReportsController],
-  providers: [PartnersService,FleetRegistryService,FleetPaymentsService,FleetApplicationsService,FieldReferralsService,FieldSmsService,FieldAgentCardService,FieldRequestsService,FieldPerformanceService,FieldReportsService],
+  controllers: [
+    InternalTeamsController,
+    TeamDirectoryController,
+    TeamEditorController,
+    AdminCohortsController,
+    MemberCohortsController,
+    PartnersController,
+    FleetRegistryController,
+    FleetPaymentsController,
+    FleetApplicationsController,
+    FieldReferralsController,
+    FieldSmsController,
+    FieldAgentCardController,
+    PublicFieldAgentController,
+    AdminFieldAgentCardController,
+    FieldRequestsController,
+    AdminFieldRequestsController,
+    AdminFieldRequestsInboxController,
+    FieldPerformanceController,
+    AdminFieldPerformanceController,
+    FieldReportsController,
+    AdminFieldReportsController,
+  ],
+  providers: [
+    FieldCohorts,
+    PartnersService,
+    FleetRegistryService,
+    FleetPaymentsService,
+    FleetApplicationsService,
+    FieldReferralsService,
+    FieldSmsService,
+    FieldAgentCardService,
+    FieldRequestsService,
+    FieldPerformanceService,
+    FieldReportsService,
+  ],
 })
 export class PartnersModule {}

@@ -1,6 +1,9 @@
 import { Injectable, Logger, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, MoreThan, Between } from 'typeorm';
+import { safetyAlertContext } from './safety-alert-context';
+import { ConfigService } from '@nestjs/config';
+import { recentSos, alertAdmins } from './safety-admin-alert';
 import { createPhoneShutdownAlert } from './phone-shutdown-alert';
 import { EmergencyContact } from './entities/emergency-contact.entity';
 import { SafetyAlert, SafetyAlertType, SafetyAlertStatus } from './entities/safety-alert.entity';
@@ -31,6 +34,7 @@ export interface SanitizedEmergencyContact {
 }
 
 export interface SanitizedSafetyAlert {
+  contactDelivery: 'not_sent';
   id: string;
   userId: string;
   tripId: string | null;
@@ -108,6 +112,7 @@ export class SafetyService {
     @InjectRepository(Booking)
     private readonly bookingRepository: Repository<Booking>,
     private readonly notificationService: NotificationService,
+    private readonly config: ConfigService,
   ) {}
 
   // ==================== Emergency Contacts ====================
@@ -241,39 +246,38 @@ export class SafetyService {
   // ==================== Safety Alerts ====================
 
   async createSafetyAlert(userId: string, createDto: CreateSafetyAlertDto): Promise<SanitizedSafetyAlert> {
-    this.logger.debug(`Creating safety alert for user ${userId}, type: ${createDto.type}`);
-
-    // Vérifier si l'utilisateur a un trip ou booking actif
-    let trip: Trip | null = null;
-    let booking: Booking | null = null;
-
-    if (createDto.tripId) {
-      trip = await this.tripRepository.findOne({ where: { id: createDto.tripId } });
-      if (!trip) {
-        throw new NotFoundException("Trajet introuvable.");
-      }
+    if (![SafetyAlertType.EMERGENCY, SafetyAlertType.MANUAL_ALERT].includes(createDto.type)) {
+      throw new BadRequestException("Ce type d’alerte est réservé au système.");
     }
+    return this.recordAlert(userId, createDto);
+  }
 
-    if (createDto.bookingId) {
-      booking = await this.bookingRepository.findOne({ where: { id: createDto.bookingId } });
-      if (!booking) {
-        throw new NotFoundException("Réservation introuvable.");
+  private async recordAlert(userId: string, input: CreateSafetyAlertDto): Promise<SanitizedSafetyAlert> {
+    const sos = input.type === SafetyAlertType.EMERGENCY || input.type === SafetyAlertType.MANUAL_ALERT;
+    const { saved, created } = await this.safetyAlertRepository.manager.transaction(async manager => {
+      if (sos) {
+        const recent = await recentSos(manager, userId);
+        if (recent) return { saved: recent, created: false };
       }
-    }
-
-    const alert = this.safetyAlertRepository.create({
-      ...createDto,
-      userId,
-      tripId: trip?.id || null,
-      bookingId: booking?.id || null,
-      lastLocationUpdate: createDto.latitude && createDto.longitude ? new Date() : null,
+      const context = await safetyAlertContext(manager, userId, input);
+      const alert = manager.create(SafetyAlert, {
+        ...context,
+        userId,
+        type: input.type,
+        status: SafetyAlertStatus.ACTIVE,
+        message: input.message,
+        latitude: input.latitude,
+        longitude: input.longitude,
+        batteryLevel: input.batteryLevel,
+        lastLocationUpdate: input.latitude != null && input.longitude != null ? new Date() : null,
+      });
+      const saved = await manager.save(SafetyAlert, alert);
+      if (sos) {
+        await alertAdmins(manager, saved, this.config.get('SAFETY_ADMIN_SMS_ENABLED') === 'true');
+      }
+      return { saved, created: true };
     });
-
-    const saved = await this.safetyAlertRepository.save(alert);
-
-    // Notifier les contacts d'urgence
-    await this.notifyEmergencyContacts(userId, saved);
-
+    if (created) await this.notifyAlertOwner(saved);
     return this.sanitizeSafetyAlert(saved);
   }
 
@@ -293,13 +297,13 @@ export class SafetyService {
       // Mettre à jour la dernière mise à jour de position
       activeAlert.latitude = updateDto.latitude;
       activeAlert.longitude = updateDto.longitude;
-      activeAlert.batteryLevel = updateDto.batteryLevel || activeAlert.batteryLevel;
+      activeAlert.batteryLevel = updateDto.batteryLevel ?? activeAlert.batteryLevel;
       activeAlert.lastLocationUpdate = new Date();
       await this.safetyAlertRepository.save(activeAlert);
     }
 
     // Vérifier le niveau de batterie
-    if (updateDto.batteryLevel !== undefined && updateDto.batteryLevel <= this.LOW_BATTERY_THRESHOLD) {
+    if (updateDto.batteryLevel != null && updateDto.batteryLevel <= this.LOW_BATTERY_THRESHOLD) {
       // Vérifier s'il n'y a pas déjà une alerte de batterie faible active
       const existingBatteryAlert = await this.safetyAlertRepository.findOne({
         where: {
@@ -310,7 +314,7 @@ export class SafetyService {
       });
 
       if (!existingBatteryAlert) {
-        await this.createSafetyAlert(userId, {
+        await this.recordAlert(userId, {
           type: SafetyAlertType.LOW_BATTERY,
           latitude: updateDto.latitude,
           longitude: updateDto.longitude,
@@ -322,35 +326,28 @@ export class SafetyService {
     }
   }
 
-  async findAllSafetyAlerts(userId?: string): Promise<SanitizedSafetyAlert[]> {
-    this.logger.debug(`Fetching safety alerts${userId ? ` for user ${userId}` : ''}`);
-
-    const where = userId ? { userId } : {};
+  async findAllSafetyAlerts(userId: string): Promise<SanitizedSafetyAlert[]> {
+    if (!userId) throw new ForbiddenException();
+    const where = { userId };
     const alerts = await this.safetyAlertRepository.find({
       where,
-      relations: ['user', 'trip', 'booking'],
       order: { createdAt: 'DESC' },
     });
 
     return alerts.map((alert) => this.sanitizeSafetyAlert(alert));
   }
 
-  async findOneSafetyAlert(alertId: string, userId?: string): Promise<SanitizedSafetyAlert> {
-    this.logger.debug(`Fetching safety alert ${alertId}`);
+  async findOneSafetyAlert(alertId: string, userId: string): Promise<SanitizedSafetyAlert> {
+    if (!userId) throw new ForbiddenException();
 
     const alert = await this.safetyAlertRepository.findOne({
-      where: { id: alertId },
-      relations: ['user', 'trip', 'booking'],
+      where: { id: alertId, userId },
     });
 
     if (!alert) {
       throw new NotFoundException('Alerte de sécurité non trouvée');
     }
 
-    // Vérifier les permissions
-    if (userId && alert.userId !== userId) {
-      throw new ForbiddenException('Vous n\'avez pas accès à cette alerte');
-    }
 
     return this.sanitizeSafetyAlert(alert);
   }
@@ -360,19 +357,14 @@ export class SafetyService {
     userId: string,
     updateDto: UpdateSafetyAlertStatusDto,
   ): Promise<SanitizedSafetyAlert> {
-    this.logger.debug(`Updating safety alert ${alertId} status`);
+    if (!userId) throw new ForbiddenException();
 
     const alert = await this.safetyAlertRepository.findOne({
-      where: { id: alertId },
+      where: { id: alertId, userId },
     });
 
     if (!alert) {
       throw new NotFoundException('Alerte de sécurité non trouvée');
-    }
-
-    // Seul l'utilisateur concerné ou un admin peut résoudre l'alerte
-    if (alert.userId !== userId) {
-      throw new ForbiddenException('Vous n\'avez pas la permission de modifier cette alerte');
     }
 
     alert.status =
@@ -677,53 +669,23 @@ export class SafetyService {
 
   // ==================== Helper Methods ====================
 
-  private async notifyEmergencyContacts(userId: string, alert: SafetyAlert): Promise<void> {
+  private async notifyAlertOwner(alert: SafetyAlert): Promise<void> {
+    // Contact numbers, free text and GPS never belong in logs or a lock-screen preview.
     try {
-      const contacts = await this.emergencyContactRepository.find({
-        where: { userId, isActive: true },
-      });
-
-      if (contacts.length === 0) {
-        this.logger.debug(`No emergency contacts found for user ${userId}`);
-        return;
-      }
-
-      const user = await this.userRepository.findOne({ where: { id: userId } });
-      const userName = user ? `${user.firstName} ${user.lastName}` : 'Un utilisateur';
-
-      const alertMessages = {
-        [SafetyAlertType.PHONE_SHUTDOWN]: 'Téléphone éteint brusquement pendant une course',
-        [SafetyAlertType.LOW_BATTERY]: 'Batterie faible détectée',
-        [SafetyAlertType.MANUAL_ALERT]: 'Alerte manuelle déclenchée',
-        [SafetyAlertType.EMERGENCY]: 'Urgence déclarée',
-        [SafetyAlertType.NO_RESPONSE]: 'Pas de réponse',
-      };
-
-      const message = alertMessages[alert.type] || 'Alerte de sécurité';
-
-      // TODO: Envoyer des SMS ou appels aux contacts d'urgence
-      // Pour l'instant, on log juste
-      this.logger.warn(
-        `Safety alert for user ${userId}: ${message}. Emergency contacts: ${contacts.map((c) => c.phone).join(', ')}`,
+      const { userId } = alert;
+      if (!await this.emergencyContactRepository.existsBy({ userId, isActive: true })) return;
+      const user = await this.userRepository.findOne({ where: { id: userId }, select: { fcmToken: true } });
+      if (!user?.fcmToken) return;
+      await this.notificationService.sendNotification(
+        user.fcmToken,
+        'Alerte de sécurité',
+        'Alerte enregistrée. Vos contacts personnels n’ont pas été prévenus.',
+        { alertId: alert.id, type: alert.type },
+        userId,
       );
-
-      // Notifier l'utilisateur aussi si il a un FCM token
-      if (user?.fcmToken) {
-        await this.notificationService.sendNotification(
-          user.fcmToken,
-          'Alerte de sécurité',
-          message,
-          {
-            alertId: alert.id,
-            type: alert.type,
-            latitude: alert.latitude?.toString() || '',
-            longitude: alert.longitude?.toString() || '',
-          },
-          userId,
-        );
-      }
-    } catch (error) {
-      this.logger.error(`Error notifying emergency contacts: ${error.message}`, error.stack);
+    } catch {
+      // Recording an alert must survive an unavailable notification provider.
+      this.logger.warn('SAFETY_OWNER_NOTIFICATION_FAILED');
     }
   }
 
@@ -742,15 +704,16 @@ export class SafetyService {
   private sanitizeSafetyAlert(alert: SafetyAlert): SanitizedSafetyAlert {
     return {
       id: alert.id,
+      contactDelivery: 'not_sent',
       userId: alert.userId,
       tripId: alert.tripId,
       bookingId: alert.bookingId,
       type: alert.type,
       status: alert.status,
       message: alert.message,
-      latitude: alert.latitude ? Number(alert.latitude) : null,
-      longitude: alert.longitude ? Number(alert.longitude) : null,
-      batteryLevel: alert.batteryLevel ? Number(alert.batteryLevel) : null,
+      latitude: alert.latitude != null ? Number(alert.latitude) : null,
+      longitude: alert.longitude != null ? Number(alert.longitude) : null,
+      batteryLevel: alert.batteryLevel != null ? Number(alert.batteryLevel) : null,
       lastLocationUpdate: alert.lastLocationUpdate,
       createdAt: alert.createdAt,
       resolvedAt: alert.resolvedAt,

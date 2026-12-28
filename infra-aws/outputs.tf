@@ -72,7 +72,7 @@ output "runtime_parameter_names" {
   description = "SecureString parameters injected into ECS Fargate. Values remain secret."
   value = merge(
     {
-      DATABASE_URL       = aws_ssm_parameter.database_url.name
+      DATABASE_URL       = var.enable_database_role_isolation ? "${local.database_parameter_path}/API_URL" : aws_ssm_parameter.database_url.name
       REDIS_URL          = aws_ssm_parameter.redis_url.name
       REDIS_TLS          = aws_ssm_parameter.redis_tls.name
       JWT_SECRET         = aws_ssm_parameter.jwt_secret.name
@@ -129,7 +129,7 @@ output "database_import_source_url_parameter_name" {
 
 output "database_import_task_definition_arn" {
   description = "ECS task definition ARN used for the one-off Neon to RDS import."
-  value       = aws_ecs_task_definition.database_import.arn
+  value       = one(aws_ecs_task_definition.database_import[*].arn)
 }
 
 output "database_import_security_group_id" {

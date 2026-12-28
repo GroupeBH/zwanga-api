@@ -184,6 +184,12 @@ resource "aws_ecs_cluster" "main" {
 
 resource "aws_ecs_task_definition" "backend" {
   family                   = local.ecs_task_family
+  lifecycle {
+    precondition {
+      condition     = !contains(keys(var.runtime_environment_variables), "MIGRATION_DATABASE_URL")
+      error_message = "Never expose migration credentials to the API."
+    }
+  }
   network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
   cpu                      = var.ecs_task_cpu

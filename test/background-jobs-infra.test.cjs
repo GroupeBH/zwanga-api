@@ -127,16 +127,56 @@ test('CI keeps the existing API app-update configuration when rolling out the ne
     const s = scenario(config); await deployJobs(s.options);
     const registration = s.calls.find(args => args[1] === 'register-task-definition');
     const worker = JSON.parse(registration[3]).containerDefinitions[0];
+    const disabled = ['DIDIT_ADMIN_REVIEW_ENABLED', 'DIDIT_KYC_ARCHIVE_INDEFINITE_CONFIRMED',
+      'SAFETY_ADMIN_SMS_ENABLED'].map(name => ({ name, value: 'false' }));
     if (config.updateSecret) {
       assert.deepEqual(worker.secrets, [{ name: 'APP_UPDATES_ENABLED', valueFrom: config.updateSecret }]);
-      assert.deepEqual(worker.environment, [{ name: 'DIDIT_ADMIN_REVIEW_ENABLED', value: 'false' }]);
+      assert.deepEqual(worker.environment, disabled);
     } else {
-      assert.deepEqual(worker.environment, [{ name: 'APP_UPDATES_ENABLED', value: config.updateValue ?? 'false' }, { name: 'DIDIT_ADMIN_REVIEW_ENABLED', value: 'false' }]);
+      assert.deepEqual(worker.environment, [{ name: 'APP_UPDATES_ENABLED', value: config.updateValue ?? 'false' }, ...disabled]);
       assert.deepEqual(worker.secrets, []);
     }
   }
   const s = scenario({ updateSecret: 'test-arn', updateValue: 'true' });
   await assert.rejects(deployJobs(s.options), /Ambiguous/);
+  assert.equal(s.calls.some(args => args[1] === 'register-task-definition'), false);
+});
+
+test('worker follows SOS and retention parameters without inheriting API secrets', async () => {
+  const s = scenario();
+  const original = s.options.aws;
+  const names = ['DIDIT_KYC_ARCHIVE_INDEFINITE_CONFIRMED', 'SAFETY_ADMIN_SMS_ENABLED',
+    'MOBISHASTRA_PROXY_REQUIRED', 'MOBISHASTRA_SENDER_ID'];
+  s.options.aws = async args => {
+    const result = await original(args);
+    if (args[1] === 'describe-task-definition' && args[3] === 'api:2') {
+      const container = result.taskDefinition.containerDefinitions[0];
+      for (const name of [...names, 'JWT_SECRET']) container.secrets.push({ name, valueFrom: 'ref-' + name });
+    }
+    return result;
+  };
+  await deployJobs(s.options);
+  const worker = JSON.parse(s.calls.find(args => args[1] === 'register-task-definition')[3]).containerDefinitions[0];
+  for (const name of names) {
+    assert.ok(hcl.includes('"' + name + '"'));
+    assert.deepEqual(worker.secrets.filter(s => s.name === name), [{name, valueFrom: 'ref-' + name}]);
+    assert.equal(worker.environment.some(s => s.name === name), false);
+  }
+  assert.equal(worker.secrets.some(s => s.name === 'JWT_SECRET'), false);
+});
+
+test('deployment stops if isolated API and jobs use the same database role', async () => {
+  const s = scenario();
+  const original = s.options.aws;
+  s.options.aws = async args => {
+    const result = await original(args);
+    if (args[1] === 'describe-task-definition') {
+      const container = result.taskDefinition.containerDefinitions[0];
+      container.secrets = [{name:'DATABASE_URL',valueFrom:'test/database/API_URL'}];
+    }
+    return result;
+  };
+  await assert.rejects(deployJobs(s.options), /database roles/);
   assert.equal(s.calls.some(args => args[1] === 'register-task-definition'), false);
 });
 

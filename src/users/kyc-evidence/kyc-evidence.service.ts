@@ -34,7 +34,13 @@ export class KycEvidenceService {
     private readonly transport: KycEvidenceTransport,
     private readonly storage: KycEvidenceStorage,
     @Optional() private readonly fullCollector?: DiditFullCollector,
-  ) {}
+  ) {
+    if (config.get('DIDIT_KYC_ARCHIVE_ENABLED') === 'true' &&
+        String(config.get('DIDIT_KYC_ARCHIVE_RETENTION_DAYS')).trim() === '0' &&
+        config.get('DIDIT_KYC_ARCHIVE_INDEFINITE_CONFIRMED') !== 'true') {
+      this.logger.warn('DIDIT_KYC_ARCHIVE_PAUSED_INDEFINITE_RETENTION_UNCONFIRMED');
+    }
+  }
 
   async tick() {
     if (this.working) return;

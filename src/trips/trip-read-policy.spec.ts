@@ -1,6 +1,8 @@
 import { isExpiredDeparture, publicTripResponse, tripResponseForViewer } from './trip-read-policy';
 import { SanitizedTrip, TripsService } from './trips.service';
 import { BookingStatus } from '../bookings/entities/booking.entity';
+import { compactDriverActivity } from './compact-driver-activity';
+import { TripStatus } from './entities/trip.entity';
 
 describe('Trip read privacy', () => {
   const trip = { id: 'trip', driverId: 'driver', isPrivate: true, status: 'ongoing',
@@ -97,6 +99,30 @@ describe('Trip read privacy', () => {
     ['upcoming', null, '2099-01-01'], ['upcoming', null, 'invalid'],
   ])('does not mislabel %s with start %s and departure %s', (status, startedAt, departure) => {
     expect(isExpiredDeparture({ ...trip, status, startedAt, departureDate: new Date(departure as string) } as SanitizedTrip)).toBe(false);
+  });
+  it('distinguishes a real pause from a ride expired after starting in driver lists and cached details', async () => {
+    const startedAt = new Date('2026-01-01T09:00:00Z');
+    const paused = {
+      id: 'paused', driverId: 'driver', bookings: [], startedAt,
+      status: TripStatus.PENDING, departureDate: new Date('2026-01-01T08:00:00Z'),
+    };
+    const expired = {
+      ...paused, id: 'expired', status: TripStatus.EXPIRED,
+      expiredAt: new Date('2026-01-01T15:00:00Z'),
+    };
+    const service: TripsService = Object.assign(Object.create(TripsService.prototype), {
+      logger: { debug: jest.fn() },
+      tripRepository: { find: jest.fn().mockResolvedValue([paused, expired]) },
+      buildUserRatingsMap: jest.fn().mockResolvedValue(new Map()),
+      subscriptionsService: { getPremiumFeaturesForUsers: jest.fn().mockResolvedValue(new Map()) },
+    });
+    const list = await service.findByDriver('driver', true);
+    const closed = { status: 'expired', isExpired: true, startedAt, canReprogram: false };
+    expect(list[0]).toMatchObject({ status: 'upcoming', isExpired: false, startedAt });
+    expect(list[1]).toMatchObject(closed);
+    expect(compactDriverActivity(list).items[1]).toMatchObject(closed);
+    const cached = { ...list[0], id: expired.id, startedAt: null, canReprogram: true };
+    expect(tripResponseForViewer(cached, 'driver', list[1])).toMatchObject(closed);
   });
   it('uses the current server status even when the detail cache still says upcoming', () => {
     const stale = { ...trip, isPrivate: false, status: 'upcoming', startedAt: null,

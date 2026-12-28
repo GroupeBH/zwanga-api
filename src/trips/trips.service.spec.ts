@@ -886,8 +886,10 @@ describe('TripsService started trip ETA expiration', () => {
   let weatherAwarenessService: { getRouteImpact: jest.Mock };
 
   const now = new Date('2026-05-20T12:00:00.000Z');
+  let lockDriver: jest.Mock;
 
   beforeEach(() => {
+    lockDriver = jest.fn().mockResolvedValue([{ id: 'driver-1' }]);
     tripRepository = {
       find: jest.fn(),
       findOne: jest.fn(),
@@ -898,6 +900,7 @@ describe('TripsService started trip ETA expiration', () => {
     const acceptedBookings: any = { getMany: jest.fn().mockResolvedValue([]) };
     for (const method of ['select', 'where', 'andWhere', 'orderBy']) acceptedBookings[method] = () => acceptedBookings;
     (tripRepository as any).manager = { transaction: (callback: any) => callback({
+          query: lockDriver,
       getRepository: (entity: any) => entity === Trip ? tripRepository : { createQueryBuilder: () => acceptedBookings },
     }) };
     bookingRepository = {
@@ -1004,6 +1007,13 @@ describe('TripsService started trip ETA expiration', () => {
 
     await service.startTrip('trip-1', 'driver-1');
 
+    expect(lockDriver).toHaveBeenCalledWith(
+      expect.stringContaining('FOR NO KEY UPDATE'),
+      ['driver-1'],
+    );
+    expect(lockDriver.mock.invocationCallOrder[0]).toBeLessThan(
+      tripRepository.update.mock.invocationCallOrder[0],
+    );
     expect(googleMapsService.getDirections).toHaveBeenCalledWith(
       expect.objectContaining({
         origin: { lat: -4.325, lng: 15.2663 },

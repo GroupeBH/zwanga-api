@@ -2,6 +2,9 @@ locals {
   database_import_command = <<-EOT
 set -eu
 
+# Operator must supply the reviewed target as a run-task override for this execution.
+: "$${CONFIRM_RESTORE_TARGET:?Explicit restore approval is required}"
+
 export PGCONNECT_TIMEOUT="$${PGCONNECT_TIMEOUT:-20}"
 
 : "$${NEON_DATABASE_URL:?NEON_DATABASE_URL is required}"
@@ -11,7 +14,8 @@ echo "Checking Neon source connectivity..."
 psql "$${NEON_DATABASE_URL}" -v ON_ERROR_STOP=1 -c "select current_database() as source_database, current_user as source_user;" >/dev/null
 
 echo "Checking RDS target connectivity..."
-psql "$${DATABASE_URL}" -v ON_ERROR_STOP=1 -c "select current_database() as target_database, current_user as target_user;" >/dev/null
+target="$(psql "$${DATABASE_URL}" -XAt -v ON_ERROR_STOP=1 -c 'select current_database()')"
+test "$target" = "$EXPECTED_RESTORE_DATABASE" && test "$target" = "$CONFIRM_RESTORE_TARGET" || exit 1
 
 dump_file="/tmp/neon.dump"
 
@@ -57,13 +61,13 @@ resource "aws_cloudwatch_log_group" "database_import" {
 }
 
 resource "aws_ecs_task_definition" "database_import" {
+  count                    = var.enable_database_restore_task ? 1 : 0
   family                   = local.database_import_task_family
   network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
   cpu                      = var.database_import_task_cpu
   memory                   = var.database_import_task_memory
-  execution_role_arn       = aws_iam_role.ecs_task_execution.arn
-  task_role_arn            = aws_iam_role.ecs_task.arn
+  execution_role_arn       = aws_iam_role.restore_execution[0].arn
 
   ephemeral_storage {
     size_in_gib = var.database_import_ephemeral_storage_gb
@@ -79,6 +83,9 @@ resource "aws_ecs_task_definition" "database_import" {
       name      = local.database_import_container_name
       image     = var.database_import_image
       essential = true
+      environment = [
+        { name = "EXPECTED_RESTORE_DATABASE", value = var.database_name },
+      ]
       # Windows checkouts can preserve CRLF in heredocs. Linux sh requires LF.
       command = ["sh", "-ec", replace(local.database_import_command, "\r\n", "\n")]
 
@@ -89,7 +96,7 @@ resource "aws_ecs_task_definition" "database_import" {
         },
         {
           name      = "DATABASE_URL"
-          valueFrom = aws_ssm_parameter.database_url.arn
+          valueFrom = "${local.database_parameter_arn}/RESTORE_URL"
         },
       ]
 
@@ -109,7 +116,7 @@ resource "aws_ecs_task_definition" "database_import" {
   }
 
   depends_on = [
-    aws_iam_role_policy.ecs_task_execution_secrets,
-    aws_iam_role_policy_attachment.ecs_task_execution,
+    aws_iam_role_policy.restore_execution,
+    data.aws_ssm_parameters_by_path.database_access,
   ]
 }

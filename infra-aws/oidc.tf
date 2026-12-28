@@ -105,7 +105,7 @@ data "aws_iam_policy_document" "github_actions_deploy" {
     actions = [
       "ecs:RunTask",
     ]
-    resources = [local.ecs_task_definition_arn_pattern]
+    resources = var.enable_database_role_isolation ? [local.migration_task_arn] : [local.ecs_task_definition_arn_pattern]
 
     condition {
       test     = "ArnEquals"
@@ -127,7 +127,7 @@ data "aws_iam_policy_document" "github_actions_deploy" {
     sid       = "RegisterImmutableApplicationRevision"
     effect    = "Allow"
     actions   = ["ecs:RegisterTaskDefinition"]
-    resources = [local.ecs_task_definition_arn_pattern, local.jobs_task_arn]
+    resources = concat([local.ecs_task_definition_arn_pattern, local.jobs_task_arn], var.enable_database_role_isolation ? [local.migration_task_arn] : [])
   }
 
   statement {

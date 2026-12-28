@@ -87,7 +87,7 @@ type DiditWebhookHandlingResult = {
 };
 
 type DiditWebhookSignatureVerification = {
-  method: 'v2' | 'simple' | 'bypassed';
+  method: 'v2' | 'simple';
 };
 
 const DIDIT_API_ORIGIN = 'https://verification.didit.me';
@@ -855,23 +855,12 @@ export class DiditKycService {
     headers: Record<string, string | string[] | undefined>,
     payload: DiditPayload,
   ): DiditWebhookSignatureVerification {
-    const requireSignature =
-      this.configService.get<string>('DIDIT_WEBHOOK_REQUIRE_SIGNATURE') !==
-      'false';
     const secret =
       this.configService.get<string>('DIDIT_WEBHOOK_SECRET') ||
       this.configService.get<string>('DIDIT_KYC_WEBHOOK_SECRET');
 
-    if (!secret) {
-      if (requireSignature) {
-        throw new UnauthorizedException(
-          "Le secret webhook Didit n'est pas configuré.",
-        );
-      }
-      this.logger.warn(
-        'Didit webhook signature check bypassed because DIDIT_WEBHOOK_REQUIRE_SIGNATURE=false.',
-      );
-      return { method: 'bypassed' };
+    if (!secret?.trim()) {
+      throw new UnauthorizedException('Signature Didit indisponible.');
     }
 
     const signature = this.getHeader(headers, 'x-signature-v2');

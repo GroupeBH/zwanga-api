@@ -8,7 +8,6 @@ import {
   Query,
 } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
-import { Public } from '../common/decorators/public.decorator';
 import { SensitiveThrottle } from '../common/decorators/sensitive-throttle.decorator';
 import {
   YandexGeocodeDto,
@@ -27,7 +26,6 @@ export class YandexMapsController {
   constructor(private readonly yandexMapsService: YandexMapsService) {}
 
   @Post('geocode')
-  @Public()
   @HttpCode(HttpStatus.OK)
   @SensitiveThrottle(30, 60000)
   @ApiOperation({ summary: 'Geocode an address using Yandex Geocoder API' })
@@ -41,7 +39,6 @@ export class YandexMapsController {
   }
 
   @Post('reverse-geocode')
-  @Public()
   @HttpCode(HttpStatus.OK)
   @SensitiveThrottle(30, 60000)
   @ApiOperation({
@@ -59,7 +56,6 @@ export class YandexMapsController {
   }
 
   @Get('places/search')
-  @Public()
   @SensitiveThrottle(30, 60000)
   @ApiOperation({ summary: 'Search places using Yandex Places HTTP API' })
   @ApiResponse({
@@ -74,7 +70,6 @@ export class YandexMapsController {
   }
 
   @Get('geosuggest')
-  @Public()
   @SensitiveThrottle(60, 60000)
   @ApiOperation({ summary: 'Get suggestions using Yandex Geosuggest API' })
   @ApiResponse({

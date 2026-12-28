@@ -68,8 +68,28 @@ export class RatingsService {
     return ratings;
   }
 
-  async ratedTrips(userId: string, tripIds: string[]): Promise<{ userId: string; ratedTripIds: string[] }> {
+  async ratedTrips(userId: string, tripIds: string[]): Promise<{
+    userId: string; ratedTripIds: string[]; ratedUserIds?: string[];
+  }> {
     if (!tripIds.length || tripIds.length > 100) throw new BadRequestException('Entre 1 et 100 trajets sont requis.');
+    // A driver can review several passengers independently. For a single ride
+    // match the duplicate check in create(), including older submissions. Only
+    // verified reviews count towards the separate store-review prompt.
+    if (tripIds.length === 1) {
+      const [tripId] = tripIds;
+      const rows = await this.ratingRepository.createQueryBuilder('rating')
+        .select('rating.ratedUserId', 'ratedUserId')
+        .addSelect('rating.verificationVersion', 'version')
+        .distinct(true)
+        .where('rating.raterId = :userId', { userId })
+        .andWhere('rating.tripId = :tripId', { tripId })
+        .getRawMany<{ ratedUserId: string; version: number }>();
+      return {
+        userId,
+        ratedTripIds: rows.some(row => row.version === 1) ? [tripId] : [],
+        ratedUserIds: [...new Set(rows.map(row => row.ratedUserId))],
+      };
+    }
     // Reuses the partial verified-interaction index led by raterId. Never expose
     // another person's reviews, nor filter by stars (no positive-review gating).
     const rows = await this.ratingRepository.createQueryBuilder('rating')

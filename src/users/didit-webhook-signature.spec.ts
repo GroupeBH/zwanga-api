@@ -60,6 +60,12 @@ describe('Didit signed timestamp boundary', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
+  it('never accepts an unverified payload when an old deployment disables signatures', () => {
+    const config = { get: (key: string) => key === 'DIDIT_WEBHOOK_REQUIRE_SIGNATURE' ? 'false' : undefined };
+    service = new DiditKycService(null as any, null as any, config as any, null as any);
+    expect(() => verify({}, body)).toThrow('Signature Didit indisponible');
+  });
+
   describe.each(['v2', 'simple'] as const)('%s', (method) => {
     it.each([now, String(now), now * 1000, new Date(now * 1000).toISOString()])(
       'accepts a fresh authenticated timestamp %j',

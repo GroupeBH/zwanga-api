@@ -49,6 +49,7 @@ locals {
   jobs_secret_allowlist = toset([
     "DATABASE_URL", "DATABASE_SSL_CA_FILE", "DATABASE_SSL_REJECT_UNAUTHORIZED", "AWS_REGION", "AWS_S3_BUCKET_NAME", "AWS_S3_PUBLIC_BUCKET",
     "DIDIT_API_KEY", "DIDIT_KYC_API_KEY", "DIDIT_KYC_ARCHIVE_ENABLED", "DIDIT_KYC_ARCHIVE_FULL_DATA_ENABLED", "DIDIT_ADMIN_REVIEW_ENABLED",
+    "DIDIT_KYC_ARCHIVE_INDEFINITE_CONFIRMED", "SAFETY_ADMIN_SMS_ENABLED", "MOBISHASTRA_SENDER_ID", "MOBISHASTRA_PROXY_REQUIRED",
     "DIDIT_KYC_ARCHIVE_RETENTION_DAYS", "DIDIT_KYC_MEDIA_HOSTS", "MOBISHASTRA_PROFILE_ID", "MOBISHASTRA_PASSWORD",
     "MOBISHASTRA_SMS_URL", "MOBISHASTRA_PROXY_URL", "APP_UPDATES_ENABLED", "GOOGLE_MAPS_API_KEY",
     "APP_UPDATES_FROM_STORES_ENABLED", "STORE_MANAGEMENT_ENABLED", "STORE_SYNC_ENABLED", "STORE_REVIEW_REPLIES_ENABLED",
@@ -61,6 +62,7 @@ locals {
   jobs_secrets = [for name, arn in merge(
     local.ecs_environment_parameter_arns_by_env, local.generated_runtime_environment_parameter_arns_by_env,
     local.external_runtime_environment_parameter_arns_by_env, local.generated_secret_parameter_arns_by_env,
+    var.enable_database_role_isolation ? { DATABASE_URL = "${local.database_parameter_arn}/WORKER_URL" } : {},
     ) : { name = name, valueFrom = arn }
   if contains(local.jobs_secret_allowlist, name) || startswith(name, "SMS_MARKETING_") || name == "BULLMQ_REDIS_URL"]
 }

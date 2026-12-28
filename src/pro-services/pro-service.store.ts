@@ -1,3 +1,4 @@
+import { callbackAction, callbackEvent, callbackReplay, recordCallback, type CallbackProof } from './document-callback';
 import { currentPublication, publicIntake } from './document-intake';
 import {
   BadRequestException,
@@ -66,8 +67,8 @@ export class ProServiceStore {
       ...(admin && item.code === 'documents' && published && { publication: published }),
       code: item.code,
       name: item.name,
-      description: item.code === 'documents' && published?.enabled
-        ? 'Consultez les prix, joignez vos pièces et signez votre demande avant le rendez-vous.' : item.description,
+      description: item.code === 'documents'
+        ? 'Choisissez vos documents. Zwanga vous appellera pour fixer un rendez-vous.' : item.description,
       availability: item.availability,
       engagementEnabled: Boolean(item.terms),
       ...(item.terms?.documentContract && { documentContractEnabled: true }),
@@ -78,7 +79,7 @@ export class ProServiceStore {
       ...(admin ? { terms: item.terms, updatedAt: item.updatedAt } : {}),
     }));
   }
-  async create(dto: CreateServiceCaseDto, ownerId: string | null) {
+  async create(dto: CreateServiceCaseDto, ownerId: string | null, proof?: CallbackProof) {
     const repo = this.db.getRepository(ProServiceCase);
     const application = normalizeServiceApplication(dto.serviceCode, dto.application, dto.contactConsent);
     const same = (item: ProServiceCase) => {
@@ -100,7 +101,9 @@ export class ProServiceStore {
       }
       return { id: item.id };
     };
-    const previous = await repo.findOneBy({ submissionKey: dto.submissionKey });
+    if (proof && (!ownerId || dto.serviceCode !== 'documents' || dto.submissionKey !== proof.requestId))
+      throw new BadRequestException('Dossier invalide.');
+    const previous = !proof && await repo.findOneBy({ submissionKey: dto.submissionKey });
     if (previous) return same(previous);
     try {
       return await this.db.transaction(async (manager) => {
@@ -108,7 +111,12 @@ export class ProServiceStore {
         // serializes different submission keys across API tasks, not just double taps.
         if (ownerId) {
           await this.activeUser(manager, ownerId, true);
+          if (proof) {
+            const saved = await callbackReplay(manager, ownerId, proof);
+            if (saved) return saved;
+          }
           const replay = await manager.findOneBy(ProServiceCase, { submissionKey: dto.submissionKey });
+          if (replay && proof) throw new ConflictException('Référence déjà utilisée.');
           if (replay) return same(replay);
           if (dto.serviceCode === 'documents') await this.assertNoDocumentCase(manager, ownerId);
         }
@@ -120,7 +128,7 @@ export class ProServiceStore {
           throw new ConflictException(
             'Ce service n’accepte pas de nouvelles demandes.',
           );
-        if (ownerId && dto.serviceCode === 'documents' && (await currentPublication(manager))?.enabled)
+        if (!proof && ownerId && dto.serviceCode === 'documents' && (await currentPublication(manager))?.enabled)
           throw new ConflictException('Actualisez votre application pour joindre les pièces et signer avant envoi.');
         if (application.documentPack) {
           const { config } = await this.documentPackConfig(manager, true);
@@ -142,10 +150,16 @@ export class ProServiceStore {
           contactConsent: true,
           noticeVersion: 'services-contact-v1',
         });
+        if (proof) await recordCallback(manager, ownerId!, item.id, proof);
         return { id: item.id };
       });
     } catch (error) {
       if (error?.code !== '23505') throw error;
+      if (proof) {
+        const saved = await callbackReplay(this.db.manager, ownerId!, proof);
+        if (saved) return saved;
+        throw new ConflictException('Référence déjà utilisée.');
+      }
       const existing = await repo.findOneBy({
         submissionKey: dto.submissionKey,
       });
@@ -195,11 +209,16 @@ export class ProServiceStore {
       message: 'Vous avez déjà une demande de documents. Modifiez votre demande existante.',
     });
   }
-  async updateDocumentCase(id: string, ownerId: string, dto: UpdateDocumentCaseDto) {
+  async updateDocumentCase(id: string, ownerId: string, dto: UpdateDocumentCaseDto, proof?: CallbackProof) {
     const application = normalizeServiceApplication('documents', dto.application, dto.contactConsent);
     return this.db.transaction(async manager => {
       await this.activeUser(manager, ownerId, true);
       const item = await this.requireCase(manager, id, ownerId, true);
+      if (proof) {
+        if (proof.requestId !== dto.mutationId) throw new BadRequestException('Référence invalide.');
+        const saved = await callbackReplay(manager, ownerId, proof);
+        if (saved) return saved;
+      }
       // Durable receipts make a lost response retry safe even after the team has
       // processed the dossier. Never overwrite newer data on a retry.
       const replay = await manager.getRepository(ProServiceEvent)
@@ -208,18 +227,22 @@ export class ProServiceStore {
         .andWhere("event.detail ->> 'mutationId' = :mutationId", { mutationId: dto.mutationId })
         .getOne();
       if (replay) {
-        if (!sameApplication(replay.detail.application as any, application))
+        if (proof || !sameApplication(replay.detail.application as any, application))
           throw new ConflictException('Cette référence de modification a déjà été utilisée.');
         return { id: typeof replay.detail.resultCaseId === 'string' ? replay.detail.resultCaseId : id };
       }
       // Old clients may replay a saved receipt, but may not bypass a published signature policy.
       if (item.serviceCode === 'documents') {
-        await manager.findOne(ProServiceOffering, { where: { code: 'documents' }, lock: { mode: 'pessimistic_read' } });
-        if ((await currentPublication(manager))?.enabled || item.quote?.intake)
+        const offering = await manager.findOne(ProServiceOffering, { where: { code: 'documents' }, lock: { mode: 'pessimistic_read' } });
+        if (proof && offering?.availability !== 'open') throw new ConflictException('Les demandes sont suspendues.');
+        if (!proof && await callbackEvent(manager, id))
+          throw new ConflictException({ code: 'DOCUMENT_REQUEST_CHANGED', message: 'Rouvrez la demande pour vérifier votre identité.' });
+        if ((!proof && (await currentPublication(manager))?.enabled) ||
+            (item.quote?.intake && (!proof || documentCaseEditMode(item) === 'full')))
           throw new ConflictException({ code: 'DOCUMENT_REQUEST_CHANGED',
             message: 'Rechargez le dossier pour joindre les pièces et signer la modification.' });
       }
-      if (!canEditDocumentCase(item)) throw new ConflictException({
+      if (!canEditDocumentCase(item, !!proof)) throw new ConflictException({
         code: 'DOCUMENT_REQUEST_NOT_EDITABLE',
         message: 'Cette demande ne peut plus être modifiée. Contactez l’assistance.',
       });
@@ -237,8 +260,11 @@ export class ProServiceStore {
             original.documents.some(code => !application.documents.includes(code)) || !addedDocuments.length)
           throw new ConflictException('Pour ce dossier engagé ou terminé, ajoutez un document sans modifier les informations déjà validées.');
       }
-      if (editMode === 'add_documents' || editMode === 'renewal')
-        return createDocumentContinuation(this, manager, item, application, dto, addedDocuments);
+      if (editMode === 'add_documents' || editMode === 'renewal') {
+        const child = await createDocumentContinuation(this, manager, item, application, dto, addedDocuments);
+        if (proof) await recordCallback(manager, ownerId, child.id, proof, id);
+        return child;
+      }
       if (application.documentPack && JSON.stringify(application.documentPack) === JSON.stringify(item.application.documentPack) &&
             JSON.stringify(application.documents) === JSON.stringify([...item.application.documents].sort())) {
         if (item.application.documentPackEstimate) application.documentPackEstimate = item.application.documentPackEstimate;
@@ -260,6 +286,7 @@ export class ProServiceStore {
         editMode, addedDocuments, previousCustomerMessage,
         invalidatedQuoteVersion: editMode === 'full' ? item.quote?.version ?? null : null, contactConsent: true,
       });
+      if (proof) await recordCallback(manager, ownerId, id, proof, id);
       return { id };
     });
   }
@@ -374,7 +401,7 @@ export class ProServiceStore {
   }
   async detail(id: string, ownerId?: string) {
     const item = await this.requireCase(this.db.manager, id, ownerId);
-    const [documents, ledger, events, offering] = await Promise.all([
+    const [documents, ledger, events, offering, callback] = await Promise.all([
       this.db
         .getRepository(ProServiceDocument)
         .find({ where: { caseId: id }, order: { label: 'ASC' } }),
@@ -392,6 +419,7 @@ export class ProServiceStore {
       this.db
         .getRepository(ProServiceOffering)
         .findOneBy({ code: item.serviceCode }),
+      item.serviceCode === 'documents' ? callbackEvent(this.db.manager, id) : null,
     ]);
     const intake = item.quote?.intake;
     const quote = item.quote && {
@@ -420,6 +448,7 @@ export class ProServiceStore {
     const otherId = cancelled?.request?.id;
     return {
       ...item,
+      ...(callback && { callback: ownerId ? true : { reference: callback.id, source: callback.detail.kycId ? 'kyc' : 'upload' } }),
       ...(cancelled && { canCreateNew: !otherId && offering?.availability === 'open',
         ...(otherId && otherId !== id && { currentDocumentId: otherId }) }),
       canEdit: (!otherId || otherId === item.application.relatedDocumentCaseId) &&
@@ -455,7 +484,7 @@ export class ProServiceStore {
             }
           : entry,
       ),
-      events: events.map((event) =>
+      events: events.filter(event => event.action !== callbackAction).map((event) =>
         ownerId
           ? { id: event.id, action: event.action, createdAt: event.createdAt }
           : event.action === 'contract_replaced'

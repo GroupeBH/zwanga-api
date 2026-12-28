@@ -19,7 +19,11 @@ fi
 aws_region="${AWS_REGION:-$(terraform output -raw aws_region)}"
 cluster_name="${ECS_CLUSTER:-$(terraform output -raw ecs_cluster_name)}"
 service_name="${ECS_SERVICE:-$(terraform output -raw ecs_service_name)}"
-task_definition="${DATABASE_IMPORT_TASK_DEFINITION:-$(terraform output -raw database_import_task_definition_arn)}"
+task_definition="$(terraform output -raw database_import_task_definition_arn)"
+if [[ ! "${task_definition}" =~ ^arn:[a-z0-9-]+:ecs:[a-z0-9-]+:[0-9]{12}:task-definition/[a-zA-Z0-9_-]+-neon-to-rds-import:[0-9]+$ ]]; then
+  echo "Restore task unavailable. Check the authorized restore window." >&2
+  exit 1
+fi
 database_import_security_group="${DATABASE_IMPORT_SECURITY_GROUP_ID:-$(terraform output -raw database_import_security_group_id)}"
 container_name="neon-to-rds-import"
 
@@ -60,6 +64,12 @@ Task definition: ${task_definition}
 Import SG:       ${database_import_security_group}
 EOF
 
+read -r -p "Type the reviewed target database name: " restore_target
+if [[ ! "${restore_target}" =~ ^[a-zA-Z0-9_]{1,63}$ ]]; then
+  echo "Invalid target name. Aborted." >&2
+  exit 1
+fi
+overrides="$(printf '{"containerOverrides":[{"name":"%s","environment":[{"name":"CONFIRM_RESTORE_TARGET","value":"%s"}]}]}' "${container_name}" "${restore_target}")"
 read -r -p "Type IMPORT to continue: " confirmation
 if [[ "${confirmation}" != "IMPORT" ]]; then
   echo "Aborted."
@@ -71,6 +81,7 @@ task_arn="$(aws ecs run-task \
   --cluster "${cluster_name}" \
   --launch-type FARGATE \
   --task-definition "${task_definition}" \
+  --overrides "${overrides}" \
   --network-configuration "awsvpcConfiguration={subnets=[${subnets}],securityGroups=[${database_import_security_group}],assignPublicIp=${assign_public_ip}}" \
   --started-by "neon-to-rds-import" \
   --query 'tasks[0].taskArn' \

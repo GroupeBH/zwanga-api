@@ -93,12 +93,13 @@ describe('anonymous update outbox delivery', () => {
     expect(await f.internal.deliverSavedNotification(f.item)).toBe(false);
     expect(f.query).toHaveBeenLastCalledWith(
       expect.stringContaining('AND "pushToken"=$2'),
-      [f.item.data.installationId, 'synthetic-current-token'],
+      [f.item.data.installationId, 'synthetic-current-token', 'fcm_unregistered'],
     );
     expect(f.users.update).not.toHaveBeenCalled();
   });
   it('a delayed invalid Expo receipt revokes only its old installation token', async () => {
     const f = fixture();
+    f.item.fcmToken = 'ExpoPushToken[synthetic-old-token]';
     f.item.messageId = 'expo-ticket:synthetic-ticket';
     const claim = 'EXPO_RECEIPT_CHECKING:' + randomUUID();
     Object.assign(f.item, { status: NotificationStatus.SENT, errorMessage: claim });
@@ -118,7 +119,7 @@ describe('anonymous update outbox delivery', () => {
     await f.service.reconcileExpoPushReceipts();
     expect(f.query).toHaveBeenLastCalledWith(
       expect.stringContaining('AND "pushToken"=$2'),
-      [f.item.data.installationId, 'synthetic-old-token'],
+      [f.item.data.installationId, 'ExpoPushToken[synthetic-old-token]', 'expo_unregistered'],
     );
     expect(f.repository.update).toHaveBeenCalledWith(
       { id: f.item.id, status: NotificationStatus.SENT, messageId: f.item.messageId, errorMessage: claim },

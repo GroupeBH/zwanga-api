@@ -4,10 +4,10 @@ services:
     container_name: zwanga-postgres
     environment:
       POSTGRES_USER: ${DATABASE_USER:-postgres}
-      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:-rosamystica97}
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD locally}
       POSTGRES_DB: ${DATABASE_NAME:-zwangadb}
     ports:
-      - "${POSTGRES_PORT:-5433}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
@@ -24,22 +24,17 @@ services:
   redis:
     image: redis:7-alpine
     container_name: zwanga-redis
-    command: >
-      sh -c 'if [ -n "$$REDIS_PASSWORD" ]; then
-      redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD";
-      else
-      redis-server --appendonly yes;
-      fi'
+    command: ["sh", "-ec", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
     environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD locally}
     ports:
-      - "${REDIS_HOST_PORT:-6380}:6379"
+      - "127.0.0.1:${REDIS_HOST_PORT:-6380}:6379"
     volumes:
       - redis_data:/data
     networks:
       - zwanga-network
     healthcheck:
-      test: ["CMD-SHELL", "if [ -n \"$$REDIS_PASSWORD\" ]; then redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG; else redis-cli ping | grep -q PONG; fi"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -60,6 +55,7 @@ services:
       DATABASE_HOST: ${DOCKER_DATABASE_HOST:-postgres}
       DATABASE_PORT: ${DOCKER_DATABASE_PORT:-5432}
       REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD locally}
       REDIS_PORT: 6379
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -76,7 +72,7 @@ services:
       - zwanga-network
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:5200/api/v1/health', (r) => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:5200/health/live', (r) => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -87,7 +83,7 @@ services:
     container_name: zwanga-loki
     command: -config.file=/etc/loki/config.yml
     ports:
-      - "${LOKI_PORT:-3100}:3100"
+      - "127.0.0.1:${LOKI_PORT:-3100}:3100"
     volumes:
       - ./docker/monitoring/loki-config.yml:/etc/loki/config.yml:ro
       - loki_data:/loki
@@ -113,7 +109,7 @@ services:
     container_name: zwanga-redis-exporter
     environment:
       REDIS_ADDR: redis://redis:6379
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD locally}
     depends_on:
       redis:
         condition: service_healthy
@@ -125,7 +121,7 @@ services:
     image: prometheuscommunity/postgres-exporter:v0.16.0
     container_name: zwanga-postgres-exporter
     environment:
-      DATA_SOURCE_NAME: postgresql://${DATABASE_USER:-postgres}:${DATABASE_PASSWORD:-rosamystica97}@postgres:5432/${DATABASE_NAME:-zwangadb}?sslmode=disable
+      DATA_SOURCE_NAME: postgresql://${DATABASE_USER:-postgres}:${DATABASE_PASSWORD:?Set DATABASE_PASSWORD locally}@postgres:5432/${DATABASE_NAME:-zwangadb}?sslmode=disable
     depends_on:
       postgres:
         condition: service_healthy
@@ -141,7 +137,7 @@ services:
       - --storage.tsdb.path=/prometheus
       - --web.enable-lifecycle
     ports:
-      - "${PROMETHEUS_PORT:-9090}:9090"
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
     volumes:
       - ./docker/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
@@ -157,10 +153,10 @@ services:
     image: grafana/grafana:10.4.7
     container_name: zwanga-grafana
     ports:
-      - "${GRAFANA_PORT:-3001}:3000"
+      - "127.0.0.1:${GRAFANA_PORT:-3001}:3000"
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD locally}
       GF_USERS_ALLOW_SIGN_UP: "false"
     volumes:
       - grafana_data:/var/lib/grafana

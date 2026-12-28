@@ -121,7 +121,7 @@ export class SmsOptOutsService {
       ? 'Lien de test : aucune désinscription enregistrée.'
       : confirm
         ? 'Votre demande a été prise en compte si le lien est encore valide.'
-        : 'Ne plus recevoir les SMS promotionnels de Zwanga ?';
-    return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SMS Zwanga</title></head><body><main><h1>${title}</h1><p>Votre compte, vos OTP et vos alertes de trajet restent inchangés.</p>${confirm ? '' : '<form method="post"><button type="submit">Ne plus recevoir les SMS promotionnels</button></form>'}</main></body></html>`;
+        : 'Ne plus recevoir les SMS promotionnels et relances WhatsApp de Zwanga ?';
+    return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SMS Zwanga</title></head><body><main><h1>${title}</h1><p>Votre compte, vos OTP et vos alertes de trajet restent inchangés.</p>${confirm ? '' : '<form method="post"><button type="submit">Arrêter les SMS promotionnels et les relances WhatsApp</button></form>'}</main></body></html>`;
   }
 }

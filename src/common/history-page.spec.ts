@@ -57,6 +57,19 @@ describe('bounded ride histories', () => {
     expect(source.length).toBe(target.length);
   });
 
+  it('keeps the cutoff for long pauses stable when paginating driver history', async () => {
+    const { query, repository } = fixture();
+    const first = await selectTripHistory(repository, 'driver', { limit: 2 });
+    const [predicate, params] = query.andWhere.mock.calls[0];
+    expect(predicate).toContain('trip.status = :upcoming');
+    expect(predicate).toContain('trip.startedAt IS NULL AND trip.departureDate < :asOf');
+    expect(predicate).toContain('trip.startedAt < :pausedBefore AND trip.updatedAt < :pausedBefore');
+    expect(params.pausedBefore.getTime()).toBe(Date.parse(params.asOf) - 86_400_000);
+    query.andWhere.mockClear();
+    await selectTripHistory(repository, 'driver', { limit: 2, before: first.nextCursor! });
+    expect(query.andWhere.mock.calls[0][1].pausedBefore).toEqual(params.pausedBefore);
+  });
+
   it('always scopes histories to their owner and keeps ongoing bookings out of expiration', async () => {
     const { query, repository } = fixture();
     await selectTripHistory(repository, 'driver', {});

@@ -6,6 +6,7 @@ import { Vehicle } from '../vehicles/entities/vehicle.entity';
 import { Trip, TripStatus } from './entities/trip.entity';
 import { Subscription } from '../subscriptions/entities/subscription.entity';
 import { TripsService } from './trips.service';
+import { discoveryVehicleAvailableSql } from './discovery-eligibility';
 
 const bin = process.env.TRIP_SEARCH_TEST_POSTGRES_BIN;
 (bin ? describe : describe.skip)('geographic discovery on disposable PostgreSQL/PostGIS', () => {
@@ -191,6 +192,42 @@ const bin = process.env.TRIP_SEARCH_TEST_POSTGRES_BIN;
       expect(mapOrigin.data[0].id).toBe(distant.id);
     } finally { premiumSort.mockRestore(); }
   });
+
+  it('avoids repeatedly scanning a small fleet for a dense radius without changing the page', async () => {
+    await db.query(`INSERT INTO users(id,"firstName","lastName")
+      SELECT gen_random_uuid(),'Synthetic','Driver' FROM generate_series(1,200);
+      INSERT INTO vehicles(id,"ownerId",brand,model,color,"licensePlate","isActive")
+      SELECT id,id,'Synthetic','Test','white',id::text,row_number() OVER () > 10 FROM users;
+      INSERT INTO trips("driverId","vehicleId","departureLocation","arrivalLocation","departureDate",
+        "availableSeats","pricePerSeat","departurePoint","arrivalPoint",status)
+      SELECT id,id,'A','B',timestamp '2099-01-01' + n * interval '1 day',3,1000,
+        ST_SetSRID(ST_MakePoint(15.28,-4.34),4326),ST_SetSRID(ST_MakePoint(15.32,-4.44),4326),'upcoming'
+      FROM vehicles CROSS JOIN generate_series(1,25) n;
+      ANALYZE trips; ANALYZE users; ANALYZE vehicles;`);
+    const spy = jest.spyOn(db.logger, 'logQuery');
+    let statement = '', values: unknown[] = [];
+    try {
+      const result = await service.searchPage({ ...filters, limit: 20 });
+      expect(result.data).toHaveLength(20);
+      const read = spy.mock.calls.find(([sql]) => sql.startsWith('WITH "discovery_page"'));
+      expect(read).toBeDefined();
+      statement = read![0];
+      values = read![1] ?? [];
+    } finally { spy.mockRestore(); }
+    expect(statement).toContain(discoveryVehicleAvailableSql);
+    const scalar = statement.replace(discoveryVehicleAvailableSql,
+      `("trip"."vehicleId" IS NULL OR (SELECT v."isActive" FROM vehicles v WHERE v.id=trip."vehicleId"::uuid) IS TRUE)`);
+    const ids = async (sql: string) => (await db.query(sql, values)).map((row: { trip_id: string }) => row.trip_id);
+    expect(await ids(statement)).toEqual(await ids(scalar));
+    const [plan] = await db.query('EXPLAIN (ANALYZE, FORMAT JSON) ' + statement, values);
+    const visit = (node: Record<string, any>) => {
+      if (node['Relation Name'] === 'vehicles' && node['Node Type'] === 'Seq Scan') {
+        expect(node['Actual Loops']).toBeLessThanOrEqual(1);
+      }
+      for (const child of node.Plans ?? []) visit(child);
+    };
+    visit(plan['QUERY PLAN'][0].Plan);
+  }, 60000);
 
   it('keeps the 30-result default and global premium precedence when populating the list cache', async () => {
     const fixtures: Trip[] = [];

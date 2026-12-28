@@ -59,7 +59,10 @@ export function archiveConfig(config: ConfigService) {
     config.get<string>('DIDIT_KYC_API_KEY');
   if (
     config.get('DIDIT_KYC_ARCHIVE_ENABLED') !== 'true' ||
-    !retention ||
+    !/^\d+$/.test(retention) ||
+    (days === 0 &&
+      (retention !== '0' ||
+        config.get('DIDIT_KYC_ARCHIVE_INDEFINITE_CONFIRMED') !== 'true')) ||
     !Number.isInteger(days) ||
     days < 0 ||
     days > 3650 ||

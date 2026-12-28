@@ -13,6 +13,7 @@ import { BackgroundJobHandlers } from './jobs.handlers';
 import { AppUpdateJobsModule } from '../app-updates/app-update-jobs.module';
 import { OngoingTripExpiryModule } from '../trips/ongoing-expiry/ongoing-trip-expiry.module';
 import { StoreJobsModule } from '../store-management/store-jobs.module';
+import { SafetyAdminSmsModule } from '../safety/safety-admin-sms.module';
 
 // No AppModule, ScheduleModule, HTTP business controllers, gateways or financial crons.
 @Module({
@@ -37,6 +38,7 @@ import { StoreJobsModule } from '../store-management/store-jobs.module';
     AppUpdateJobsModule,
     OngoingTripExpiryModule,
     StoreJobsModule,
+    SafetyAdminSmsModule,
   ],
   providers: [BackgroundJobHandlers, TransactionalNotificationsSubscriber],
 })

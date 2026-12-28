@@ -1,3 +1,4 @@
+import { selectTripHistory } from '../../trips/trip-history';
 import { DriverApproachDispatch1780000153000 } from '../../database/migrations/1780000153000-DriverApproachDispatch';
 import { RequestResponsePhases1780000098000 } from '../../database/migrations/1780000098000-RequestResponsePhases';
 import { ReceiptResponseWindow1780000110000 } from '../../database/migrations/1780000110000-ReceiptResponseWindow';
@@ -187,7 +188,9 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
     const vehicle = await source.getRepository(Vehicle).save({ ownerId: user.id, brand: 'Test', model: 'Test', color: 'Test', licensePlate: randomUUID(), type });
     await service.registerNotifications(user.id);
     const presence = await service.setPresence(user.id, { available: true, vehicleId: vehicle.id, seats, latitude: -4.3, longitude });
-    return { user, vehicle, presence };
+      const leaseId = presence.presence?.leaseId;
+      if (!leaseId) throw new Error('Expected an active driver lease');
+      return { user, vehicle, presence, leaseId };
   };
   const request = async (immediateDispatch = true, seats = 1) => {
     const user = await passenger();
@@ -198,6 +201,223 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
       numberOfSeats: seats, maxPricePerSeat: 2500, vehicleType: VehicleType.CAR });
   };
   const offers = (requestId: string) => source.query('SELECT * FROM trip_request_dispatch_offers WHERE "requestId" = $1 ORDER BY "createdAt"', [requestId]);
+    it.each([true, false])(
+      'two devices cannot disable discovery during active and paused trips, even without presence (%s)',
+      async (hasPresence) => {
+        const d = await driver(),
+          id = d.user.id;
+        if (!hasPresence)
+          await source.query(
+            'DELETE FROM driver_dispatch_presence WHERE "driverId"=$1',
+            [id],
+          );
+        const trip = await source.getRepository(Trip).save({
+          driverId: id,
+          vehicleId: d.vehicle.id,
+          status: TripStatus.ACTIVE,
+          startedAt: new Date(),
+          departureLocation: 'A',
+          arrivalLocation: 'B',
+          departureDate: new Date(),
+          availableSeats: 2,
+          totalSeats: 4,
+          pricePerSeat: 1000,
+          currentLocation: { type: 'Point', coordinates: [15.31, -4.3] },
+          lastLocationUpdateAt: new Date(),
+        });
+        await source.getRepository(Booking).save({ tripId: trip.id, passengerId: (await passenger()).id,
+          numberOfSeats: 1, status: BookingStatus.ACCEPTED });
+        const offline = () => service.setPresence(id, { available: false });
+        const refused = { response: { code: 'ACTIVE_TRIP_REQUIRES_FINISH' } };
+        await Promise.all([
+          expect(offline()).rejects.toMatchObject(refused),
+          expect(offline()).rejects.toMatchObject(refused),
+        ]);
+        expect(await service.status(id)).toMatchObject({
+          activeTripId: trip.id,
+          driverOnline: hasPresence,
+          available: false,
+        });
+        const fix = {
+          latitude: -4.3,
+          longitude: 15.31,
+          accuracy: 15,
+          recordedAt: new Date().toISOString(),
+        };
+        await service.recordPosition(id, fix, false, true);
+        await expect(
+          service.recordPosition(id, fix, true),
+        ).rejects.toMatchObject({ status: 409 });
+        expect(
+          await source.getRepository(Trip).findOneByOrFail({ id: trip.id }),
+        ).toMatchObject({
+          status: TripStatus.ACTIVE,
+          currentLocation: trip.currentLocation,
+        });
+        await source.getRepository(Trip).update(trip.id, {
+          status: TripStatus.PENDING,
+          departureDate: new Date(Date.now() - 6 * 3600000),
+        });
+        const history = () =>
+          selectTripHistory(source.getRepository(Trip), id, {});
+        expect((await history()).ids).not.toContain(trip.id);
+        await expect(
+          service.setPresence(id, { available: false }),
+        ).rejects.toMatchObject({ status: 409 });
+        await expect(
+          service.setPresence(id, {
+            available: true,
+            vehicleId: d.vehicle.id,
+            seats: 1,
+            longitude: fix.longitude,
+            latitude: fix.latitude,
+          }),
+        ).rejects.toMatchObject({ status: 409 });
+        expect(await service.status(id)).toMatchObject({
+          activeTripId: trip.id,
+          driverOnline: hasPresence,
+          available: false,
+        });
+        await source
+          .getRepository(Trip)
+          .update(trip.id, { status: TripStatus.COMPLETED });
+        expect((await history()).ids).toContain(trip.id);
+        await expect(offline()).resolves.toMatchObject({
+          activeTripId: null,
+          driverOnline: false,
+        });
+        await service.recordPosition(id, fix, true);
+        expect(await service.status(id)).toMatchObject({ driverOnline: true });
+      },
+    );
+
+    it('a second session trying to go offline rechecks an in-flight start after the driver lock commits', async () => {
+      const { user, vehicle } = await driver();
+      const trip = await source.getRepository(Trip).save({
+        driverId: user.id,
+        vehicleId: vehicle.id,
+        status: TripStatus.PENDING,
+        departureLocation: 'A',
+        arrivalLocation: 'B',
+        departureDate: new Date(),
+        totalSeats: 3,
+        availableSeats: 2,
+        pricePerSeat: 1000,
+      });
+      await source.getRepository(Booking).save({ tripId: trip.id, passengerId: (await passenger()).id,
+        numberOfSeats: 1, status: BookingStatus.ACCEPTED });
+      const start = source.createQueryRunner();
+      await start.connect();
+      await start.startTransaction();
+      try {
+        await start.manager.query(
+          'SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE',
+          [user.id],
+        );
+        await start.manager.getRepository(Trip).update(trip.id, {
+          status: TripStatus.ACTIVE,
+          startedAt: new Date(),
+        });
+        const attempt = service
+          .setPresence(user.id, { available: false })
+          .catch((e: unknown) => e);
+        // The second connection must queue on the driver's row, not see an old snapshot.
+        let blocked = false;
+        const deadline = Date.now() + 1500;
+        while (!blocked && Date.now() < deadline) {
+          const [row] = await start.manager.query<{ waiting: boolean }[]>(
+            'SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))) AS waiting',
+          );
+          blocked = row.waiting;
+          if (!blocked) await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        await start.commitTransaction();
+        expect(await attempt).toMatchObject({
+          response: { code: 'ACTIVE_TRIP_REQUIRES_FINISH' },
+        });
+        expect(blocked).toBe(true);
+        expect(await service.status(user.id)).toMatchObject({
+          activeTripId: trip.id,
+          driverOnline: true,
+        });
+      } finally {
+        if (start.isTransactionActive) await start.rollbackTransaction();
+        await start.release();
+      }
+    });
+
+  it('availability ignores old pauses and empty publications and allows both explicit changes', async () => {
+    const { user, vehicle } = await driver();
+    const trips = source.getRepository(Trip);
+    const bookings = source.getRepository(Booking);
+    const old = new Date(Date.now() - 48 * 3600000);
+    const base = { driverId: user.id, vehicleId: vehicle.id, departureLocation: 'A', arrivalLocation: 'B',
+      departureDate: old, totalSeats: 4, availableSeats: 4, pricePerSeat: 1000 };
+    const paused = await trips.save({ ...base, status: TripStatus.PENDING, startedAt: old, updatedAt: old });
+    const later = await trips.save({ ...base, status: TripStatus.PENDING, departureDate: new Date(Date.now() + 72 * 3600000) });
+    const booking = await bookings.save({ tripId: paused.id, passengerId: (await passenger()).id,
+      numberOfSeats: 1, status: BookingStatus.ACCEPTED });
+    expect(await service.status(user.id)).toMatchObject({ activeTripId: null, available: true });
+    await expect(service.setPresence(user.id, { available: false })).resolves.toMatchObject({ driverOnline: false });
+    await expect(service.recordPosition(user.id, { latitude: -4.3, longitude: 15.31, accuracy: 10,
+      recordedAt: new Date().toISOString() }, true)).resolves.toMatchObject({ activeTripId: null, driverOnline: true, available: true });
+    await bookings.update(booking.id, { pickedUp: true });
+    expect(await service.status(user.id)).toMatchObject({ activeTripId: paused.id });
+    await bookings.update(booking.id, { droppedOff: true });
+    await trips.update(later.id, { status: TripStatus.ACTIVE, startedAt: new Date() });
+    expect(await service.status(user.id)).toMatchObject({ activeTripId: null });
+    await expect(service.setPresence(user.id, { available: false })).resolves.toMatchObject({ driverOnline: false });
+    expect((await trips.findOneByOrFail({ id: later.id })).status).toBe(TripStatus.ACTIVE);
+  });
+
+  it('an empty pause frees a matching slot on the passenger map and in dispatch without changing online consent', async () => {
+    const { user, vehicle } = await driver(), wanted = await request(false);
+    const trip = await source.getRepository(Trip).save({ driverId: user.id, vehicleId: vehicle.id,
+      departureLocation: 'A', arrivalLocation: 'B', status: TripStatus.PENDING,
+      departureDate: new Date(), startedAt: new Date(), totalSeats: 3, availableSeats: 3, pricePerSeat: 1000 });
+    const map = () => requestSearchMap(source.manager, wanted.passengerId, wanted.id);
+    expect((await map()).total).toBe(1);
+    expect((await sequentialCandidates(source.manager, wanted)).map(c => c.driverId)).toContain(user.id);
+    const active = await source.getRepository(Booking).save({ tripId: trip.id, passengerId: (await passenger()).id,
+      numberOfSeats: 1, status: BookingStatus.ACCEPTED });
+    expect((await map()).total).toBe(0);
+    expect(await sequentialCandidates(source.manager, wanted)).toHaveLength(0);
+    await source.getRepository(Booking).update(active.id, { status: BookingStatus.CANCELLED });
+    expect((await map()).total).toBe(1);
+    await service.setPresence(user.id, { available: false });
+    expect((await map()).total).toBe(0);
+  });
+
+  it('availability protects a linked passenger then releases only after the last live booking exits', async () => {
+    const { user, vehicle } = await driver(), r = await request(false);
+    const trips = source.getRepository(Trip), bookings = source.getRepository(Booking);
+    const trip = await trips.save({ driverId: user.id, vehicleId: vehicle.id, departureLocation: 'A', arrivalLocation: 'B',
+      departureDate: new Date(), totalSeats: 4, availableSeats: 2, pricePerSeat: 1000, tripRequestId: r.id,
+      status: TripStatus.ACTIVE, startedAt: new Date() });
+    await source.getRepository(TripRequest).update(r.id, { selectedDriverId: user.id,
+      status: TripRequestStatus.DRIVER_SELECTED, tripId: trip.id });
+    const locked = async () => (await service.status(user.id)).activeTripId;
+    expect(await locked()).toBe(trip.id);
+    const first = await bookings.save({ tripId: trip.id, passengerId: r.passengerId,
+      numberOfSeats: 1, status: BookingStatus.ACCEPTED, pickedUp: true });
+    const last = await bookings.save({ tripId: trip.id, passengerId: (await passenger()).id,
+      numberOfSeats: 1, status: BookingStatus.BOARDING_UNCERTAIN });
+    await bookings.update(first.id, { droppedOffAt: new Date() });
+    expect(await locked()).toBe(trip.id);
+    for (const status of [BookingStatus.CANCELLED, BookingStatus.EXPIRED, BookingStatus.REJECTED,
+      BookingStatus.NO_SHOW, BookingStatus.COMPLETED, BookingStatus.PENDING]) {
+      await bookings.update(last.id, { status });
+      expect(await locked()).toBeNull();
+    }
+    await bookings.update(last.id, { status: BookingStatus.ACCEPTED });
+    expect(await locked()).toBe(trip.id);
+    await bookings.update(last.id, { droppedOffConfirmedByPassenger: true });
+    expect(await locked()).toBeNull();
+    await bookings.update(last.id, { droppedOffConfirmedByPassenger: false });
+    await trips.update(trip.id, { status: TripStatus.EXPIRED });
+    expect(await locked()).toBeNull();
+  });
+
   driverSchedulePostgresTests(() => ({ source, driver, request }));
   dispatchAcceptancePostgresTests(() => ({ source, service, driver, request, offers }));
   driverScheduleConflictPostgresTests(() => ({ source, driver, request }));
@@ -402,7 +622,18 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
       departureLocation: 'Départ test', arrivalLocation: 'Arrivée test', departureCoordinates: [15.31, -4.3],
       arrivalCoordinates: [15.32, -4.3], departureDateMin: new Date(Date.now() + 60_000).toISOString(),
       departureDateMax: new Date(Date.now() + 600_000).toISOString(), vehicleType: VehicleType.CAR,
-      guestPassenger, maxPricePerSeat: 2500 });
+        arrivalReference: '  ',
+        guestPassenger,
+        maxPricePerSeat: 2500,
+      });
+      expect(
+        await source
+          .getRepository(TripRequest)
+          .findOneByOrFail({ id: created.id }),
+      ).toMatchObject({
+        departureReference: null,
+        arrivalReference: null,
+      });
     const contact = { name: guestPassenger.name, phone: '+243810000000' };
     expect(created.guestPassenger).toEqual(contact);
     expect(created.passenger.id).toBe(owner.id);
@@ -1223,7 +1454,7 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
     const offer = (await offers(r.id)).find(o => o.driverId === d.user.id);
     expect(offer.vehicleId).toBe(car.id);
     const state = await service.recordPosition(d.user.id, { latitude: -4.3, longitude: 15.31, accuracy: 20, recordedAt: new Date().toISOString() });
-    expect('presence' in state && state.presence.vehicleId).toBe(car.id);
+      expect(state.presence?.vehicleId).toBe(car.id);
     await expect(service.respond(d.user.id, offer.id, 'accept')).resolves.toMatchObject({ status: 'accepted' });
   });
   it.each([true, false])('alerts with a 47-hour-old position despite its expired legacy lease (immediate=%s)', async immediate => {
@@ -1260,7 +1491,7 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
 
   it('preserves an explicit opt-out across GPS updates and late legacy heartbeats', async () => {
     const d = await driver();
-    const leaseId = 'presence' in d.presence ? d.presence.presence.leaseId : '';
+      const { leaseId } = d;
     await service.setPresence(d.user.id, { available: false });
     await service.recordPosition(d.user.id, { latitude: -4.3, longitude: 15.31, accuracy: 20, recordedAt: new Date().toISOString() });
     await service.setPresence(d.user.id, { available: true, leaseId, vehicleId: d.vehicle.id, seats: 4, latitude: -4.3, longitude: 15.31 });
@@ -1353,7 +1584,8 @@ const pgBin = process.env.DISPATCH_TEST_POSTGRES_BIN;
     expect(await delivery['isCriticalNotificationStillDeliverable'](oldPush)).toBe(false);
   });
   it('a late heartbeat cannot reactivate a driver who went offline', async () => {
-    const d = await driver(); const leaseId = d.presence.presence.leaseId;
+      const d = await driver();
+      const { leaseId } = d;
     await service.setPresence(d.user.id, { available: false });
     await service.setPresence(d.user.id, { available: true, vehicleId: d.vehicle.id, seats: 4, latitude: -4.3, longitude: 15.31, leaseId });
     expect((await service.status(d.user.id)).available).toBe(false);

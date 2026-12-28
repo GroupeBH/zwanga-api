@@ -13,10 +13,10 @@ describe('deployment readiness', () => {
     expect(Reflect.getMetadata('THROTTLER:SKIPdefault', HealthController.prototype.check)).not.toBe(true);
   });
   it('reports liveness without touching external dependencies', () => {
-    const service = new HealthController(undefined as any, undefined as any, undefined as any, undefined as any);
+    const service = new HealthController(undefined as any, undefined as any, undefined as any, undefined as any, undefined as any);
     expect(service.live()).toMatchObject({ status: 'ok' });
   });
-  const fixture = (schema: any) => {
+  const fixture = (schema: any, dispatch = false, sms = false) => {
     const query = jest
       .fn()
       .mockResolvedValueOnce(undefined)
@@ -27,9 +27,23 @@ describe('deployment readiness', () => {
       {} as any,
       {} as any,
       source as any,
+      { get: (key: string) => key === 'DRIVER_DISPATCH_ENABLED' ? String(dispatch)
+        : key === 'SAFETY_ADMIN_SMS_ENABLED' ? String(sms) : undefined } as any,
     );
     return { service, query };
   };
+  it('requires the SMS outbox before serving an enabled SOS channel', async () => {
+    const schema = { contractVersion: 1, functions: true, recovery: true, referrals: true };
+    await expect(fixture(schema, false, true).service.check()).rejects.toMatchObject({ status: 503 });
+    await expect(fixture({ ...schema, safetySms: true }, false, true).service.check()).resolves.toMatchObject({ status: 'ok' });
+  });
+  it('requires the approach migration only when dispatch is enabled', async () => {
+    const schema = { contractVersion: 1, functions: true, recovery: true, referrals: true, approach: false };
+    await expect(fixture(schema, false).service.check()).resolves.toMatchObject({ status: 'ok' });
+    await expect(fixture(schema, true).service.check()).rejects.toMatchObject({ status: 503 });
+    await expect(fixture({ ...schema, approach: true }, true).service.check()).resolves.toMatchObject({ status: 'ok' });
+  });
+
   it.each([false, true])(
     'is ready for prepared/active schema (enabled=%s)',
     async (enabled) => {

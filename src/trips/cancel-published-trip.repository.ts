@@ -25,6 +25,7 @@ export function cancelPublishedTrip(
   id: string,
   driverId: string,
   refundTokens: RefundBookingTokens,
+  expectedPauseUpdatedAt?: string,
 ) {
   return repository.manager.transaction('READ COMMITTED', async (manager) => {
     await manager.query("SET LOCAL lock_timeout = '3s'");
@@ -43,6 +44,15 @@ export function cancelPublishedTrip(
     // A concurrent duplicate cannot refund or enqueue notifications twice.
     if (trip.status === TripStatus.CANCELLED)
       return { trip, previousStatus, bookings: [] as Booking[] };
+    // Recheck under the trip lock: a second device may have resumed or paused again.
+    if (expectedPauseUpdatedAt !== undefined &&
+        (trip.status !== TripStatus.PENDING || !trip.startedAt || trip.expiredAt || trip.completedAt ||
+          trip.updatedAt.getTime() !== Date.parse(expectedPauseUpdatedAt))) {
+      throw new ConflictException({
+        code: 'PAUSE_CHANGED',
+        message: 'Le trajet a chang\u00e9. Consultez son nouvel \u00e9tat.',
+      });
+    }
     assertTripDetailsEditable(trip);
     const bookings = await manager
       .getRepository(Booking)

@@ -266,6 +266,7 @@ const NOW = new Date('2026-11-30T10:00:00Z');
           'ongoing-trip-expiry-v1': async () => {},
           'kyc-review-sync-v1': async () => {},
           'store-imports-v1': async () => {},
+          'safety-admin-sms-v1': async () => {},
         };
         const a = new JobsRuntime(settings, handlers, () => {}),
           b = new JobsRuntime(settings, handlers, () => {});

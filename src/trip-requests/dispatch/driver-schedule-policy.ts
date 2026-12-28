@@ -1,3 +1,4 @@
+import { ONGOING_EXPIRY_AGE_MS } from '../../trips/ongoing-expiry/ongoing-trip-expiry.policy';
 import { ConflictException } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { DriverScheduleConflictException, type DriverScheduleConflict } from '../../common/driver-schedule-conflict';
@@ -20,6 +21,31 @@ const overlaps = (
   `(${start} < ${wantedEnd} + interval '${DRIVER_TRANSFER_MINUTES} minutes'
     AND ${end} + interval '${DRIVER_TRANSFER_MINUTES} minutes' > ${wantedStart})`;
 
+// Match the history cutoff for dormant pauses. A real pickup (including an
+// uncertain boarding) must still be resolved, even on a long interruption.
+export function hasDriverPassengerSql(trip: 't' | 'busy_trip') {
+  const currentRun = `(${trip}.status='ongoing' OR
+  GREATEST(${trip}."startedAt", ${trip}."updatedAt") >=
+    (now() AT TIME ZONE 'UTC') - interval '${ONGOING_EXPIRY_AGE_MS} milliseconds')`;
+  // Never infer occupancy from seats, or resurrect a closed booking through its request.
+  return `${trip}."expiredAt" IS NULL AND ${trip}."completedAt" IS NULL
+  AND (EXISTS (
+    SELECT 1 FROM bookings b WHERE b."tripId"=${trip}.id
+      AND b.status IN ('accepted','boarding_uncertain')
+      AND NOT b."droppedOff" AND b."droppedOffAt" IS NULL
+      AND NOT b."droppedOffConfirmedByPassenger" AND b."droppedOffConfirmedAt" IS NULL
+      AND (${currentRun} OR b.status='boarding_uncertain' OR b."pickedUp" OR b."pickedUpAt" IS NOT NULL
+        OR b."pickedUpConfirmedByPassenger" OR b."pickedUpConfirmedAt" IS NOT NULL)
+  ) OR (${trip}."tripRequestId" IS NOT NULL AND ${currentRun} AND EXISTS (
+    SELECT 1 FROM trip_requests r
+    WHERE r.id=CASE WHEN ${trip}."tripRequestId" ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+      THEN ${trip}."tripRequestId"::uuid END
+      AND r."selectedDriverId"=${trip}."driverId" AND r.status='driver_selected'
+      AND (r."tripId" IS NULL OR r."tripId"=${trip}.id::text)
+      AND NOT EXISTS (SELECT 1 FROM bookings linked WHERE linked."tripId"=${trip}.id AND linked."passengerId"=r."passengerId")
+  )))`;
+}
+
 function scheduleConflicts(
   driver: string,
   start: string,
@@ -34,6 +60,7 @@ function scheduleConflicts(
     AND (${exceptRequest} IS NULL OR busy_trip."tripRequestId" IS DISTINCT FROM (${exceptRequest})::text)
     ${requestsOnly ? 'AND (busy_trip."isPrivate" = true OR busy_trip."tripRequestId" IS NOT NULL)' : ''}
     AND (busy_trip.status = 'ongoing' OR (busy_trip.status = 'upcoming'
+      AND (busy_trip."startedAt" IS NULL OR (${hasDriverPassengerSql('busy_trip')}))
       AND ${overlaps('busy_trip."departureDate"', endOf('busy_trip."departureDate"', 'busy_trip."estimatedArrivalDate"'), start, end)}))`,
     `SELECT ${select[1]} FROM trip_requests assigned WHERE assigned."selectedDriverId" = ${driver}
       AND assigned.status = 'driver_selected' AND (${exceptRequest} IS NULL OR assigned.id <> ${exceptRequest})

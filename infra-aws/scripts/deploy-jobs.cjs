@@ -44,15 +44,29 @@ async function deployJobs({ aws, cluster, apiService, image, apiRevision, wait =
   // previous worker task template predates this queue. Copy only these flags'
   // reference/value, never JWT, payment credentials or the full API environment.
   const jobsContainer = definition.containerDefinitions.find(c => c.name === 'jobs');
-  for (const name of ['APP_UPDATES_ENABLED', 'DIDIT_ADMIN_REVIEW_ENABLED']) {
+  const database = c => c?.secrets?.find(s => s.name === 'DATABASE_URL')?.valueFrom || '';
+  const apiUrl = database(apiContainer);
+  if ([apiUrl, database(jobsContainer)].some(value => value.includes('/database/')) &&
+      (!apiUrl.endsWith('/database/API_URL') || database(jobsContainer) !== apiUrl.replace(/API_URL$/, 'WORKER_URL'))) {
+    throw new Error('Inconsistent API and jobs database roles');
+  }
+  for (const name of ['APP_UPDATES_ENABLED', 'DIDIT_ADMIN_REVIEW_ENABLED',
+      'DIDIT_KYC_ARCHIVE_INDEFINITE_CONFIRMED', 'SAFETY_ADMIN_SMS_ENABLED', 'MOBISHASTRA_PROXY_REQUIRED']) {
     const secret = apiContainer?.secrets?.find(s => s.name === name);
     const value = apiContainer?.environment?.find(s => s.name === name);
+    if (!secret && !value && name === 'MOBISHASTRA_PROXY_REQUIRED') continue;
     if (secret && value) throw new Error('Ambiguous jobs business configuration');
     if (value && !['true', 'false'].includes(value.value)) throw new Error('Invalid jobs business flag');
     jobsContainer.secrets = (jobsContainer.secrets || []).filter(s => s.name !== name);
     jobsContainer.environment = (jobsContainer.environment || []).filter(s => s.name !== name);
     if (secret) jobsContainer.secrets.push({ ...secret });
     else jobsContainer.environment.push(value ? { ...value } : { name, value: 'false' });
+  }
+  const sender = apiContainer.secrets?.find(s => s.name === 'MOBISHASTRA_SENDER_ID');
+  if (sender) {
+    jobsContainer.secrets = jobsContainer.secrets.filter(s => s.name !== sender.name);
+    jobsContainer.environment = jobsContainer.environment.filter(s => s.name !== sender.name);
+    jobsContainer.secrets.push({ ...sender });
   }
   // The newly introduced trip-expiry queue needs the same route provider as
   // the API. Older deployed worker templates predate the Terraform allowlist.
